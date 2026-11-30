@@ -265,8 +265,12 @@ extension RuntimeHost {
         await lanes[running.lead].join(running.token(running.lead).generation)
     }
 
-    /// Ends every lane the effect holds, in one turn.
+    /// Ends every lane the effect holds, in one turn. A DNS operation that leaves the forwarder running under the health timer it found
+    /// takes the timer's readings over, and asks for the override pass a newly armed timer asks for.
     func endLanes(_ effect: RuntimeLifecycleEffect) {
+        if effect.scope.contains(.dns), adoptDNSHealthTimer(effect.token(.dns)) {
+            requestVPNDNSOverrideRun(pollStatus: true)
+        }
         for module in ControlModule.allCases where effect.scope.contains(module) {
             lanes[module].end(effect.token(module))
             if laneEffects[module] === effect { laneEffects[module] = nil }
@@ -490,7 +494,9 @@ extension RuntimeHost {
             if !config.dnsForwarderEnabled {
                 await leaveDNSUnconfigured(start, into: &unconfigured)
             } else if !start.owned.contains(.dns), orchestrator.snapshot.dnsRunState == .running {
-                // Running from the pushed pair already.
+                // Running from the pushed pair already. A Stop that kept it serving gave back the services it could restore; the
+                // reconcile, once the lanes are idle, points them at the relay again.
+                deliveries.deliver { [weak self] in await self?.reconcileSystemDNSIfRunning() }
             } else if await startDNSModule(start, config: config, platform: platform, stands: {
                 workflow.holds(.dns, for: start.ticket) && start.prepared.map { workflow.holdsInput($0) } == true
             }) == .failed, holdsLane(start, .dns) {

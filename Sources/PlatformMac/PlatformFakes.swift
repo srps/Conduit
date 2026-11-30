@@ -1311,9 +1311,11 @@ package final class FakeNetworkLocationObserver: NetworkLocationObserving, @unch
     private var store: FakeNetworkLocationStore?
     package init() {}
     package func reportsActiveLocation(of store: FakeNetworkLocationStore?) { lock.withLock { self.store = store } }
+    /// As `NetworkLocationMonitor`: a start while observing changes nothing and reports nothing.
     package func start(onChange: @escaping @Sendable (Result<String, NetworkSettingsError>) -> Void,
                        onSettingsChange: @escaping @Sendable () -> Void) {
         let initial = lock.withLock { () -> String? in
+            guard callback == nil else { return nil }
             callback = onChange
             settingsCallback = onSettingsChange
             return store?.activeLocationID

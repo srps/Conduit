@@ -207,4 +207,63 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         XCTAssertNil(stopped.dnsError)
         XCTAssertNotEqual(stopped.dnsRunState, .running)
     }
+
+    /// A host whose health timer probes every few milliseconds, its probe answering until the test says otherwise. The config on disk
+    /// is edited before the host opens.
+    @RuntimeActor private func makeProbingHost(
+        editing edit: (inout ProxyConfig) -> Void = { _ in }
+    ) async throws -> (RuntimeHost, InteractiveHostHarness) {
+        let harness = try makeInteractiveHarness(platform: proxyAndDNS, dnsForwarderEnabled: true)
+        self.harness = harness
+        var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+        edit(&config)
+        try ProxyConfigPersistence.save(config, in: harness.environment)
+        harness.dnsHealthProbeInterval = .milliseconds(20)
+        harness.dnsProbe.setAnswering([53])
+        return (try await harness.makeHost(), harness)
+    }
+
+    /// The timer's own readings act for the run that holds DNS now: once the probe stops answering, a reading restarts the relay and its
+    /// final probe degrades the snapshot; once it answers again, a reading clears it.
+    @RuntimeActor private func assertTheTimersReadingsAct(
+        _ host: RuntimeHost, _ harness: InteractiveHostHarness, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let relayStarts = harness.machine.privilege.commands(matching: .startDNSRelay).count
+        harness.dnsProbe.setAnswering([])
+        let restarted = try await eventually {
+            harness.machine.privilege.commands(matching: .startDNSRelay).count > relayStarts && host.dnsRelayUnresponsive
+        }
+        XCTAssertTrue(restarted, "a failed reading restarts the relay", file: file, line: line)
+        harness.dnsProbe.setAnswering([53])
+        let recovered = try await eventually { !host.dnsRelayUnresponsive }
+        XCTAssertTrue(recovered, "an alive reading clears the observation", file: file, line: line)
+    }
+
+    /// An explicit DNS Start over the running forwarder takes its run over: the timer reads for the Start, not for the run it replaced.
+    @RuntimeActor func testADNSStartOverTheRunningForwarderKeepsTheTimersReadings() async throws {
+        let (host, harness) = try await makeProbingHost()
+        try await host.startRuntime()
+        let outcome = try await host.startDNS()
+        XCTAssertEqual(outcome.modules.dns, .started)
+        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
+        await host.deliveries.drain()
+        try await assertTheTimersReadingsAct(host, harness)
+        await host.stopRuntime()
+    }
+
+    /// A Start of the proxy and DNS whose proxy cannot bind leaves the running forwarder as it was, and its timer keeps reading for it.
+    @RuntimeActor func testAStartWhoseProxyFailsBesideTheRunningForwarderKeepsTheTimersReadings() async throws {
+        let occupied = try HeldTCPListener()
+        let (host, harness) = try await makeProbingHost { $0.localPort = occupied.port }
+        _ = try await host.startDNS()
+        XCTAssertFalse(host.runtimeState().proxyIsUp)
+        do {
+            try await host.startRuntime()
+            XCTFail("the proxy cannot bind its port")
+        } catch {}
+        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running, "the failed Start leaves DNS running")
+        await host.deliveries.drain()
+        try await assertTheTimersReadingsAct(host, harness)
+        await host.stopRuntime()
+    }
 }

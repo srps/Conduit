@@ -245,9 +245,9 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         XCTAssertNil(client.arm, "a good reading after the Stop does not put the relay back in front of the VPN")
 
         _ = try await running.host.startDNS()
-        running.host.requestVPNDNSOverrideRun(pollStatus: true)
         await running.host.deliveries.drain()
-        XCTAssertEqual(client.arm, VPNResolverOverrideArm(service: "com.cisco.anyconnect", servers: [tunnelServer]))
+        XCTAssertEqual(client.arm, VPNResolverOverrideArm(service: "com.cisco.anyconnect", servers: [tunnelServer]),
+                       "the DNS Start puts the relay back in front of the VPN")
         locations.refuseWrites(false)
         await running.host.stopRuntime()
     }

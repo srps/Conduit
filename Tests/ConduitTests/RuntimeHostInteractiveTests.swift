@@ -95,6 +95,8 @@ final class InteractiveHostHarness {
         let dnsProbes = LockedLog<Int>()
         /// What the injected DNS probe answers; a launch-recovery test names one that times out before `makeHost()`.
         var dnsProbe = FakeDNSProbe()
+        /// How often the DNS health timer probes; a test that reads the timer's own readings names a short one before `makeHost()`.
+        var dnsHealthProbeInterval: Duration = .seconds(30)
         let vpn = FakeVPNStatusObserver()
         let pushedResolvers = FakePushedResolverObserver()
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
@@ -182,7 +184,8 @@ final class InteractiveHostHarness {
                 ),
                 reapplyRetrySchedule: ConfigReapplyRetry.Schedule(delays: [.seconds(3600)]),
                 splitDNSHelperCheckInterval: .seconds(3600),
-                dnsForwarderTuning: dnsForwarderTuning
+                dnsForwarderTuning: dnsForwarderTuning,
+                dnsHealthProbeInterval: dnsHealthProbeInterval
             )
             await built.awaitLaunchRecovery()
             host = built
