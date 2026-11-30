@@ -245,6 +245,11 @@ scoped_split="$(config scoped-split <<'JSON'
 {"dnsEntries": [{"domain": "corp.example", "servers": ["fe80::53%scopesentinel"]}]}
 JSON
 )"
+offzone="$(config offzone <<'JSON'
+{"upstreams": [{"host": "proxy.other.example", "port": 8080, "priority": 0}],
+ "dnsEntries": [{"domain": "corp.example", "servers": ["10.0.0.53"]}]}
+JSON
+)"
 split_name="$(config split-name <<'JSON'
 {"dnsEntries": [{"domain": "corp.example", "servers": ["dns.corp.example"]}]}
 JSON
@@ -439,7 +444,7 @@ run_case "a silent proxy beside silent VPN DNS says the tunnel may not carry tra
     "$https_health" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
 run_case "a silent internal DNS server beside silent VPN DNS says the tunnel may not carry traffic" 2 "$vpn_dns_timeout No corporate endpoint answers through the tunnel either" \
     "$split_only" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
-absent="not carrying traffic"
+absent="not carrying traffic" shows="SKIP  internal DNS resolves a proxy name @10.0.0.53 for corp.example NOERROR: the server answers, but no proxy in corp.example is configured to ask it for"
 run_case "internal DNS answering through the tunnel is not a dead tunnel" 2 "Verdict: The system resolver 10.53.53.53 does not answer." \
     "$split_only" "${vpn_up[@]}" FAKE_DIG="10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 10.53.53.53 "" utun6 10.53.53.53)"
 run_case "a full tunnel with no proxy to test through leaves web traffic unverified" 1 "Location: VPN Verdict: $unverified_tunnel" \
@@ -482,14 +487,36 @@ run_case "outside the office the corporate checks are expected to fail" 0 "Locat
     "$corp" FAKE_DIG="$all_answer" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
 run_case "a dead network with corporate endpoints configured is an unknown location" 2 "Location: unknown (no corporate endpoint answers, but direct internet traffic does not get through either)" \
     "$corp" FAKE_HTTP= FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+shows="OK    internal DNS resolves a proxy name @10.0.0.53 for proxy.corp.example NOERROR, A records: 1" logged="query 10.0.0.53:53 [proxy.corp.example]"
 run_case "a corporate proxy answering without the VPN names a corporate network" 0 "Location: corporate network (experimental" \
     "$corp" FAKE_PROXY="proxy.corp.example:8080=000/407/0" FAKE_DIG="$all_answer 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
-run_case "internal DNS answering directly while no proxy answers is an unknown location" 0 "Location: unknown (the internal DNS server answers directly" \
+run_case "internal DNS resolving a proxy name while no proxy answers is an unknown location" 0 "Location: unknown (the internal DNS server resolves proxy.corp.example directly" \
     "$corp" FAKE_DIG="$all_answer 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
-run_case "internal DNS answering while proxy names do not resolve is an unknown location" 0 "Location: unknown (the internal DNS server answers directly" \
+run_case "internal DNS resolving a proxy name the system resolver cannot is an unknown location" 0 "Location: unknown (the internal DNS server resolves proxy.corp.example directly" \
     "$corp" FAKE_PROXY="proxy.corp.example:8080=unresolved" FAKE_DIG="$all_answer 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
 run_case "on a corporate network a silent internal DNS server says so" 2 "the internal DNS server does not answer" \
     "$corp" FAKE_PROXY="proxy.corp.example:8080=000/407/0" FAKE_DIG="$all_answer" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+run_case "on a corporate network an internal DNS server that cannot resolve the proxy name says so" 2 "the internal DNS server does not resolve proxy.corp.example" \
+    "$corp" FAKE_PROXY="proxy.corp.example:8080=000/407/0" FAKE_DIG="$all_answer 10.0.0.53:53=NXDOMAIN" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+shows="NOTE  DNS reaches the server asked       @192.0.2.53, a test address with no server, answered NOERROR: DNS is intercepted on this network"
+run_case "where DNS to any address is answered, the internal server's NXDOMAIN for the proxy name is outside" 0 "Location: outside the corporate network (experimental" \
+    "$corp" FAKE_PROXY="proxy.corp.example:8080=unresolved" FAKE_DIG="$all_answer 192.0.2.53:53=NOERROR 10.0.0.53:53=NXDOMAIN" \
+    FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+shows="SKIP  internal DNS resolves a proxy name @10.0.0.53 for proxy.corp.example NOERROR, but DNS is intercepted on this network"
+run_case "where DNS to any address is answered, even a resolved proxy name is not evidence of being inside" 0 "Location: outside the corporate network (experimental" \
+    "$corp" FAKE_PROXY="proxy.corp.example:8080=unresolved" FAKE_DIG="$all_answer 192.0.2.53:53=NOERROR 10.0.0.53:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+shows="OK    network's DNS answers              @192.168.1.1 NOERROR (DNS is intercepted)"
+run_case "where DNS is intercepted, every DNS answer says so" 0 "$healthy" \
+    FAKE_DIG="$all_answer 192.0.2.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+run_case "a dead network is named even where something local answers every DNS query" 2 "This network is not passing traffic" \
+    FAKE_PING=1 FAKE_HTTP= FAKE_DIG="192.0.2.53:53=SERVFAIL 192.168.1.1:53=SERVFAIL 1.1.1.1:53=SERVFAIL" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+shows="SKIP  internal DNS resolves a proxy name @10.0.0.53 for proxy.corp.example NXDOMAIN: expected outside"
+run_case "an internal DNS address that answers without resolving the proxy name is outside" 0 "Location: outside the corporate network (experimental" \
+    "$corp" FAKE_PROXY="proxy.corp.example:8080=unresolved" FAKE_DIG="$all_answer 10.0.0.53:53=NXDOMAIN" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
+logged="query 10.0.0.53:53 [corp.example]"
+run_case "a proxy outside the split-DNS domain is not asked of its server" 0 "Location: outside the corporate network (experimental" \
+    "$offzone" FAKE_PROXY="proxy.other.example:8080=unresolved" FAKE_DIG="$all_answer 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
 run_case "on the VPN a silent corporate proxy says so" 2 "no corporate proxy answers through the VPN" \
     "$corp" "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
     FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
@@ -512,9 +539,13 @@ run_case "proxies that only answer, around a silent one, still count as answered
 run_case "a full tunnel whose proxy only challenges leaves web traffic unverified" 1 "Location: VPN Verdict: $reaches_proxy" \
     "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/407/0" \
     FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+shows="OK    internal DNS resolves a proxy name @10.0.0.53 for proxy.corp.example NOERROR, A records: 1"
 run_case "a healthy VPN with a request through its proxy and internal DNS passes" 0 "Location: VPN Verdict: $healthy" \
     "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/200/0" \
     FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+run_case "on the VPN an internal DNS server that cannot resolve the proxy name says so" 2 "Location: VPN Verdict: Names resolve, but the internal DNS server does not resolve proxy.corp.example" \
+    "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/200/0" \
+    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NXDOMAIN 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
 
 logged="transfer http://health.example/{a,b}"
 run_case "a health URL with {a,b} is one transfer, not a glob" 0 "Location: corporate network (experimental" \
