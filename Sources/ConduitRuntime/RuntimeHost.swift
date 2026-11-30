@@ -233,6 +233,9 @@ package final class RuntimeHost {
     private let vpnFlapWindowBox: NIOLockedValueBox<RuntimeVPNFlapWindowConfig>
     /// Internal for the host's tests: whether the health probe runs beside the DNS module it watches.
     private(set) var dnsHealthTimer: DispatchSourceTimer?
+    /// The DNS lane operation the armed timer reads for. `adoptDNSHealthTimer` moves it to a later operation that left the forwarder
+    /// running.
+    private var dnsHealthTimerRun: NIOLockedValueBox<LifecycleLane.Token>?
     private let dnsHealthProbeInterval: Duration
     /// The health timer's one observation: the relay restart for the run that armed it found the pipeline still unresponsive. Control
     /// snapshots project it as the DNS error while the kernel runs the forwarder and reports no error of its own (`snapshot()`).
@@ -1714,9 +1717,7 @@ package final class RuntimeHost {
     func startDNSHealthTimer(forwarderPort: Int) {
         stopDNSHealthTimer()
         let manager = systemDNSManager
-        // Taken when the timer is armed, not when a probe completes: a probe still out when a Stop or a newer Start begins names the
-        // run that asked for it, so its reading is never taken for the newer run's.
-        let token = lanes.dns.observationToken
+        let run = NIOLockedValueBox(lanes.dns.observationToken)
         // One reading on its way to the owner at a time: a tick while the last one has not landed adds nothing. Sendable, so the
         // handler assumes no actor on the global queue it fires on.
         let hopPending = NIOLockedValueBox(false)
@@ -1725,6 +1726,9 @@ package final class RuntimeHost {
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { @Sendable [weak self, manager] in
             guard hopPending.withLockedValue({ pending in defer { pending = true }; return !pending }) else { return }
+            // Read when the tick begins, not when its probe completes: a probe still out when a Stop or a newer Start begins names the
+            // run that asked for it, so its reading is never taken for the newer run's.
+            let token = run.withLockedValue { $0 }
             let alive = manager.probeLiveness()
             Task { @RuntimeActor [weak self] in
                 hopPending.withLockedValue { $0 = false }
@@ -1732,12 +1736,25 @@ package final class RuntimeHost {
             }
         }
         dnsHealthTimer = timer
+        dnsHealthTimerRun = run
         timer.resume()
+    }
+
+    /// An operation that ends holding DNS's lane while the timer runs, such as a Start that found the forwarder running, takes over the
+    /// timer's readings; the observation stands, since the pipeline did not change. Returns whether the timer read for an earlier one.
+    func adoptDNSHealthTimer(_ token: LifecycleLane.Token) -> Bool {
+        guard let run = dnsHealthTimerRun, !token.isSuperseded else { return false }
+        return run.withLockedValue { current in
+            guard current.generation != token.generation else { return false }
+            current = token
+            return true
+        }
     }
 
     func stopDNSHealthTimer() {
         dnsHealthTimer?.cancel()
         dnsHealthTimer = nil
+        dnsHealthTimerRun = nil
         dnsRelayUnresponsive = false
     }
 
