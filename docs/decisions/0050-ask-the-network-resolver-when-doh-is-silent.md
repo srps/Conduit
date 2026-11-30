@@ -1,13 +1,13 @@
 # 0050: Ask the network's own DNS server once when DoH is silent and no internal server can be asked
 
 - Date: 2026-11-19
-- Decision: proposed
+- Decision: accepted (owner, 2026-11-30, #349)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
 - Superseded by: none
 
-The owner chose option B on 2026-11-19, in a chat session, and on 2026-11-20 chose to keep the upstream proxies' and the PAC file's hosts out of the fallback (item 8), after a security review of #330 found that an answer from the network's server could steer Conduit's credentials. A chat is never a source for this index, so the record stays `proposed` until the pull request that carries it records the owner's acceptance; it then reads `accepted (owner, 2026-11-19, #N)`.
+The owner chose option B on 2026-11-19, in a chat session, and on 2026-11-20 chose to keep the upstream proxies' and the PAC file's hosts out of the fallback (item 8), after a security review of #330 found that an answer from the network's server could steer Conduit's credentials. The owner accepted the record on 2026-11-30, in #349.
 
 ## Context
 
@@ -43,7 +43,7 @@ On the same network, 0.6.1 worked only because a manual split-DNS entry, since d
 
 ## Consequences
 
-- On a corporate LAN that blocks direct egress, public names resolve again. The PAC host and the upstream hostnames do not (item 8): there, routing and the PAC recover only once DoH answers or a split-DNS entry names a server for the company's domain. With such an entry the table has a server for those names, so the fallback never applies to them.
+- On a corporate LAN that blocks direct egress, public names resolve again. The PAC host and the upstream hostnames do not (item 8): there, routing and the PAC recover only once DoH answers or a split-DNS entry names a server for the company's domain. With such an entry the table has a server for those names, so the fallback never applies to them. That server also becomes the table's first server, unless an earlier enabled entry names one, so on every network each public name first gets one attempt there of up to 1.5 s, unless that server's circuit is open, and the network fallback no longer applies to public names.
 - **No credentials on an unauthenticated answer.** Before item 8, a hostile network that blocks DoH could answer an upstream's hostname with its own address; Conduit would connect there and send its `Proxy-Authorization` or NTLM response. Kerberos was not exposed: its ticket is encrypted for the real proxy.
 - **Plaintext DNS to the local network when DoH is down.** A name whose DoH lookup went unanswered is sent to the network's server unencrypted, as any DHCP-configured Mac sends it. Only then: while DoH answers, the network's server sees nothing. On a hostile network that blocks DoH, the names Conduit would otherwise fail to resolve become visible to it.
 - **Latency.** Each new name off the cache waits out the DoH timeout (4 s per request) before the network's server is asked. The answer is cached like any public answer, and the recovery retry makes the PAC and the probe hit the cache. B′ is the remedy if this hurts.

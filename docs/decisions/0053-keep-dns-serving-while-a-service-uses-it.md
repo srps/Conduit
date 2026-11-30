@@ -1,7 +1,7 @@
 # 0053: Keep DNS serving while a service still uses it, and fence Uninstall Helper
 
 - Date: 2026-11-27
-- Decision: proposed
+- Decision: accepted (owner, 2026-11-30, #349)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
@@ -19,7 +19,7 @@ Observed in the code before this change:
 - An unreadable first release check still sent the DNS Stop before refusing.
 - `uninstall-helper.sh` read a failed `scutil` query as "no DNS", accepted output that carried a diagnostic beside or inside a dictionary, and read a scalar `ServerAddresses` as no servers. Both uninstallers removed the helper's files after a failed `launchctl bootout` whenever `launchctl print` failed, for any reason.
 
-A later release replaces this approach with a helper-held temporary DNS key. This record is that release's safety fix.
+A later DNS-ownership redesign, not yet recorded, may replace this approach. This record is the safety fix until then.
 
 ## Decision
 
@@ -52,7 +52,7 @@ A later release replaces this approach with a helper-held temporary DNS key. Thi
 - While the host applies **Manage system DNS**, Uninstall Helper stops DNS and saves it disabled, as **Restore DNS Settings** does.
 - A user whose own resolver is on `127.0.0.1` cannot stop DNS while **Manage system DNS** is on: the read-back counts that service as Conduit's, so the Stop keeps DNS serving. They uninstall with `--force`.
 
-Known limits, left for the helper-held temporary DNS key redesign because it removes the cause of each:
+Known limits, left for a later DNS-ownership redesign, not yet recorded. 0049's key and its `:15353` relay do not cover those that leave a service on `127.0.0.1`, because the physical services' `:53` relay has no failover:
 
 - A relay kept only for a service the journal has no record of, such as a copy of a location made while it pointed at the relay, is not restarted by the health probe: with no record, the restart finds system DNS unmanaged. If the helper restarts or is reinstalled, that service stays on `127.0.0.1` with nothing answering until the next launch starts DNS and the relay again. Before this decision the Stop stopped that relay at once.
 - A forwarder port change while DNS is managed can orphan the relay. A reload that rebinds the forwarder on another port leaves the helper's relay forwarding to the old port, where nothing answers, and its health probe restarts the relay at that port. A rebind that fails because another process holds the new port does the same. Stopping and starting DNS points the relay at the new port.
@@ -70,14 +70,14 @@ Out of scope:
 ## Invariants and verification
 
 - After a non-terminal Stop, either system DNS was restored and nothing is on `127.0.0.1`, or the relay and the forwarder both still serve. `DaemonRuntimeHostTests.testADNSStopWhoseRestoreFailsKeepsTheRelayAndTheForwarderServing`, `testADNSStopKeepsServingAServiceItHasNoRecordOf`, `testASystemDNSSwitchOffWhoseRestoreFailsKeepsTheRelay`, `SystemDNSManagerTests.testAFailedLocationRestoreKeepsTheRelayOnlyWhenAskedAndWhileAServiceUsesIt`, `testARestoreThatLeavesAnUnrecordedServiceOnTheRelayKeepsIt`, and the `runtime-host-effects` pm-sim exercise of a kept Stop and its retry.
-- A kept Stop leaves DNS enabled on disk, whatever an exit, a disk failure or a newer edit does, and a newer Stop that restores saves the disable. `DaemonRuntimeHostTests.testAKeptStopLeavesDNSEnabledInTheSavedSettings`, `testAKeptStopUnderAFailingDiskKeepsDNSEnabledForTheNextWrite`, `testAnEditWhileAKeptStopSavesWins`, `RuntimeModuleIntentTests.testAKeptStopOwesTheEnableOnlyWhileItIsDNSsLatestAdmission`, and the pm-sim exercise. A save that staged the disable before the teardown kept DNS serving cannot undo the kept enable, and any write of the enable ends the obligation: `RuntimeModuleIntentTests.testASaveStagedBeforeAKeptStopDoesNotUndoTheKeptEnable` and `testAnyVerifiedWriteOfTheKeptEnableEndsTheObligation`.
+- A kept Stop leaves DNS enabled on disk, whatever an exit, a disk failure or a newer edit does, except a save that staged the disable during the teardown (Known limits), and a newer Stop that restores saves the disable. `DaemonRuntimeHostTests.testAKeptStopLeavesDNSEnabledInTheSavedSettings`, `testAKeptStopUnderAFailingDiskKeepsDNSEnabledForTheNextWrite`, `testAnEditWhileAKeptStopSavesWins`, `RuntimeModuleIntentTests.testAKeptStopOwesTheEnableOnlyWhileItIsDNSsLatestAdmission`, and the pm-sim exercise. A save that staged the disable before the teardown kept DNS serving cannot undo the kept intent, which the next write stages, and any write of the enable ends the obligation: `RuntimeModuleIntentTests.testASaveStagedBeforeAKeptStopDoesNotUndoTheKeptEnable` and `testAnyVerifiedWriteOfTheKeptEnableEndsTheObligation`.
 - A kept Stop points no new service at the relay. `DaemonRuntimeHostTests.testAKeptStopPointsNoNewServiceAtTheRelay`.
 - A kept Stop keeps the 0049 VPN override disarmed until the next DNS Start, and a forwarder it keeps serving keeps the VPN monitor and the tunnel's resolvers. `RuntimeHostVPNDNSOverrideTests.testAKeptStopKeepsTheOverrideDisarmedUntilTheNextDNSStart` and `testAKeptStopOfDNSAloneKeepsTheVPNsResolvers`.
 - A quit still stops both. `DaemonRuntimeHostTests.testTheQuitStopsTheRelayEvenWhenTheRestoreFails`.
 - No service points at the relay when the helper is removed, or after. `AppStateHarnessTests.testNothingTheAppSendsDuringTheRemovalPointsAServiceAtTheRelay`, `testUninstallJoinsAReloadStartedBeforeTheClick`, `testAServiceThatBecomesEligibleDuringTheRemovalIsNotPointedAtTheRelay`, `testHelperUninstallIsRefusedWhileAServiceStillUsesTheRelay`, `testAnUnreadableReleaseCheckRefusesTheUninstallWithoutStoppingDNS`. The release check reports whether the host applies system DNS, and stops reporting it once a Stop fences DNS: `DaemonRuntimeHostTests.testTheReleaseCheckSaysWhetherTheHostStillAppliesSystemDNS`. An unsaved checkbox stops nothing: `testAnUnsavedManageSystemDNSCheckboxDoesNotStopTheForwarder`. A Settings save during the uninstall is refused and saves after it: `testASettingsSaveDuringTheUninstallIsRefusedAndSavesOnceItEnds`.
 - A removal deletes nothing unless launchd confirms the job is gone, and the script refuses output it cannot parse, an indented diagnostic inside a dictionary included. `HelperContractTests` and `scripts/test-uninstall-helper-args.sh`.
 
-The design is disproved by a Stop that leaves a service on `127.0.0.1` with no relay, a kept Stop that saves DNS disabled, or a removal that runs while a service points at the relay.
+The design is disproved by a Stop that leaves a service on `127.0.0.1` with no relay, a kept Stop whose own save writes DNS disabled, or a removal that runs while a service points at the relay.
 
 ## Implementation evidence
 
