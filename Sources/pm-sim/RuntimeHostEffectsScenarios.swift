@@ -1338,8 +1338,8 @@ enum RuntimeHostEffectsScenario {
     }
 
     /// A DNS Stop whose restore the location store refuses, through the actual host over a location store. The service is still on
-    /// 127.0.0.1, so the relay and the forwarder keep serving it, the host says why, and the record stays; the next Stop restores the
-    /// service and stops both.
+    /// 127.0.0.1, so the relay and the forwarder keep serving it, the host says why, and the record stays. A DNS Start then takes the
+    /// forwarder's run back, so the health probe's failed reading restarts the relay. The next Stop restores the service and stops both.
     @RuntimeActor
     private static func exerciseDNSStopKeepsServing(
         session: StateRootSession,
@@ -1364,6 +1364,7 @@ enum RuntimeHostEffectsScenario {
         config.localPACEnabled = false
         config.pacRoutingEnabled = false
         config.upstreams = [fakes.upstream.proxy]
+        let probe = FakeDNSProbe(answering: [53])
         let host: RuntimeHost
         let earlier: Int
         do {
@@ -1376,7 +1377,8 @@ enum RuntimeHostEffectsScenario {
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home, locations: locations)
+                effects: effects(fakes, home: home, locations: locations, dnsProbe: probe.liveness(onPort:)),
+                dnsHealthProbeInterval: .milliseconds(20)
             )
         } catch {
             notes.append("kept-serving host did not open: \(error.localizedDescription)")
@@ -1392,6 +1394,12 @@ enum RuntimeHostEffectsScenario {
             _ = await host.flushEvents()
             return try recordedEvents(in: environment.eventsFile).dropFirst(earlier)
                 .filter { $0.event == "platform.dns_restore_kept_serving" }.compactMap(\.detail)
+        }
+        func probeRestartedTheRelay() async throws -> Bool {
+            _ = await host.flushEvents()
+            return try recordedEvents(in: environment.eventsFile).dropFirst(earlier).contains {
+                ($0.event == "dns.pipeline_unresponsive" || $0.event == "dns.relay_restarted") && $0.detail == "source=health_timer"
+            }
         }
 
         var quiesced = false
@@ -1411,6 +1419,15 @@ enum RuntimeHostEffectsScenario {
             check("the record stays for the retry", PlatformStateJournal(fileURL: environment.platformStateFile).hasRecords(for: .systemDNS))
             check("the kept Stop leaves DNS enabled in the saved settings, so a relaunch serves DNS again",
                   refused.dnsSave == .saved && (try? ProxyConfigPersistence.load(in: environment, allowMissing: false))?.dnsForwarderEnabled == true)
+            _ = try await host.startDNS()
+            probe.setAnswering([])
+            var restarted = false
+            for _ in 0..<200 where !restarted {
+                try await Task.sleep(for: .milliseconds(25))
+                restarted = try await probeRestartedTheRelay()
+            }
+            check("a DNS Start over the kept forwarder takes its run back, so a failed probe restarts the relay", restarted)
+            probe.setAnswering([53])
             locations.refuseWrites(false)
             let retried = await host.stopDNS()
             check("the next Stop restores the service and stops both",

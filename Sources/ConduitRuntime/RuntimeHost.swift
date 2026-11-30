@@ -233,6 +233,7 @@ package final class RuntimeHost {
     private let vpnFlapWindowBox: NIOLockedValueBox<RuntimeVPNFlapWindowConfig>
     /// Internal for the host's tests: whether the health probe runs beside the DNS module it watches.
     private(set) var dnsHealthTimer: DispatchSourceTimer?
+    private let dnsHealthProbeInterval: Duration
     /// The health timer's one observation: the relay restart for the run that armed it found the pipeline still unresponsive. Control
     /// snapshots project it as the DNS error while the kernel runs the forwarder and reports no error of its own (`snapshot()`).
     private(set) var dnsRelayUnresponsive = false {
@@ -371,7 +372,8 @@ package final class RuntimeHost {
         reapplyRetrySchedule: ConfigReapplyRetry.Schedule = .standard,
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
-        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning()
+        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
+        dnsHealthProbeInterval: Duration = .seconds(30)
     ) async throws -> RuntimeHost {
         let store = ConfigurationStore(
             session: stateSession,
@@ -403,7 +405,8 @@ package final class RuntimeHost {
             reapplyRetrySchedule: reapplyRetrySchedule,
             splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
             networkPathSettle: networkPathSettle,
-            dnsForwarderTuning: dnsForwarderTuning
+            dnsForwarderTuning: dnsForwarderTuning,
+            dnsHealthProbeInterval: dnsHealthProbeInterval
         )
         host.emitConfigurationEvents(opened.events)
         return host
@@ -436,7 +439,8 @@ package final class RuntimeHost {
         reapplyRetrySchedule: ConfigReapplyRetry.Schedule = .standard,
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
-        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning()
+        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
+        dnsHealthProbeInterval: Duration = .seconds(30)
     ) {
         self.incarnation = incarnation
         self.startedAt = startedAt
@@ -444,6 +448,7 @@ package final class RuntimeHost {
         self.dnsProbe = effects.dnsProbe
         self.relayRecheckPause = effects.relayRecheckPause
         self.environmentDriftInterval = environmentDriftInterval
+        self.dnsHealthProbeInterval = dnsHealthProbeInterval
         self.reapplyRetrySchedule = reapplyRetrySchedule
         self.networkPathObserver = effects.networkPath
         self.pushedResolverObserver = effects.pushedResolvers
@@ -1716,7 +1721,8 @@ package final class RuntimeHost {
         // handler assumes no actor on the global queue it fires on.
         let hopPending = NIOLockedValueBox(false)
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 30, repeating: 30)
+        let interval = DispatchTimeInterval.nanoseconds(Int(dnsHealthProbeInterval / .nanoseconds(1)))
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { @Sendable [weak self, manager] in
             guard hopPending.withLockedValue({ pending in defer { pending = true }; return !pending }) else { return }
             let alive = manager.probeLiveness()

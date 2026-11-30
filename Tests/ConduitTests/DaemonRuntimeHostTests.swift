@@ -2424,6 +2424,27 @@ final class DaemonRuntimeHostTests: XCTestCase {
         await host.stopRuntime()
     }
 
+    /// A DNS Start after a Stop that kept DNS serving points the service that Stop restored at the relay again.
+    @RuntimeActor func testADNSStartAfterAKeptStopPointsTheRestoredServiceAtTheRelayAgain() async throws {
+        let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
+        locations.refuseWrites(false)
+        locations.edit { snapshot in
+            snapshot.services.append(.init(locationID: "55555555-5555-5555-5555-555555555555", serviceID: "66666666-6666-6666-6666-666666666666",
+                                           name: "Wi-Fi", enabled: true, proxies: [:], dns: ["ServerAddresses": .list(["127.0.0.1"])]))
+        }
+        let stop = await host.stopDNS()
+        XCTAssertEqual(stop.keptServing, [.dns])
+        await host.deliveries.drain()
+        XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["192.0.2.1"]))
+
+        _ = try await host.startDNS()
+        await host.deliveries.drain()
+        XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["127.0.0.1"]),
+                       "the Start manages system DNS again")
+        locations.edit { $0.services[$0.services.count - 1].dns = ["ServerAddresses": .list(["192.0.2.3"])] }
+        await host.stopRuntime()
+    }
+
     /// A switch-off that keeps the relay for a service it has no record of leaves no record for a later Stop, and that Stop still keeps the
     /// relay and the forwarder together.
     @RuntimeActor func testAStopAfterASwitchOffKeptForAnUnrecordedServiceKeepsTheRelayWithTheForwarder() async throws {
