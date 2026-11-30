@@ -252,6 +252,34 @@ final class SystemDNSManagerTests: XCTestCase {
         XCTAssertEqual(manager.restartRelayIfManaged(forwarderPort: 5353, logger: nil), .notManaged)
     }
 
+    /// Every network change reapplies, and the helper's start for the target its relay already serves binds nothing.
+    func testOnlyAStartThatBindsTheRelayIsLoggedAsOne() throws {
+        let machine = FakeMachine(resolverDirectory: stateDirectory.appendingPathComponent("resolver", isDirectory: true))
+        let manager = SystemDNSManager(privilegeClient: machine, journal: journal, commandRunner: { try machine.run($0, $1) })
+        let log = RelayLogRecorder()
+        try manager.saveCurrentDNS(logger: nil)
+
+        try manager.apply(forwarderPort: 5053, logger: log)
+        try manager.apply(forwarderPort: 5053, logger: log)
+        try manager.apply(forwarderPort: 5054, logger: log)
+        manager.stopRelay(logger: nil)
+        try manager.apply(forwarderPort: 5054, logger: log)
+        machine.privilege.failing = [.startDNSRelay]
+        XCTAssertThrowsError(try manager.apply(forwarderPort: 5054, logger: log))
+        machine.privilege.failing = []
+        try manager.apply(forwarderPort: 5054, logger: log)
+
+        XCTAssertEqual(log.lines.values.filter { $0.contains("DNS relay") }.map { $0.hasPrefix("warning ") ? "warning" : $0 }, [
+            "notice DNS relay started on :53 -> :5053 via helper.",
+            "debug DNS relay already running on :53 -> :5053.",
+            "notice DNS relay moved to :53 -> :5054 from :5053 via helper.",
+            "notice DNS relay started on :53 -> :5054 via helper.",
+            "warning",
+            "notice DNS relay started on :53 -> :5054 via helper.",
+        ])
+        XCTAssertEqual(machine.privilege.commands(matching: .startDNSRelay).count, 6, "every apply still asks the helper")
+    }
+
     // MARK: - Staleness detection
 
     func testStalenessThresholdDetectsOldState() {
@@ -1300,5 +1328,13 @@ final class SystemDNSManagerTests: XCTestCase {
         }
         guard result == 0 else { close(fd); return -1 }
         return fd
+    }
+}
+
+private struct RelayLogRecorder: LogSink {
+    let lines = LockedLog<String>()
+    var minLevel: LogLevel { .debug }
+    func logImpl(_ level: LogLevel, _ message: String, category _: LogCategory) {
+        lines.append("\(level.rawValue) \(message)")
     }
 }

@@ -3,10 +3,11 @@
 # and names the first layer that fails. Read-only: it changes no setting and needs no sudo.
 #
 # Usage: ./scripts/probe-network.sh [--name HOST]
-# It also asks Conduit's enabled upstream proxies, in priority order, and its first split-DNS server, and guesses
-# whether this is the VPN, a corporate network or outside. The guess is experimental and says unknown when the
-# answers are ambiguous. It comes from which configured endpoints answer, not from routes. CONDUIT_CONFIG names
-# another config.json.
+# It also asks Conduit's enabled upstream proxies, in priority order, and its first split-DNS server for a proxy name in
+# that domain, and guesses whether this is the VPN, a corporate network or outside. The guess is experimental and says
+# unknown when the answers are ambiguous. It comes from which configured endpoints answer, not from routes. A query to
+# a test address with no server shows whether something on the way answers DNS for any address; then no DNS answer
+# shows that its server was reached. CONDUIT_CONFIG names another config.json.
 # Exit status: 0 when names resolve and a web request completed, 1 when nothing failed but no web request could be
 # verified, 2 when a check fails, 64 on a usage error. It has no overall deadline; it takes about 50 s at worst.
 # It diagnoses IPv4 only, and says so on a network with only IPv6. The system check queries up to 3 of the default
@@ -19,13 +20,13 @@ name=www.apple.com
 while (( $# )); do
     case "$1" in
         --name) [[ -n "${2:-}" ]] || { echo "--name needs a host" >&2; exit 64 }; name="$2"; shift 2 ;;
-        -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 64 ;;
     esac
 done
 
 typeset -A result detail rcodes
-check() { # <id> <label> <ok|fail|skip> <detail>
+check() { # <id> <label> <ok|fail|skip|note> <detail>
     result[$1]=$3
     detail[$1]=$4
     printf '%-5s %-34s %s\n' "${(U)3}" "$2" "$4"
@@ -51,7 +52,7 @@ dns_check() { # <id> <label> <server> <port> [source address]
     if [[ "$rcode" == timeout ]]; then
         check "$1" "$2" fail "@$(shown "$3" "$4") timeout"
     else
-        check "$1" "$2" ok "@$(shown "$3" "$4") $rcode"
+        check "$1" "$2" ok "@$(shown "$3" "$4") $rcode$intercept_note"
     fi
 }
 
@@ -106,7 +107,7 @@ if [[ -n "$vpn" ]]; then
 fi
 
 forwarder_port=5053 config_state=none manages_dns=false health_invalid=false
-upstreams=() invalid_upstreams=() split_dns=() health_url=""
+upstreams=() invalid_upstreams=() split_dns=() health_url="" internal_name=""
 config="${CONDUIT_CONFIG:-$HOME/Library/Application Support/Conduit/config.json}"
 if [[ -e "$config" ]]; then
     # One tab-separated line per field. Hosts, servers and the URL are checked here, so nothing else from the files
@@ -160,19 +161,29 @@ for n, u in enumerate(c.get("upstreams", []), 1):
     if not u.get("enabled", True) or not host or not port:
         continue
     if isinstance(host, str) and (re.fullmatch(r"[A-Za-z0-9.-]+", host) or is_ip(host)) and isinstance(port, int) and 0 < port < 65536:
-        ordered.append((priority if isinstance(priority, int) else sys.maxsize, n, ("[%s]:%d" if ":" in host else "%s:%d") % (host, port)))
+        ordered.append((priority if isinstance(priority, int) else sys.maxsize, n, ("[%s]:%d" if ":" in host else "%s:%d") % (host, port), host))
     else:
         print("invalid-upstream", n, sep="\t")
-for _, _, endpoint in sorted(ordered):
+for _, _, endpoint, _ in sorted(ordered):
     print("upstream", endpoint, sep="\t")
+zone = None
 for n, e in enumerate(c.get("dnsEntries", []), 1):
     domain, servers = e.get("domain"), e.get("servers")
     if not e.get("enabled", True) or not domain or not servers:
         continue
     if isinstance(domain, str) and re.fullmatch(r"[A-Za-z0-9.*_-]+", domain) and isinstance(servers[0], str) and is_ip(servers[0]):
         print("split", domain, servers[0], sep="\t")
+        if zone is None:
+            zone = domain.lower()[2:] if domain.startswith("*.") else domain.lower()
     else:
         print("invalid-split", n, sep="\t")
+        if zone is None:
+            zone = ""
+# A proxy name in the split-DNS domain, which its server answers for and a public resolver need not.
+for _, _, _, host in sorted(ordered):
+    if zone and not is_ip(host) and (host.lower() == zone or host.lower().endswith("." + zone)):
+        print("internal", host, sep="\t")
+        break
 ' "$config" "${config:h}/platform.json" 2>/dev/null)"; then
         config_state=ok
         for line in "${(@f)settings}"; do
@@ -183,6 +194,7 @@ for n, e in enumerate(c.get("dnsEntries", []), 1):
                 health) health_url="${fields[2]}" ;;
                 health-invalid) health_invalid=true ;;
                 upstream) upstreams+=("${fields[2]}") ;;
+                internal) internal_name="${fields[2]}" ;;
                 invalid-upstream) invalid_upstreams+=("${fields[2]}") ;;
                 split|invalid-split) (( $#split_dns )) || split_dns=("${(@)fields}") ;;
             esac
@@ -223,6 +235,19 @@ for n in $invalid_upstreams; do echo "  config   upstream #$n has an invalid hos
 $health_invalid && echo "  config   health-check URL is not a plain http(s) URL, so the default is used"
 echo
 
+# 192.0.2.53 is a documentation address (RFC 5737) with no server, so an answer from it comes from something on the way
+# that answers DNS for any address. Then a DNS answer does not show that the server asked was reached.
+intercepted=false intercept_note=""
+intercept_check() {
+    dns_query 192.0.2.53 53 "$name"
+    if [[ "$rcode" == timeout ]]; then
+        check intercept "DNS reaches the server asked" ok "@192.0.2.53, a test address with no server, timeout"
+    else
+        intercepted=true intercept_note=" (DNS is intercepted)"
+        check intercept "DNS reaches the server asked" note "@192.0.2.53, a test address with no server, answered $rcode: DNS is intercepted on this network"
+    fi
+}
+
 # The physical network. On a full-tunnel VPN the client blocks traffic outside the tunnel, so these say nothing there.
 if [[ -z "$address" ]]; then
     if $has_ipv6; then
@@ -232,11 +257,13 @@ if [[ -z "$address" ]]; then
     fi
 elif $vpn_full; then
     check link "Mac has a network address" ok "$physical $address"
+    intercept_check
     for id label in gateway "gateway answers ping" network_dns "network's DNS answers" internet "direct HTTPS to 1.1.1.1 or 9.9.9.9" public_dns "public DNS 1.1.1.1 answers"; do
         check $id "$label" skip "the VPN carries all traffic"
     done
 else
     check link "Mac has a network address" ok "$physical $address"
+    intercept_check
     if [[ -n "$gateway" ]] && ping -n -c 2 -t 3 -b "$physical" "$gateway" >/dev/null 2>&1; then
         check gateway "gateway answers ping" ok "$gateway"
     else
@@ -268,7 +295,7 @@ if [[ -n "$vpn" ]]; then
         vpn_answer="" tried=()
         for server port in "${(@)vpn_dns[1,6]}"; do
             dns_query "$server" "$port" "$name"
-            if [[ "$rcode" != timeout ]]; then vpn_answer="@$(shown "$server" "$port") $rcode"; break; fi
+            if [[ "$rcode" != timeout ]]; then vpn_answer="@$(shown "$server" "$port") $rcode$intercept_note"; break; fi
             tried+=("@$(shown "$server" "$port")")
         done
         vpn_tried=$#tried
@@ -330,23 +357,38 @@ elif (( $#upstreams )); then
 else
     check corp_proxy "corporate proxy answers" skip "no valid upstream proxy configured"
 fi
+# The split-DNS server passes only by resolving a proxy name in its domain: the domain itself can have public records,
+# and any answer can come from something that intercepts DNS. With no proxy name to ask, the domain is asked to see
+# whether the server answers at all.
+corp_dns_label="internal DNS resolves a proxy name"
 if [[ "$config_state" == unreadable ]]; then
-    check corp_dns "internal DNS answers" skip "Conduit config unreadable"
+    check corp_dns "$corp_dns_label" skip "Conduit config unreadable"
 elif [[ "${split_dns[1]:-}" == invalid-split ]]; then
-    check corp_dns "internal DNS answers" skip "split-DNS entry #${split_dns[2]} has a server that is not an IP address"
+    check corp_dns "$corp_dns_label" skip "split-DNS entry #${split_dns[2]} has a server that is not an IP address"
 elif (( $#split_dns )); then
     split_domain="${split_dns[2]}" split_server="${split_dns[3]}"
-    dns_query "$split_server" 53 "$split_domain"
+    dns_query "$split_server" 53 "${internal_name:-$split_domain}"
     rcodes[corp_dns]=$rcode
-    if [[ "$rcode" != timeout ]]; then
-        check corp_dns "internal DNS answers" ok "@$split_server for $split_domain $rcode"
-    elif [[ -z "$vpn" && "${result[corp_proxy]}" != ok ]]; then
-        check corp_dns "internal DNS answers" skip "@$split_server timeout: expected outside the corporate network"
+    asked="@$split_server for ${internal_name:-$split_domain} $rcode"
+    outside=false
+    [[ -z "$vpn" && "${result[corp_proxy]}" != ok ]] && outside=true
+    if $intercepted; then
+        check corp_dns "$corp_dns_label" skip "$asked, but DNS is intercepted on this network, so the answer need not be the internal server's"
+    elif [[ "$rcode" == timeout ]] && $outside; then
+        check corp_dns "$corp_dns_label" skip "$asked: expected outside the corporate network"
+    elif [[ "$rcode" == timeout ]]; then
+        check corp_dns "$corp_dns_label" fail "$asked"
+    elif [[ -z "$internal_name" ]]; then
+        check corp_dns "$corp_dns_label" skip "$asked: the server answers, but no proxy in $split_domain is configured to ask it for"
+    elif [[ "$rcode" == NOERROR ]] && (( addresses )); then
+        check corp_dns "$corp_dns_label" ok "$asked, A records: $addresses"
+    elif $outside; then
+        check corp_dns "$corp_dns_label" skip "$asked: expected outside the corporate network"
     else
-        check corp_dns "internal DNS answers" fail "@$split_server for $split_domain timeout"
+        check corp_dns "$corp_dns_label" fail "$asked, so internal names do not resolve there"
     fi
 else
-    check corp_dns "internal DNS answers" skip "no split-DNS entry configured"
+    check corp_dns "$corp_dns_label" skip "no split-DNS entry configured"
 fi
 
 # Conduit's own layers, and the resolver apps actually use.
@@ -389,8 +431,11 @@ fi
 echo
 failed() { [[ "${result[$1]}" == fail ]] }
 answered() { [[ "${result[$1]}" == ok ]] }
+# The internal DNS server answered anything, as itself: reachability, not location.
+internal_dns_reached() { ! $intercepted && [[ "${rcodes[corp_dns]:-timeout}" != timeout ]] }
+internal_dns_silent() { failed corp_dns && [[ "${rcodes[corp_dns]}" == timeout ]] }
 # Something past this network's own DNS server answered, so the network does carry traffic.
-reaches_beyond() { answered corp_proxy || answered corp_dns || answered vpn_dns }
+reaches_beyond() { answered corp_proxy || internal_dns_reached || { answered vpn_dns && ! $intercepted } }
 web_request() { answered internet || $proxy_passes }
 case "${rcodes[system]:-}" in
     timeout) system_result="does not answer" ;;
@@ -413,31 +458,33 @@ elif $uses_conduit && [[ "${rcodes[system]}" == timeout ]]; then
     fi
     failed internet && failed public_dns &&
         verdict+=" Whether this network reaches the internet is inconclusive: $direct also fail, which a network that blocks direct traffic causes too."
-elif ! $vpn_full && failed internet && failed public_dns && ! reaches_beyond; then
-    if answered network_dns && { ! answered system || [[ "$system_dns" == "${network_dns%% *}" ]] }; then
+elif ! $vpn_full && failed internet && { failed public_dns || $intercepted } && ! reaches_beyond; then
+    if answered network_dns && ! $intercepted && { ! answered system || [[ "$system_dns" == "${network_dns%% *}" ]] }; then
         verdict="This network is not reaching the internet: $direct all fail, and only its own DNS server answers, maybe from a cache. Switch networks or restart the hotspot or router. Restarting the Mac or Conduit will not help."
     elif ! answered system; then
         verdict="This network is not passing traffic: $direct all fail. Switch networks or restart the hotspot or router. Restarting the Mac or Conduit will not help."
     else
         verdict="Inconclusive: names resolve through $system_shown, but $direct all fail. This network may block those addresses, or the answer came from a cache."
     fi
-elif $vpn_full && failed vpn_dns && failed system && ! answered corp_proxy && ! answered corp_dns; then
+elif $vpn_full && failed vpn_dns && failed system && ! answered corp_proxy && ! internal_dns_reached; then
     verdict="The VPN's DNS servers do not answer (none of the $vpn_tried tried), and the system resolver $system_shown $system_result."
-    if $proxy_silent || failed corp_dns; then
+    if $proxy_silent || internal_dns_silent; then
         verdict+=" No corporate endpoint answers through the tunnel either, so it may not be carrying traffic. Reconnect the VPN, or disconnect it if the network underneath changed."
     else
         verdict+=" Whether the tunnel carries traffic is unverified: no check independent of DNS ran through it. Reconnect the VPN if this persists."
     fi
 elif answered system && ! web_request && ! answered corp_proxy && ! $vpn_full && failed internet; then
     verdict="Names resolve, maybe from a cache, but no web request got through: direct HTTPS to 1.1.1.1 and 9.9.9.9 fails$proxies_failed."
-elif answered system && $vpn_full && failed corp_proxy && ! answered vpn_dns && ! answered corp_dns; then
+elif answered system && $vpn_full && failed corp_proxy && ! answered vpn_dns && ! internal_dns_reached; then
     verdict="Names resolve, maybe from a cache, but neither the VPN's DNS servers nor a corporate proxy answer through the tunnel (none of the $proxies_tried tried). Reconnect the VPN."
 elif answered system && failed corp_proxy; then
     verdict="Names resolve, but no corporate proxy answers through the VPN (none of the $proxies_tried tried), so corporate sites may fail."
 elif answered system && failed vpn_dns; then
     verdict="Names resolve, but the VPN's DNS servers do not answer, so internal names may fail."
-elif answered system && failed corp_dns; then
+elif answered system && internal_dns_silent; then
     verdict="Names resolve, but the internal DNS server does not answer, so internal names may fail."
+elif answered system && failed corp_dns; then
+    verdict="Names resolve, but the internal DNS server does not resolve $internal_name, so internal names may fail."
 elif answered system && web_request; then
     exit_code=0 verdict="Names resolve and the network passes traffic."
 elif answered system && answered corp_proxy; then
@@ -464,7 +511,7 @@ elif [[ "$config_state" == unreadable ]]; then
 elif answered corp_proxy; then
     location="corporate network (experimental: a corporate proxy answers without the VPN)"
 elif answered corp_dns; then
-    location="unknown (the internal DNS server answers directly, but no corporate proxy does)"
+    location="unknown (the internal DNS server resolves $internal_name directly, but no corporate proxy answers)"
 elif (( ! $#upstreams )) && [[ "${split_dns[1]:-}" != split ]]; then
     location="unknown (no corporate proxy or internal DNS server configured)"
 elif ! answered internet; then

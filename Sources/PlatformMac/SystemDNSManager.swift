@@ -33,9 +33,8 @@ package final class SystemDNSManager: @unchecked Sendable {
         return false
     }
 
-    /// One operation at a time. The manager keeps no state of its own, but
-    /// each operation reads the journal and then acts on what it read, and
-    /// the hosts now run `reconcile` and the relay restart off the main
+    /// One operation at a time. Each operation reads the journal and then
+    /// acts on what it read, and the hosts now run `reconcile` and the relay restart off the main
     /// actor while the start and stop paths still call in from it. Without
     /// this a reconcile that read the journal before a stop's `clear` would
     /// pin an interface to 127.0.0.1 after the clear had restored it, with
@@ -536,13 +535,29 @@ package final class SystemDNSManager: @unchecked Sendable {
 
     // MARK: - DNS relay via helper
 
+    /// The target of the last start this manager sent with no stop since, for the log line only. The helper answers a
+    /// start for the target its relay already serves without binding anything, and every reconcile sends one.
+    private var startedRelayTarget: Int?
+
     package func startRelay(forwarderPort: Int, logger: (any LogSink)?) throws {
-        do {
-            try privilegeClient.execute(.startDNSRelay, values: [String(forwarderPort)])
-            logger?.log(.notice, "DNS relay started on :53 -> :\(forwarderPort) via helper.", category: .system)
-        } catch {
-            logger?.log(.warning, "Failed to start DNS relay via helper: \(error.displayDescription)", category: .system)
-            throw error
+        try operations.withLock {
+            let previous = startedRelayTarget
+            startedRelayTarget = nil
+            do {
+                try privilegeClient.execute(.startDNSRelay, values: [String(forwarderPort)])
+            } catch {
+                logger?.log(.warning, "Failed to start DNS relay via helper: \(error.displayDescription)", category: .system)
+                throw error
+            }
+            startedRelayTarget = forwarderPort
+            switch previous {
+            case forwarderPort:
+                logger?.log(.debug, "DNS relay already running on :53 -> :\(forwarderPort).", category: .system)
+            case let previous?:
+                logger?.log(.notice, "DNS relay moved to :53 -> :\(forwarderPort) from :\(previous) via helper.", category: .system)
+            case nil:
+                logger?.log(.notice, "DNS relay started on :53 -> :\(forwarderPort) via helper.", category: .system)
+            }
         }
     }
 
@@ -590,6 +605,7 @@ package final class SystemDNSManager: @unchecked Sendable {
     }
 
     package func stopRelay(logger: (any LogSink)?) {
+        operations.withLock { startedRelayTarget = nil }
         do {
             try privilegeClient.execute(.stopDNSRelay, values: [])
             logger?.log(.notice, "DNS relay on :53 stopped.", category: .system)
