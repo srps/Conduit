@@ -1,13 +1,13 @@
-# 0051: Resolve upstream proxy hostnames through the tunnel's servers, never through DoH
+# 0051: Resolve upstream proxy hostnames under no split-DNS rule through the tunnel's servers, not DoH
 
 - Date: 2026-11-19
-- Decision: proposed
+- Decision: accepted (owner, 2026-11-30, #349)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
 
-The owner approved the approach in [#331](https://github.com/srps/Conduit/issues/331). The record stays `proposed` until the pull request that carries it records the owner's acceptance; it then reads `accepted (owner, YYYY-MM-DD, #N)`.
+The owner approved the approach in [#331](https://github.com/srps/Conduit/issues/331). The owner accepted the record on 2026-11-30, in #349.
 
 ## Context
 
@@ -25,7 +25,7 @@ That path has a circular dependency. While the VPN is connected, DoH prefers the
 
 1. **Which names.** The hosts of the enabled upstreams in `ProxyConfig`, and the hosts of the `PROXY` entries a PAC answer named. The configuration bounds the first set. The second is the last `PACProxyHosts.limit` (32) hosts used: the engine records the first 32 distinct `PROXY` hostnames of every answer it gives, cached or evaluated, last to first, so an answer's first choice is the newest. Recording a new host past the limit evicts the host used longest ago, which then resolves as a public name until an answer names it again, and emits `pac.proxy_hosts_evicted` (once a minute, counts only). `HTTPS` entries are rejected by `PACChain.classify` and never dialled, so they are not recorded. The record belongs to one PAC URL: it is emptied when PAC routing is off or its URL differs from the one the hosts were learned from, when the engine retires its evaluator or drops its script, and when a refresh installs a different script, in the same step that retires or replaces the script. An answer is stamped together with the script or cached route it comes from, and recorded only if nothing emptied the record since and the configuration still routes by the stamped PAC, so an evaluation that finishes after PAC was turned off never makes its proxy a tunnel name. The configured upstreams are never in the record and stay in the set.
 2. **Matching.** Exact, ignoring case and a trailing dot, or a proxy host followed by more labels: the system resolver appends a search domain to a relative name such as `proxy`, and a network can set that domain to a zone it owns, which DoH would answer faithfully (#330 review follow-up). A name under a proxy host (`eu.proxy.example.com`) is a public name. The search-expanded forms of the PAC URL's host and of every configured upstream, enabled or not (`LocalDNSForwarder.credentialHosts`), take this path too, since the PAC decides routing and names the proxies Conduit authenticates to. Their exact names keep their own paths, so a public PAC host still loads through a tunnel whose servers answer only internal names, even when it is also an expansion of a shorter configured name (`proxy.example.net` beside an upstream `proxy`): that answer is the one the configuration already trusts for that name. An exact enabled or PAC-learned proxy host still asks only the tunnel.
-3. **When.** Only while `SplitDNSTable.usesPushedServers`, and only for a name under no split-DNS rule. A name under a rule keeps the rule's path. A `.local` proxy host under no rule is a proxy host first: it asks the pushed servers, not the table's first servers.
+3. **When.** Only while `SplitDNSTable.usesPushedServers`, and only for a name under no split-DNS rule. A name under a rule keeps the rule's path, including 0043's DoH fallback when no server of the rule replies. A `.local` proxy host under no rule is a proxy host first: it asks the pushed servers, not the table's first servers.
 4. **How.** Ask every pushed server, in rule order and each once (`SplitDNSTable.pushedServers`), with `internalDomainTimeout`, the internal stage budget and the internal servers' circuit breaker, as an internal name is asked. The first reply, NXDOMAIN included, is the answer. Silence answers SERVFAIL. It never falls through to DoH or to the 0050 network resolver. Like an internal answer, it is not cached.
 5. **Off the VPN.** No pushed servers are in use, so the names take the public-name path unchanged.
 6. **Reporting.** `dns.proxy_host_via_tunnel` with `name=`, `servers=` (a count, never an address), `outcome=answered|silent|not_asked` and `suppressed=`, at most one per outcome per 60 s, as `dns.network_resolver_fallback` is.

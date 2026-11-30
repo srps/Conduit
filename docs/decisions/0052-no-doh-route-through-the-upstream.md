@@ -1,13 +1,13 @@
-# 0052: No DoH route through the upstream; the tunnel's resolvers cover a full tunnel that drops direct DoH
+# 0052: No DoH route through the upstream; a full tunnel that drops direct DoH is covered only where its resolvers answer public names
 
 - Date: 2026-11-27
-- Decision: proposed
+- Decision: accepted (owner, 2026-11-30, #349)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
 - Superseded by: none
 
-The owner chose this on 2026-11-27, after a review of the unmerged #306 branches. The record stays `proposed` until the pull request that carries it records the owner's acceptance. It then reads `accepted (owner, YYYY-MM-DD, #N)`.
+The owner chose this on 2026-11-27, after a review of the unmerged #306 branches. The owner accepted the record, with its rationale corrected, on 2026-11-30, in #349.
 
 ## Context
 
@@ -21,37 +21,39 @@ Part C of #306 built that upstream route, but it never merged. It is about 3,000
 
 The code is on the local branch `claude/doh-306-round7-wip` and the remote `claude/doh-no-proxy-auth-prompt`.
 
-Decision 0049 changes what DNS depends on while a full tunnel is up. Conduit's helper publishes its own DNS key, so the Mac resolves through Conduit. The relay behind that key fails over to the servers the VPN pushed, inside the tunnel. On a full tunnel, DoH is no longer the path that decides whether names resolve.
+Decision 0049 changes what DNS depends on while a full tunnel is up. Conduit's helper publishes its own DNS key, so the Mac resolves through Conduit. The relay behind that key fails over to the servers the VPN pushed, inside the tunnel, but only when Conduit stops answering. On a full tunnel whose servers resolve public names, DoH is no longer the only path for them.
+
+The owner's VPN is not such a tunnel. Its pushed servers answer NXDOMAIN for public names (0049, Context), and did again on 2026-11-30 for `www.apple.com` and `api.anthropic.com`. For a public name the forwarder asks the table's first server once and, unless that server resolves the name, DoH. When DoH is unanswered, it replies with that server's reply, NXDOMAIN on the owner's VPN, or SERVFAIL when the server was silent ([`LocalDNSForwarder.swift`](../../Sources/ProxyKernel/Network/LocalDNSForwarder.swift)). 0049's relay ends a query at the first matching reply, so it does not fail over while the forwarder replies within the relay's 10 s lifetime ([`DNSFailoverRelay.swift`](../../Sources/ProxyKernel/Network/DNSFailoverRelay.swift)). On 2026-11-30, what resolved public names on the owner's VPN was DoH through Conduit's own listener (`dns.doh_route_changed route=proxy_and_direct`).
 
 ## Decision
 
 1. Conduit adds no DoH route through an upstream proxy. DoH keeps the two routes of 0045 and #339: direct, and Conduit's own listener. The listener route is skipped while client traffic routes directly.
-2. On a full tunnel that drops direct DoH, public names resolve through the tunnel's own servers under 0049. That replaces the upstream route 0045 expected.
+2. Conduit accepts a coverage gap. When neither DoH route reaches a provider and the forwarder's single attempt on the table's first server gives no usable answer, the client gets that server's reply (NXDOMAIN on the owner's VPN), or SERVFAIL when it was silent. On a VPN with no manual split-DNS entry that names servers, that server is the first pushed one. 0049's relay does not fail over, because the forwarder answered. On a VPN whose servers answer NXDOMAIN for public names, as the owner's does (0049, Context), the gap covers every public name. There, DoH through Conduit's own listener is what resolves them, and it fails when the client rules route the DoH providers DIRECT, when the listener is down, or when the upstream cannot reach a provider.
 3. The #306 part C branch stays as reference and is not ported.
 
 ## Alternatives
 
-- Port #306 part C. It closes the gap even without 0049, but it adds a second authenticated path to the upstream and a new local port that needs its own admission fence. That is about 3,000 lines to maintain for a case 0049 already covers.
+- Port #306 part C. It would close the gap in item 2, with or without 0049, but it adds a second authenticated path to the upstream and a new local port that needs its own admission fence. That is about 3,000 lines to maintain.
 - Let CFNetwork answer the upstream's 407 again. 0045 rejected this, because it brings back the macOS proxy-password prompt.
 
 ## Consequences
 
 - One fewer authenticated route to the upstream, and no new local port.
-- On a full tunnel, public names depend on the VPN's resolvers answering through 0049's relay, not on DoH reaching a provider. If the tunnel's servers fail, 0049 withdraws its key and the Mac falls back to the VPN client's own resolver configuration.
-- Without 0049, a full tunnel that drops direct 443 while the providers route DIRECT still leaves DoH with no working route. That happens when the override is off or its helper is not installed. The tunnel's own resolver configuration, which macOS uses when Conduit's key is absent, still answers those names.
+- On a full tunnel, public names depend on DoH reaching a provider, or on the table's first server resolving them. 0049 withdraws its key when Conduit stops answering, not when the tunnel's servers fail or answer with a DNS error.
+- Without 0049, a full tunnel that drops direct 443 while the providers route DIRECT still leaves DoH with no working route. That happens when the override is off or its helper is not installed. macOS then uses the tunnel's own resolver configuration, which answers those names only where the tunnel's servers resolve public names. On the owner's VPN they answer NXDOMAIN.
 
 ## Invariants and verification
 
 - DoH never sends a lookup straight to an upstream proxy: `DoHSessionFactoryTests.testRoutesAreDirectAndTheListenerNeverTheUpstream`.
 - The listener route is skipped while client traffic routes directly (`DoHRoute.directOnly`, off the VPN with direct mode for `vpnDisconnected` or `noUpstreamsConfigured`), for the forwarder and the transparent proxy's origin resolver alike: `ProxyChallengeRefusalTests.testADirectOnlyRouteNeverAsksTheLocalProxy` with its control `testAProxyAndDirectRouteAsksTheLocalProxy`, `testTheDoHRouteFollowsWhereClientTrafficGoes`, `OriginResolverTests.testADirectOnlyRouteNeverAsksTheLocalProxy`, `VPNReconnectRoutingTests.testTheDoHRouteFollowsTheVPN` and pm-sim `vpn-reconnect-reprobe`. A route change emits `dns.doh_route_changed`.
-- While 0049's key is published, public names resolve through the relay's tunnel servers, not DoH. 0049 lists its relay and failover tests.
-- Disproved by: on a full tunnel with 0049 active and the DoH providers routed DIRECT, a public name that fails while the tunnel's servers answer it.
+- While 0049's key is published, public names reach the forwarder, which asks the table's first server once and, unless that server resolves the name, DoH. When DoH is unanswered, the server's negative reply stands in and is not cached: `DNSForwarderTests.testAnInternalNXDOMAINServedBecauseDoHFailedIsNotCached`. The relay does not fail over while Conduit answers: `DNSFailoverRelayTests.testAQueryGoesToConduitWhileItAnswers` and `testASlowConduitThatAnswersTheProbeIsNotRaced`.
+- Disproved by: on a full tunnel with 0049's key published, a public name that fails while DoH through Conduit's listener reaches a provider, or while the table's first server resolves it.
 
 ## Implementation evidence
 
-No upstream route is built. The two routes and `DoHRoute` are in [`DoHSessionFactory.swift`](../../Sources/ProxyKernel/Network/DoHSessionFactory.swift) (#339), the orchestrator recomputes the route on every VPN or direct-mode change, and the coverage on a full tunnel is 0049's relay.
+No upstream route is built. The two routes and `DoHRoute` are in [`DoHSessionFactory.swift`](../../Sources/ProxyKernel/Network/DoHSessionFactory.swift) (#339), and the orchestrator recomputes the route on every VPN or direct-mode change. On a full tunnel, 0049's relay brings public names to the forwarder, and DoH through the listener answers them where the tunnel's servers do not.
 
-Does not prove: that public names resolve on a real full-tunnel VPN whose PAC sends the DoH providers DIRECT. That check is the pending validation.
+Does not prove: how the gap in item 2 behaves on a real full-tunnel VPN whose PAC sends the DoH providers DIRECT. That check is the pending validation.
 
 ## Open questions
 
