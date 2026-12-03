@@ -114,7 +114,9 @@ Implemented in #330, which first shipped the rewrite (alternative A) and then re
 
 Real-VPN check, 2026-11-30, recorded in #349. On the owner's full-tunnel Cisco VPN, with the installed build, the helper's key was resolver #1 on port 15353. `dns.vpn_override_armed` and `dns.vpn_override_published` came at connect. The app disarmed the override and the key was withdrawn on disconnect (`dns.vpn_override_disarmed reason=not_in_use`) and before Quit and Stop (`reason=stop`). After a relaunch the key was published again.
 
-Does not prove: behaviour with a real Cisco client beyond experiments 1 and 2 and the 2026-11-30 check; sleep and wake and process death on the real VPN, which were not tested; the design's other owner checks, which that check did not record. Validation stays pending.
+Workday on the real VPN, 2026-12-03, from the installed app's and helper's logs. The installed build of `5b7ebfb3`, whose helper has the same code hash as the one installed on 2026-11-30, ran on the owner's full-tunnel Cisco VPN from 09:59 to 17:06 UTC. At connect the helper counted one unanswered check as silent, armed at 09:59:42 and published its key on port 15353 at 09:59:52. Over the seven hours on the VPN the logs show no `dns.vpn_override_suspended`, no `dns.vpn_override_not_first` and no helper error. At the user's disconnect the app disarmed the override (`reason=not_in_use`) and the key was withdrawn in the same millisecond.
+
+Does not prove: behaviour with a real Cisco client beyond experiments 1 and 2 and the 2026-11-30 and 2026-12-03 checks; sleep and wake and process death on the real VPN, which were not tested; the design's other owner checks, which neither check recorded. Validation stays pending.
 
 ## Open questions
 
