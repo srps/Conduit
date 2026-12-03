@@ -7,32 +7,50 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
-**Needs a helper update.** The full-tunnel resolver override below runs in the
-privileged helper, so it needs the helper from this build: reinstall it from
+The 0.7.0 notes below are prepared for packaging. 0.6.2 is the latest published
+release.
+
+## 0.7.0
+
+This release makes Conduit's VPN on/off verdict, and the split DNS that depends
+on it, follow what macOS reports even after a missed change notification, a
+failed reading or a Stop and Start. Split DNS now follows the resolvers a
+connected VPN pushes. On a full-tunnel VPN that takes the Mac's default
+resolver, public names resolve again (decision 0049), and stopping DNS or
+uninstalling the helper no longer leaves DNS dead. The release also stops DoH
+from raising the macOS proxy-password dialog on the first full-tunnel VPN
+connect, keeps an upstream in failover after a half-open probe that ended
+without a verdict, and refuses SOCKS5 names and tunnel targets that could add
+lines to an authenticated CONNECT or to `proxy.log`. The schema-two settings
+files keep their format: `config.json` gains an optional
+`dnsFollowVPNResolvers` key, which 0.6.2 skips as an unknown key. The
+platform-state journal keeps its format, so 0.6.2 can still read the files
+this version writes. The legacy v1 control protocol is unchanged, and the v2
+runtime snapshot only gains the optional `detectedSplitDNS` field.
+
+**Needs a helper update.** The full-tunnel resolver override runs in the
+privileged helper, so it needs the helper from this release: reinstall it from
 Settings → General → **Update Helper** (one admin prompt), or with
 `sudo ./install-helper.sh` from a source checkout. Helper protocol v5 is
-unchanged; an older helper keeps working, lacks the new feature, and the app
-then leaves the resolver order alone.
+unchanged; a 0.6.2 helper keeps working, lacks the override, and the app then
+leaves the resolver order alone. The new helper also refuses a DNS server
+address with a NUL byte in it, which the app already refuses before it asks.
 
-- A burst of proxy connections that fall back to NTLM while the saved
-  password is still being read, as behind the Keychain prompt after an
-  update, no longer stalls Conduit. Each handshake waits for that read off
-  Swift's shared threads, so the rest of Conduit keeps running and every
-  handshake gets the password once it arrives (#327).
-- Uninstalling the helper no longer leaves DNS dead. With Manage system DNS
-  on, your network services point at Conduit's resolver on 127.0.0.1, which
-  the helper serves. Uninstall Helper in Settings now restores the DNS servers
-  Conduit recorded first, in every location, and keeps the helper, saying
-  what is left, when any service still points at Conduit.
-  While it works, Conduit does not start DNS, reload or save Settings; your
-  Settings changes stay in place to save once it ends. `uninstall-helper.sh`
-  refuses while a service uses 127.0.0.1 for DNS, or when it cannot read the
-  network settings, unless you pass `--force`. Both stop without deleting
-  anything unless macOS confirms the helper is unloaded.
-- Stopping DNS no longer leaves DNS dead when Conduit cannot restore your DNS
-  settings. While a network service still uses Conduit's resolver, DNS keeps
-  running, stays on after a relaunch, and Conduit says why; stop DNS again to
-  retry. No other service is pointed at the resolver meanwhile.
+### Added
+
+- Split DNS follows the resolvers a connected VPN pushes (#290 part 2,
+  decision 0044). While a tunnel is up, the DNS forwarder asks the servers the
+  tunnel pushed for the domains it pushed them for, ahead of any manual entry
+  for the same domain, and stops when the tunnel goes down. A VPN flap keeps
+  the last set in use. While the VPN status is Unknown, the set is withheld. A
+  dynamic store that cannot be read, created or subscribed to drops the set
+  until a reading succeeds. Conduit tries again after 1, 2, 4, 8 and 16 s, then
+  every 30 s (decision 0048, #304). No forwarder restart and no configuration
+  write is involved, and manual entries work as before. `dnsFollowVPNResolvers: false` in
+  `config.json` turns it off; Settings has no control for it yet. New events:
+  `dns.split_table_changed`, `dns.split_detected`,
+  `dns.split_resolver_ignored`, `dns.split_detection_failed`,
+  `dns.split_detection_recovered`.
 - On a full-tunnel VPN that takes the Mac's default resolver (seen with macOS
   27), public names resolve again. While "Manage system DNS" is on, the relay
   serves and live split DNS has the tunnel's servers in use, the helper
@@ -57,33 +75,6 @@ then leaves the resolver order alone.
   refuses keeps the relay up on the VPN's servers until a later try removes it.
   A VPN DNS server the relay cannot reach is skipped and tried again with
   backoff instead of stalling every lookup.
-- The DNS forwarder serves up to 256 lookups at once, up from 64. With the
-  full-tunnel override every lookup on the Mac reaches it, and a reconnect
-  burst went past 64 and was answered SERVFAIL (#328). Past the limit a lookup
-  is still answered SERVFAIL, never queued.
-- A DNS lookup in flight when a network change or VPN flap resets the DNS
-  transports is now re-run once on the fresh transports within its lookup
-  window, or left unanswered so the client asks again. It no longer gets
-  SERVFAIL, which macOS caches, so a name could stay unresolvable well after
-  the reset once every lookup on the Mac goes through Conduit.
-  While the network path is unsatisfied, lookups are dropped instead of
-  answered SERVFAIL (`dns.unsatisfied_path_dropped` replaces
-  `dns.unsatisfied_path_servfail`). New event `dns.reset_lookup_rerun`.
-- Off the VPN, on a corporate LAN that blocks public DNS-over-HTTPS, lookups
-  now fall back to the network's own DNS server (the one DHCP gives the Mac)
-  when DoH gets no answer and no split-DNS server covers the name, so the PAC,
-  the upstream proxies' hostnames and public names resolve again without a
-  manual split-DNS entry. While DoH answers, or while a VPN's pushed servers
-  are in use, that server is never asked. When DNS starts answering again,
-  Conduit retries the PAC and the upstream probe at once instead of after the
-  PAC's failure backoff, and the DNS health check no longer restarts a relay
-  that only had slow upstreams (decision 0050).
-- The upstream proxy hostnames a PAC answer named stop resolving through the
-  VPN's servers once PAC is turned off, its URL changes or its script is
-  replaced; an answer still being worked out at that moment no longer adds
-  its proxy. Configured upstreams keep resolving through the tunnel
-  (decision 0051).
-
 - `scripts/probe-network.sh` checks each layer between the Mac and the
   internet using IP addresses only, so it works while DNS is down, and names
   the first one that fails. A network that has stopped passing traffic, such
@@ -94,66 +85,10 @@ then leaves the resolver order alone.
   experimental and says unknown when the answers disagree. When only a proxy's
   login challenge shows the network works, it says it reached the proxy
   instead of calling the network healthy.
-
-- Off the VPN, when client traffic routes directly, DNS-over-HTTPS lookups,
-  the transparent proxy's included, no longer also go through the corporate
-  proxy. That route only repeated the direct attempt through one more hop that
-  could fail. On the VPN, and on a corporate network without it, each lookup
-  still asks the proxy and direct at the same time (`dns.doh_route_changed`).
-
-- When every DNS-over-HTTPS provider fails and the CONNECT through Conduit's
-  listener to one of them failed, the warning now names that listener and
-  gives the upstream behind it refusing, blocking or failing to reach the
-  provider as one possible cause. It used to call the providers unreachable.
-
-- The transparent proxy's DNS-over-HTTPS lookups through Conduit's listener
-  share one session per route, so a provider's two encodings can reuse one
-  connection instead of opening one each. Each connection is a tunnel the
-  corporate proxy authenticates, so a lookup can cost fewer authentications.
-
-- A proxied port tunnel whose remote host is not a host name or IP address is
-  flagged on its row in the tunnel editor. The tunnel start refuses that tunnel
-  alone and starts the rest (`tunnel.start_refused`), and the tunnels' status
-  says it was refused instead of calling it a bind failure. It used to bind and
-  then fail every connection.
-
-## 0.7.0
-
-This release makes Conduit's VPN on/off verdict, and the split DNS that depends
-on it, follow what macOS reports even after a missed change notification, a
-failed reading or a Stop and Start. Split DNS now follows the resolvers a
-connected VPN pushes. The release also stops DoH from raising the macOS
-proxy-password dialog on the first full-tunnel VPN connect, keeps an upstream
-in failover after a half-open probe that ended without a verdict, and refuses
-SOCKS5 names and tunnel targets that could add lines to an authenticated
-CONNECT or to `proxy.log`. Helper protocol v5 is unchanged. The schema-two
-settings files keep their format: `config.json` gains an optional
-`dnsFollowVPNResolvers` key, which 0.6.2 skips as an unknown key. The
-platform-state journal keeps its format, so 0.6.2 can still read the files
-this version writes. The legacy v1 control protocol is unchanged, and the v2
-runtime snapshot only gains the optional `detectedSplitDNS` field.
-
-No helper update is needed. The helper's own code and its protocol did not
-change, and Settings → General shows a 0.6.2 helper as "Installed and running". A helper
-built from this release refuses one more input than the 0.6.2 helper, a DNS
-server address with a NUL byte in it, and the app already refuses that address
-before it asks the helper.
-
-### Added
-
-- Split DNS follows the resolvers a connected VPN pushes (#290 part 2,
-  decision 0044). While a tunnel is up, the DNS forwarder asks the servers the
-  tunnel pushed for the domains it pushed them for, ahead of any manual entry
-  for the same domain, and stops when the tunnel goes down. A VPN flap keeps
-  the last set in use. While the VPN status is Unknown, the set is withheld. A
-  dynamic store that cannot be read, created or subscribed to drops the set
-  until a reading succeeds. Conduit tries again after 1, 2, 4, 8 and 16 s, then
-  every 30 s (decision 0048, #304). No forwarder restart and no configuration
-  write is involved, and manual entries work as before. `dnsFollowVPNResolvers: false` in
-  `config.json` turns it off; Settings has no control for it yet. New events:
-  `dns.split_table_changed`, `dns.split_detected`,
-  `dns.split_resolver_ignored`, `dns.split_detection_failed`,
-  `dns.split_detection_recovered`.
+  Where something answers DNS sent to any address, as Cisco Secure Client's
+  filter does off the VPN, the probe says so and counts no such answer as a
+  server reached; its internal DNS check passes only when the internal server
+  resolves one of your proxies' names.
 
 ### Changed
 
@@ -184,6 +119,28 @@ before it asks the helper.
 - A VPN flap that went stale across a sleep now ends with the first reading
   after the wake, and that reading closes the tunnel pool's circuit breakers
   (the monitor half of #314).
+- The DNS forwarder serves up to 256 lookups at once, up from 64. With the
+  full-tunnel override every lookup on the Mac reaches it, and a reconnect
+  burst went past 64 and was answered SERVFAIL (#328). Past the limit a lookup
+  is still answered SERVFAIL, never queued.
+- The upstream proxy hostnames a PAC answer named stop resolving through the
+  VPN's servers once PAC is turned off, its URL changes or its script is
+  replaced; an answer still being worked out at that moment no longer adds
+  its proxy. Configured upstreams keep resolving through the tunnel
+  (decision 0051).
+- Off the VPN, when client traffic routes directly, DNS-over-HTTPS lookups,
+  the transparent proxy's included, no longer also go through the corporate
+  proxy. That route only repeated the direct attempt through one more hop that
+  could fail. On the VPN, and on a corporate network without it, each lookup
+  still asks the proxy and direct at the same time (`dns.doh_route_changed`).
+- When every DNS-over-HTTPS provider fails and the CONNECT through Conduit's
+  listener to one of them failed, the warning now names that listener and
+  gives the upstream behind it refusing, blocking or failing to reach the
+  provider as one possible cause. It used to call the providers unreachable.
+- The transparent proxy's DNS-over-HTTPS lookups through Conduit's listener
+  share one session per route, so a provider's two encodings can reuse one
+  connection instead of opening one each. Each connection is a tunnel the
+  corporate proxy authenticates, so a lookup can cost fewer authentications.
 
 ### Fixed
 
@@ -298,6 +255,57 @@ before it asks the helper.
   when the proxy stops or a listener is rebuilt mid-dial, is closed and frees
   its pool slot (`connection.tunnel_abandoned`). Before, the connection stayed
   open and counted against the pool.
+- A burst of proxy connections that fall back to NTLM while the saved
+  password is still being read, as behind the Keychain prompt after an
+  update, no longer stalls Conduit. Each handshake waits for that read off
+  Swift's shared threads, so the rest of Conduit keeps running and every
+  handshake gets the password once it arrives (#327).
+- Uninstalling the helper no longer leaves DNS dead. With Manage system DNS
+  on, your network services point at Conduit's resolver on 127.0.0.1, which
+  the helper serves. Uninstall Helper in Settings now restores the DNS servers
+  Conduit recorded first, in every location, and keeps the helper, saying
+  what is left, when any service still points at Conduit.
+  While it works, Conduit does not start DNS, reload or save Settings; your
+  Settings changes stay in place to save once it ends. `uninstall-helper.sh`
+  refuses while a service uses 127.0.0.1 for DNS, or when it cannot read the
+  network settings, unless you pass `--force`. Both stop without deleting
+  anything unless macOS confirms the helper is unloaded.
+- Stopping DNS no longer leaves DNS dead when Conduit cannot restore your DNS
+  settings. While a network service still uses Conduit's resolver, DNS keeps
+  running, stays on after a relaunch, and Conduit says why; stop DNS again to
+  retry. No other service is pointed at the resolver meanwhile.
+- A DNS lookup in flight when a network change or VPN flap resets the DNS
+  transports is now re-run once on the fresh transports within its lookup
+  window, or left unanswered so the client asks again. It no longer gets
+  SERVFAIL, which macOS caches, so a name could stay unresolvable well after
+  the reset once every lookup on the Mac goes through Conduit.
+  While the network path is unsatisfied, lookups are dropped instead of
+  answered SERVFAIL (`dns.unsatisfied_path_dropped` replaces
+  `dns.unsatisfied_path_servfail`). New event `dns.reset_lookup_rerun`.
+- Off the VPN, on a corporate LAN that blocks public DNS-over-HTTPS, lookups
+  now fall back to the network's own DNS server (the one DHCP gives the Mac)
+  when DoH gets no answer and no split-DNS server covers the name, so the PAC,
+  the upstream proxies' hostnames and public names resolve again without a
+  manual split-DNS entry. While DoH answers, or while a VPN's pushed servers
+  are in use, that server is never asked. When DNS starts answering again,
+  Conduit retries the PAC and the upstream probe at once instead of after the
+  PAC's failure backoff, and the DNS health check no longer restarts a relay
+  that only had slow upstreams (decision 0050).
+- A proxied port tunnel whose remote host is not a host name or IP address is
+  flagged on its row in the tunnel editor. The tunnel start refuses that tunnel
+  alone and starts the rest (`tunnel.start_refused`), and the tunnels' status
+  says it was refused instead of calling it a bind failure. It used to bind and
+  then fail every connection.
+- A DNS Start while the forwarder was still serving, as after a Stop that kept
+  DNS serving because a network service still used it, keeps the DNS health
+  check running. The check used to stop, so a relay that died afterwards was
+  not restarted and the full-tunnel override was not refreshed. That Start
+  also points the restored network services at Conduit's resolver again
+  (#346).
+- Test DNS shows its result. Both buttons say "Testing…", then whether
+  Conduit's resolver answered and when; a button stays disabled while its test
+  runs. Test DNS also works while DNS shows a warning or has failed, when the
+  check matters most (#342).
 
 ### Development
 
@@ -309,6 +317,9 @@ before it asks the helper.
   recorded them (decision 0047).
 - A TLA+ model of VPN detection, from the dynamic store to the `/etc/resolver`
   entry files, runs in CI (`formal/vpn-detection/`, #321).
+- A TLA+ model of the full-tunnel resolver override
+  (`formal/vpn-detection/VPNDNSOverride.tla`) runs in CI beside the detection
+  model, and the full tier of both runs before a release tag is drafted.
 
 ## 0.6.2
 
