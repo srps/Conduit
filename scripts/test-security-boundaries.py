@@ -172,7 +172,8 @@ def main():
             startup(directory, ["--minimal", "--host", host])
         startup(directory, ["--minimal", "--host", "localhost", "--dns-port", "0", "--socks-port", "0"], succeeds=True)
         bindings = json.loads((directory / "ready.json").read_text())
-        assert all(bindings[name] == "127.0.0.1" for name in ["proxyHost", "socksHost", "dnsHost"])
+        assert all(bindings[name] == "127.0.0.1" for name in ["proxyHost", "socksHost", "dnsHost"]), bindings
+        guarding(None)
 
         config = {
             "profileName": "Security regression original",
