@@ -19,3 +19,17 @@
 race:ByteBuffer._Storage.reallocStorage
 race:ByteBuffer._Storage.allocateStorage
 race:ByteBuffer._slicedStorageBuffer
+#
+# Swift continuation handoff in NIO's async bridge. `EventLoopFuture.get()`
+# resumes an UnsafeContinuation from the event-loop thread, sometimes while
+# the awaiting task is still returning from the continuation closure. The
+# concurrency runtime orders that handoff with its own atomics, which TSan
+# cannot see because the runtime is not instrumented. TSan then pairs the
+# loop thread's read in `UnsafeContinuation.resume` with the task's next
+# write to its frame. The same report reproduces with no NIO at all: a
+# stdlib `withUnsafeThrowingContinuation` resumed from a plain thread
+# draining a lock-protected queue (Swift 6.4.2 locally, Xcode 26.6 in CI).
+# This is the one allowed exception to the rule above: the matching frames
+# are NIO's resume callback, which calls only `resume` and runs no
+# ProxyKernel code, so this entry hides no report in our own code.
+race:EventLoopFuture.get()
