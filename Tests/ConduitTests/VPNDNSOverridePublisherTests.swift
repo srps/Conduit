@@ -462,6 +462,7 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
             wokeDuringTick.value = woke.wait(timeout: .now() + 0.2) == .success
         }
         publisher.tick()
+        XCTAssertFalse(wokeDuringTick.value, "the watchdog's wake waits for the tick's step to end")
         // Read `removed` only after the watchdog's signal: polling it races the watchdog's write.
         if !wokeDuringTick.value {
             XCTAssertEqual(woke.wait(timeout: .now() + 5), .success, "the watchdog's wake finishes after the tick")
