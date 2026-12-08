@@ -330,5 +330,13 @@ class RunTests(unittest.TestCase):
         self.assertIn("needs 1000000 GiB of memory", str(raised.exception))
 
 
+class CommandLineTests(unittest.TestCase):
+    def test_tlx_only_check_on_tlc_alone_runs_nothing_and_fails(self):
+        result = subprocess.run([sys.executable, str(CHECK_PY), "--engine", "tlc",
+                                 "--only", "liveness-restart-helper-store-outage"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("runs nothing on tlc", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

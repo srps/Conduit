@@ -109,12 +109,14 @@ OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detecti
 
 
 class Spec:
-    def __init__(self, name, module, covered, model, constants, shards=("all",)):
+    def __init__(self, name, module, covered, model, constants, shards=("all",), full_shards=()):
         self.name, self.module, self.covered, self.model = name, module, covered, model
         self.constants = constants
         # The CI shards: one job each. A check names its shard; a mutant runs in its check's,
-        # or in the first one. Every shard must select something in each tier (`validate`).
-        self.shards = list(shards)
+        # or in the first one. Every shard must select something in each tier it runs in, and a
+        # `full_shards` one nothing in the default tier (`validate`).
+        self.shards = list(shards) + list(full_shards)
+        self.full_shards = list(full_shards)
         # Open bugs as (old, new) edits: checks run with the fix; the spec's text runs as a `bug-` mutant that must fail.
         self.fixes = []
 
@@ -129,8 +131,9 @@ class Spec:
 
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
+# `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"},
-                 shards=("rest", "orchestrator"))
+                 shards=("rest", "orchestrator"), full_shards=("combined",))
 OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {})
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
@@ -170,17 +173,22 @@ class Budget:
 
 # The budget decision 0055 measured every check at: the default and full tiers complete within it.
 BUDGET = Budget()
+TLX_ONLY = ("tlx",)
+BOTH_ENGINES = ("tlx", "tlc")
 
 
 class Check:
     def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None,
-                 budget=BUDGET):
+                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None):
         self.name, self.bounds = name, bounds  # None: a `--full` check only
         self.full = full or bounds  # the bounds `--full` runs
         self.invariants, self.properties = list(invariants), list(properties)
         self.spec = spec
         self.shard = shard or spec.shards[0]
         self.budget = budget
+        # The engines that can finish it. TLC skips a tlx-only check and says why, so a run with
+        # TLC alone checks what it always did and a run with both compares what both can finish.
+        self.engines, self.why_tlx_only = engines, why_tlx_only
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this check."""
@@ -214,11 +222,19 @@ CHECKS = [
           properties=LIVENESS, full=dict(HELPER, MaxStarts=1)),
     # Two Starts with the helper outage and no store outage: after a Stop of the proxy alone the
     # monitor runs on, so a report landing while the next Start applies queues a correction,
-    # which can fail while the helper is down. `--full` only; with the store outage as well it
-    # ran past 70 minutes and 12 GB of TLC state on a 12-core laptop without finishing, before
-    # the proxy-alone Stop was in the model.
+    # which can fail while the helper is down. `--full` only; the next check adds the store outage.
     Check("liveness-restart-helper-outage", None, invariants=["TypeOK"], properties=LIVENESS,
           full=dict(HELPER, MaxStoreBreaks=0)),
+    # The same with the store outage as well: every fault budget of the full `safety-helper-outage`,
+    # whose graph it shares, under fair liveness. TLC ran past 70 minutes and 12 GB of state on a
+    # 12-core laptop without finishing it, before the proxy-alone Stop was in the model; tlx finished
+    # it. At 745a08a tlx did: 28.4M distinct states, depth 66, 275 s with 4 workers on an M5 Max,
+    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0055). `--full` only,
+    # on tlx alone, in its own shard, with room to spare on a 16 GB runner.
+    Check("liveness-restart-helper-store-outage", None, invariants=["TypeOK"], properties=LIVENESS,
+          full=HELPER, shard="combined", engines=TLX_ONLY,
+          budget=Budget(maxmem="6G", maxdisk="24G", memory_gib=12, disk_gib=26),
+          why_tlx_only="TLC ran past 70 minutes and 12 GB without finishing"),
 ]
 
 # Each override safety check takes one class of trouble: all of them at once exhausts TLC's memory.
@@ -846,26 +862,55 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
     return checks, chosen
 
 
+def selects(spec, shard, full):
+    """The checks and mutants one shard runs in one tier, or nothing (without exiting)."""
+    checks = [c for c in CHECKS if c.spec is spec and c.shard == shard
+              and c.bounds_for(full, None) is not None]
+    mutants = [m for m in MUTANTS if m.spec is spec and m.shard == shard and m.bounds_for(full, None) is not None]
+    return checks, mutants
+
+
 def validate():
-    """Every check and mutant belongs to a shard its spec declares, and every shard runs
-    something in each tier, so no shard job passes by running nothing."""
+    """Every check and mutant belongs to a shard its spec declares, every shard runs something
+    in each tier it is in, so no shard job passes by running nothing, and a full-only shard runs
+    nothing in the default tier, so no work hides in a shard the default matrix leaves out."""
     for item in CHECKS + MUTANTS:
         if item.shard not in item.spec.shards:
             sys.exit(f"{item.name}: shard {item.shard!r} is not one of {item.spec.name}'s {item.spec.shards}")
+    for check in CHECKS:
+        if not set(check.engines) <= set(BOTH_ENGINES) or "tlx" not in check.engines:
+            sys.exit(f"{check.name}: engines {check.engines} must include tlx and name only tlx and tlc")
+        if (check.engines == TLX_ONLY) != bool(check.why_tlx_only):
+            sys.exit(f"{check.name}: a tlx-only check says why TLC skips it, and only such a check does")
     for spec in SPECS.values():
         for shard in spec.shards:
-            for full in (frozenset(), frozenset({spec.name})):
-                checks, _ = select(spec=spec.name, shard=shard, full_specs=full, mutants=True)
-                if not checks:
+            for full in (False, True):
+                checks, mutants = selects(spec, shard, full)
+                if not full and shard in spec.full_shards:
+                    if checks or mutants:
+                        sys.exit(f"{spec.name} shard {shard} is full-only but runs "
+                                 f"{', '.join(i.name for i in checks + mutants)} in the default tier")
+                elif not checks:
                     sys.exit(f"{spec.name} shard {shard} runs no check{' with --full' if full else ''}")
 
 
-def matrix(specs):
-    """The CI matrix: one entry per shard of each named spec."""
+def matrix(specs, full=False, reference=False):
+    """The CI matrix: one entry per shard of each named spec that runs something in this tier.
+    With `reference`, only the shards with something TLC can finish, for the TLC reference jobs."""
     names = list(SPECS) if specs == "all" else [s for s in specs.split(",") if s]
     if not names or set(names) - set(SPECS):
         sys.exit(f"--matrix: unknown or no spec in {specs!r}; known: {', '.join(sorted(SPECS))}")
-    return {"include": [{"spec": name, "shard": shard} for name in names for shard in SPECS[name].shards]}
+    include = []
+    for name in names:
+        spec = SPECS[name]
+        for shard in spec.shards:
+            if not full and shard in spec.full_shards:
+                continue
+            checks, mutants = selects(spec, shard, full)
+            if reference and not mutants and all("tlc" not in c.engines for c in checks):
+                continue
+            include.append({"spec": name, "shard": shard})
+    return {"include": include}
 
 
 def engines_for(choice):
@@ -931,7 +976,8 @@ def main():
     parser.add_argument("--full-for", metavar="REF",
                         help="print the specs (comma-separated) whose covered or model files changed since REF")
     parser.add_argument("--matrix", nargs="?", const="all", metavar="SPECS",
-                        help="print the CI shard matrix of these specs (comma-separated, default all) as JSON")
+                        help="print the CI shard matrix of these specs (comma-separated, default all) as JSON; "
+                             "with --full the full tier's shards, with --engine tlc or both only shards TLC runs")
     args = parser.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
     validate()
@@ -942,20 +988,30 @@ def main():
         print(",".join(spec.name for spec in SPECS.values() if changed(args.full_for, [spec])))
         return
     if args.matrix:
-        print(json.dumps(matrix(args.matrix), separators=(",", ":")))
+        reference = args.engine in ("tlc", "both")
+        print(json.dumps(matrix(args.matrix, full=args.full is not None, reference=reference),
+                         separators=(",", ":")))
         return
     full_specs = set(SPECS) if args.full == "all" else set((args.full or "").split(",")) - {""}
     checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
     engines = engines_for(args.engine)
+    if not mutants and not any(e in check.engines for check, _ in checks for e in engines):
+        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
+                 + "; ".join(f"{c.name}: {c.why_tlx_only}" for c, _ in checks))
     tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in engines}
     texts = {name: spec.text() for name, spec in SPECS.items()}
     failures = []
 
     for check, bounds in checks:
         cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
-        verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
-               check.budget, engines, tools, args.timeout, failures)
+        usable = [e for e in engines if e in check.engines]
+        for engine in engines:
+            if engine not in usable:
+                print(f"skip {check.name} on {engine}: {check.why_tlx_only}")
+        if usable:
+            verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
+                   check.budget, usable, tools, args.timeout, failures)
 
     for mutant, bounds in mutants:
         text = texts[mutant.spec.name]
