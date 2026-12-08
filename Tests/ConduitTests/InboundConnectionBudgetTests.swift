@@ -149,7 +149,7 @@ final class InboundConnectionBudgetTests: XCTestCase {
         let coordinator = CONNECTCoordinator(pool: pool,
             authenticatorProvider: { _ in throw CocoaError(.featureUnsupported) }, logger: logger)
         return EmbeddedChannel(handler: SOCKS5Handler(
-            connectCoordinator: coordinator, logger: logger, group: loop,
+            connectCoordinator: coordinator, logger: logger,
             directModeProvider: { (true, .noUpstreamsConfigured) }, pacRoutingEngine: nil,
             configProvider: { config }, gatewayMode: false, handshakeTimeout: .seconds(1),
             eventSink: events.append, onConnectionOpened: { _ in XCTFail("Negotiation rejection started routing") }, onConnectionClosed: { _ in },

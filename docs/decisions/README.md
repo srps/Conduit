@@ -77,4 +77,5 @@ Each record carries three statuses, because merged does not mean it works:
 | [0051](0051-resolve-upstream-proxy-names-through-the-tunnel.md) | Resolve upstream proxy hostnames under no split-DNS rule through the tunnel's servers, not DoH | accepted | implemented | none |
 | [0052](0052-no-doh-route-through-the-upstream.md) | No DoH route through the upstream; a full tunnel that drops direct DoH is covered only where its resolvers answer public names | accepted | implemented | pending |
 | [0053](0053-keep-dns-serving-while-a-service-uses-it.md) | Keep DNS serving while a service still uses it, and fence Uninstall Helper | accepted | implemented | none |
-| [0054](0054-suppress-the-continuation-handoff-report.md) | Suppress the TSan continuation-handoff report in NIO's `get()` | proposed | implemented | none |
+| [0054](0054-suppress-the-continuation-handoff-report.md) | Suppress the TSan continuation-handoff report in NIO's `get()` | accepted | implemented | none |
+| [0055](0055-upstream-channels-on-the-client-loop.md) | Dial each upstream channel on its client's event loop | proposed | implemented | none |

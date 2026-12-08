@@ -217,11 +217,12 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
 
         logger.log(.info, "Transparent proxy: SNI=\(sniHost), tunneling to \(target).", category: .proxy)
 
-        connectCoordinator.connectUpstreamTunnel(target: target)
+        connectCoordinator.connectUpstreamTunnel(target: target, on: ctx.eventLoop)
             .hop(to: ctx.eventLoop)
             .whenComplete { [self] result in
                 switch result {
                 case .success(let (upstreamChannel, endpoint, _)):
+                    upstreamChannel.assertDialed(on: ctx.eventLoop)
                     if self.clientGone {
                         self.connectionPool.removeDedicatedTunnelByChannel(upstreamChannel)
                         upstreamChannel.close(mode: .all, promise: nil)
@@ -316,6 +317,7 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
             .whenComplete { [self] result in
                 switch result {
                 case .success(let originChannel):
+                    originChannel.assertDialed(on: eventLoop)
                     if self.clientGone {
                         originChannel.close(mode: .all, promise: nil)
                         return

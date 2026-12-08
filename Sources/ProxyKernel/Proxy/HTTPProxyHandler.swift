@@ -20,7 +20,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private let pacRoutingEngine: PACRoutingEngine?
     private let gatewayMode: Bool
     private let authSource: String?
-    private let eventLoopGroup: EventLoopGroup
     private let onConnectionOpened: @Sendable (ActiveConnectionInfo) -> Void
     private let onConnectionClosed: @Sendable (UUID) -> Void
     private let onConnectionActivity: @Sendable (ConnectionActivity) -> Void
@@ -54,7 +53,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         pacRoutingEngine: PACRoutingEngine?,
         gatewayMode: Bool,
         authSource: String?,
-        eventLoopGroup: EventLoopGroup,
         onConnectionOpened: @Sendable @escaping (ActiveConnectionInfo) -> Void,
         onConnectionClosed: @Sendable @escaping (UUID) -> Void,
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void,
@@ -73,7 +71,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         self.pacRoutingEngine = pacRoutingEngine
         self.gatewayMode = gatewayMode
         self.authSource = authSource
-        self.eventLoopGroup = eventLoopGroup
         self.onConnectionOpened = onConnectionOpened
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
@@ -1043,7 +1040,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         clientEL: EventLoop,
         channelInitializer: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil
     ) -> EventLoopFuture<(Channel, TransitionTicket)> {
-        let eventLoopGroup = self.eventLoopGroup
         let logger = self.logger
         let gatewayMode = self.gatewayMode
         let sockets = pool.socketRegistry
@@ -1052,8 +1048,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         // the SOCKS direct path shares this dial. See `LinkLocalConnectPolicy`.
         return LinkLocalConnectPolicy.dial(host: host, port: port, on: clientEL, eventSink: eventSink) { connectTimeout in
             let makeBootstrap: @Sendable () -> ClientBootstrap = {
-                let bootstrap = ClientBootstrap(group: eventLoopGroup)
-                    .resolver(AddressFamilyAwareResolver(group: eventLoopGroup))
+                let bootstrap = ClientBootstrap(group: clientEL)
+                    .resolver(AddressFamilyAwareResolver(group: clientEL))
                     .connectTimeout(connectTimeout)
                     .channelOption(ChannelOptions.tcpNoDelay, value: 1)
                 if let channelInitializer {
@@ -1064,7 +1060,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
 
             return makeBootstrap()
                 .connect(host: host, port: port)
-                .hop(to: clientEL)
                 .flatMap { upstreamChannel in
                     if upstreamChannel.remoteAddress == nil {
                         logger.log(.warning, "Half-open channel detected for \(host):\(port) (remoteAddress nil, localAddress \(String(describing: upstreamChannel.localAddress))); falling back to explicit IPv4 connect", category: .proxy)
@@ -1078,12 +1073,12 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             logger.log(.info, "Half-open fallback: reconnecting to \(host):\(port) via IPv4 \(address)", category: .proxy)
                             return makeBootstrap()
                                 .connect(to: address)
-                                .hop(to: clientEL)
                         }
                     )
                 }
         }
             .flatMapThrowing { channel in
+                channel.assertDialed(on: clientEL)
                 // DNS-rebinding guard: re-check the *resolved* peer against the
                 // metadata/loopback blocklist. The pre-connect host check can't
                 // see a hostname that resolves to a blocked literal. Direct path

@@ -341,6 +341,15 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
     }
 }
 
+private extension Array where Element == PooledUpstreamConnection {
+    /// Takes the most recently released connection on `loop`, and the most recently released of all when none
+    /// is on it. One upstream's idle connections are pool members, so the scan is over at most `maxConnections`.
+    mutating func popLast(preferring loop: EventLoop?) -> PooledUpstreamConnection? {
+        guard let loop, let index = lastIndex(where: { $0.channel.eventLoop === loop }) else { return popLast() }
+        return remove(at: index)
+    }
+}
+
 package final class ConnectionPool: @unchecked Sendable {
     /// Default circuit-breaker thresholds. Used when `HealthSection` doesn't
     /// override them. The names mirror `UpstreamCircuitBreaker` for grep-ability;
@@ -483,7 +492,8 @@ package final class ConnectionPool: @unchecked Sendable {
         let exchange: EventLoopFuture<StreamingExchangeResult> = acquireConnection(
             for: proxy,
             target: head.uri,
-            preferFreshConnection: false
+            preferFreshConnection: false,
+            preferredLoop: clientChannel.eventLoop
         ).flatMap { [weak self] connection in
             guard let self else {
                 return connection.channel.eventLoop.makeFailedFuture(ConnectionPoolError.invalidResponse)
@@ -521,15 +531,16 @@ package final class ConnectionPool: @unchecked Sendable {
     /// Dials a dedicated tunnel connection to `forcedProxy` or the selected upstream and runs `handshake` on it.
     /// The dial and the handshake are one exchange for the breaker: a tunnel `handshake` established is a success,
     /// and a failed dial or handshake is recorded as any exchange's failure. A half-open probe the selection took
-    /// is held until `handshake`'s future completes.
+    /// is held until `handshake`'s future completes. `clientLoop` is the loop of the client channel the tunnel
+    /// will be relayed to, and the tunnel is dialed on it; `nil` when no client channel exists.
     package func makeDedicatedTunnelConnection<Tunnel: Sendable>(
-        forcedProxy: UpstreamProxy? = nil, target: String,
+        forcedProxy: UpstreamProxy? = nil, target: String, on clientLoop: EventLoop? = nil,
         handshake: @escaping @Sendable (PooledUpstreamConnection) -> EventLoopFuture<Tunnel>
     ) -> EventLoopFuture<Tunnel> {
         let origin = ExchangeOrigin.connect(target)
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: origin, { attempt in
             let start = Date()
-            return acquireDedicatedTunnelConnection(for: attempt.proxy, target: target, config: configProvider())
+            return acquireDedicatedTunnelConnection(for: attempt.proxy, target: target, config: configProvider(), on: clientLoop)
                 .flatMap(handshake)
                 .map { [weak self] (tunnel: Tunnel) -> Tunnel in
                     self?.recordSuccess(for: attempt.proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
@@ -729,13 +740,19 @@ package final class ConnectionPool: @unchecked Sendable {
             syncUpstreamStatesLocked(with: current)
             return (current, breakerResetEpoch)
         }
+        // Spread over the group's loops, one after another, so that a client more often finds an idle connection
+        // on its own loop.
+        let loops = Array(group.makeIterator())
+        var dialed = 0
         let dials = proxies.flatMap { proxy in
             (0..<max(0, perUpstream)).map { _ in
+                let loop = loops.isEmpty ? nil : loops[dialed % loops.count]
+                dialed += 1
                 let attempt = UpstreamAttempt(proxy: proxy, probe: nil, resetEpoch: resetEpoch)
                 // Through acquisition, so a prewarm dial holds a pool slot and is tracked for VPN migration. Not a
                 // selection: every upstream is prewarmed at once, and the last dial to land would otherwise become
                 // the active upstream (#164).
-                return acquireConnection(for: proxy, target: "prewarm", preferFreshConnection: true, selects: false)
+                return acquireConnection(for: proxy, target: "prewarm", preferFreshConnection: true, selects: false, preferredLoop: loop)
                     .map { [weak self] connection in
                         self?.release(connection, keepAlive: true)
                         self?.logger.log(.debug, "Prewarmed upstream connection for \(proxy.endpoint).", category: .proxy)
@@ -894,12 +911,16 @@ package final class ConnectionPool: @unchecked Sendable {
     /// the health check passes the probe timeout. An idle pooled connection
     /// is reused without connecting.
     /// `selects`: whether the connection makes `proxy` the active upstream.
+    /// `preferredLoop`: the loop of the client channel the exchange writes to, when it has one. An idle connection
+    /// on that loop is taken first, then any idle connection, and only then is one dialed, on that loop. Reusing a
+    /// connection on another loop costs hops; dialing instead would cost the upstream an authentication handshake.
     private func acquireConnection(
         for proxy: UpstreamProxy,
         target: String,
         preferFreshConnection: Bool,
         connectTimeout: TimeAmount? = nil,
-        selects: Bool = true
+        selects: Bool = true,
+        preferredLoop: EventLoop? = nil
     ) -> EventLoopFuture<PooledUpstreamConnection> {
         let config = configProvider()
         let maxConns = config.maxConnections
@@ -908,7 +929,7 @@ package final class ConnectionPool: @unchecked Sendable {
             syncUpstreamStatesLocked(with: config.enabledUpstreams)
             retired = pruneExpiredIdleConnectionsLocked(now: .now)
             if !preferFreshConnection {
-                while let existing = idleConnections[proxy.id]?.popLast() {
+                while let existing = idleConnections[proxy.id]?.popLast(preferring: preferredLoop) {
                     guard allConnections[existing.id] != nil else { continue }
                     if isConnectionExpired(existing, now: .now) || !existing.channel.isActive || existing.wasRetiredByVPNTransition
                         || !namesCurrentEndpointLocked(existing.proxy) {
@@ -941,7 +962,7 @@ package final class ConnectionPool: @unchecked Sendable {
         case .exhausted:
             return group.next().makeFailedFuture(ConnectionPoolError.poolExhausted)
         case .needsNew:
-            return makeConnection(to: proxy, target: target, connectTimeout: connectTimeout, selects: selects).always { [weak self] _ in
+            return makeConnection(to: proxy, target: target, connectTimeout: connectTimeout, selects: selects, on: preferredLoop).always { [weak self] _ in
                 self?.lock.withLockVoid {
                     self?.pendingConnectionCount -= 1
                     self?.preconditionCapacityLocked(maxConnections: maxConns)
@@ -953,7 +974,8 @@ package final class ConnectionPool: @unchecked Sendable {
     private func acquireDedicatedTunnelConnection(
         for proxy: UpstreamProxy,
         target: String,
-        config: ProxyConfig
+        config: ProxyConfig,
+        on clientLoop: EventLoop?
     ) -> EventLoopFuture<PooledUpstreamConnection> {
         let maxConns = config.maxConnections
         var retired: [PooledUpstreamConnection] = []
@@ -978,7 +1000,7 @@ package final class ConnectionPool: @unchecked Sendable {
         case .exhausted:
             return group.next().makeFailedFuture(ConnectionPoolError.poolExhausted)
         case .needsNew:
-            return makeRawConnection(to: proxy, target: target).always { [weak self] _ in
+            return makeRawConnection(to: proxy, target: target, on: clientLoop).always { [weak self] _ in
                 self?.lock.withLockVoid {
                     self?.pendingConnectionCount -= 1
                     self?.preconditionCapacityLocked(maxConnections: maxConns)
@@ -1019,8 +1041,10 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
-    private func makeRawConnection(to proxy: UpstreamProxy, target: String) -> EventLoopFuture<PooledUpstreamConnection> {
-        return connectToUpstreamProxy(proxy)
+    private func makeRawConnection(
+        to proxy: UpstreamProxy, target: String, on loop: EventLoop?
+    ) -> EventLoopFuture<PooledUpstreamConnection> {
+        return connectToUpstreamProxy(proxy, on: loop)
             .flatMapThrowing { [weak self] channel in
                 // Only dedicated CONNECT tunnels dial raw; classified before
                 // the pool publishes it, so no `closeAll(scope:
@@ -1094,9 +1118,9 @@ package final class ConnectionPool: @unchecked Sendable {
     }
 
     private func makeConnection(
-        to proxy: UpstreamProxy, target: String, connectTimeout: TimeAmount? = nil, selects: Bool = true
+        to proxy: UpstreamProxy, target: String, connectTimeout: TimeAmount? = nil, selects: Bool = true, on loop: EventLoop?
     ) -> EventLoopFuture<PooledUpstreamConnection> {
-        return connectToUpstreamProxy(proxy, connectTimeout: connectTimeout) { channel in
+        return connectToUpstreamProxy(proxy, on: loop, connectTimeout: connectTimeout) { channel in
             do {
                 try channel.pipeline.syncOperations.addHandler(HTTPRequestEncoder(), name: ProxyPipelineNames.upstreamEncoder)
                 try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)), name: ProxyPipelineNames.upstreamDecoder)
@@ -1129,13 +1153,17 @@ package final class ConnectionPool: @unchecked Sendable {
         return .nanoseconds(DurationUnits.runtimeNanoseconds(seconds))
     }
 
+    /// Dials on `loop`, and on any loop of the group without one. A loop that cannot hold a socket is no loop to
+    /// dial on: tests hand the pool client channels on NIO's testing loops.
     private func upstreamProxyBootstrap(
+        on loop: EventLoop?,
         connectTimeout: TimeAmount? = nil,
         channelInitializer: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil
     ) -> ClientBootstrap {
         let keepalive = TCPKeepaliveConfig.default
-        let bootstrap = ClientBootstrap(group: group)
-            .resolver(AddressFamilyAwareResolver(group: group))
+        let pinned = loop.flatMap { loop in ClientBootstrap(validatingGroup: loop).map { (bootstrap: $0, loop: loop) } }
+        let bootstrap = (pinned?.bootstrap ?? ClientBootstrap(group: group))
+            .resolver(AddressFamilyAwareResolver(group: pinned?.loop ?? group))
             .connectTimeout(connectTimeout ?? dataPathConnectTimeout)
             .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
             .channelOption(ChannelOptions.tcpNoDelay, value: 1)
@@ -1151,6 +1179,7 @@ package final class ConnectionPool: @unchecked Sendable {
 
     private func connectToUpstreamProxy(
         _ proxy: UpstreamProxy,
+        on loop: EventLoop?,
         connectTimeout: TimeAmount? = nil,
         channelInitializer: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil
     ) -> EventLoopFuture<Channel> {
@@ -1158,7 +1187,7 @@ package final class ConnectionPool: @unchecked Sendable {
             guard let self else {
                 return ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             }
-            return self.upstreamProxyBootstrap(connectTimeout: connectTimeout, channelInitializer: channelInitializer)
+            return self.upstreamProxyBootstrap(on: loop, connectTimeout: connectTimeout, channelInitializer: channelInitializer)
         }
 
         return makeBootstrap()
