@@ -89,7 +89,7 @@ Every check starts from `OVERRIDE_NONE` (one server list, no fault) and adds one
 
 `--full` adds a list to each safety check and an app exit or a configd restart; the liveness check adds a gate flap and a lost reply. Safety mutants run at `OVERRIDE_MUTANT`; the others at the bound named in `check.py`.
 
-Measured on a 12-core laptop: the default tier (`--spec override --mutants`) took about 3 min wall: client 1.4M distinct states in 6 s, process 0.9M in 4 s, relay 4.6M in 17 s, liveness 1.5M in 47 s, helper faults 1.0M in 36 s, `ov-real-query-failure-per-interval` 4 s and every other mutant 1 s. The full-tier figures below predate the helper-faults check and the pending-cleanup and probe-bound state. The full tier (`--full=override --mutants`) took 16 min wall: client 7.9M in 30 s, process 3.2M in 13 s, relay 25.2M in 146 s, liveness 9.8M in 768 s, every mutant 1 s.
+Measured on a 12-core laptop: the default tier (`--spec override --mutants`) took about 3 min wall: client 1.4M distinct states in 6 s, process 0.9M in 4 s, relay 4.6M in 17 s, liveness 1.5M in 47 s, helper faults 1.0M in 36 s, `ov-real-query-failure-per-interval` 4 s and every other mutant 1 s. The full-tier figures below predate the helper-faults check and the pending-cleanup and probe-bound state. The full tier (`--full=override --mutants`) took 16 min wall: client 7.9M in 30 s, process 3.2M in 13 s, relay 25.2M in 146 s, liveness 9.8M in 768 s, every mutant 1 s. With the kept Stop modelled (`dns = "kept"`, `ArmsOnlyWhileDNSOn`), the full tier's state counts are client 9.0M, process 10.0M, relay 67.6M and liveness 21.5M; that run shared a loaded machine, so its times are not comparable.
 
 ## Coverage record
 
