@@ -806,17 +806,18 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         body?.cleanup()
                         upstream.close(mode: .all, promise: nil)
                     }
-                    let forwarder = DirectHTTPResponseForwarder(
-                        clientChannel: clientChannel,
-                        onComplete: {
-                            onRequestCompleted(.succeeded, "DIRECT")
-                            onConnectionClosed(infoID)
-                            body?.cleanup()
-                            upstream.close(mode: .all, promise: nil)
-                        },
-                        onError: onError
-                    )
-                    let attached = upstream.pipeline.addHandler(forwarder)
+                    let attached = upstream.pipeline.addHandler(building: {
+                        DirectHTTPResponseForwarder(
+                            clientChannel: clientChannel,
+                            onComplete: {
+                                onRequestCompleted(.succeeded, "DIRECT")
+                                onConnectionClosed(infoID)
+                                body?.cleanup()
+                                upstream.close(mode: .all, promise: nil)
+                            },
+                            onError: onError
+                        )
+                    })
                     attached.whenFailure(onError)
                     attached.whenSuccess {
                         var reqHead = directHead
@@ -1632,8 +1633,11 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
     }
 }
 
-final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Sendable {
-    typealias InboundIn = HTTPClientResponsePart
+/// Confined to the origin channel's loop and deliberately not `Sendable`: the compiler warns about a completion that
+/// would carry it to another loop, and `scripts/check-handler-isolation.py` fails on that warning. Add it with
+/// `ChannelPipeline.addHandler(building:)`.
+package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
+    package typealias InboundIn = HTTPClientResponsePart
 
     /// The response failed after its head reached the client: no error
     /// response can follow, so the forwarder has closed the client.
@@ -1651,13 +1655,13 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
     /// `.end` arrived, or the failure was reported: report nothing more.
     private var settled = false
 
-    init(clientChannel: Channel, onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void) {
+    package init(clientChannel: Channel, onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void) {
         self.clientChannel = clientChannel
         self.onComplete = onComplete
         self.onError = onError
     }
 
-    func handlerAdded(context: ChannelHandlerContext) {
+    package func handlerAdded(context: ChannelHandlerContext) {
         let controller = HTTPResponseBackpressureController(
             clientChannel: clientChannel,
             upstreamChannel: context.channel
@@ -1666,12 +1670,12 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
         controller.install()
     }
 
-    func handlerRemoved(context: ChannelHandlerContext) {
+    package func handlerRemoved(context: ChannelHandlerContext) {
         backpressure?.complete()
         backpressure = nil
     }
 
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+    package func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let head):
@@ -1691,11 +1695,15 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
             }
         case .end(let trailers):
             settled = true
+            let written = if let backpressure {
+                backpressure.write(.end(trailers), flush: true, upstreamContext: context)
+            } else {
+                clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers))
+            }
             // The client write completes on the client channel's loop. Handler state is confined to this loop, where
-            // `handlerRemoved` runs too, so hop back before touching it (the pool's streamed finish, cc3a4d3).
-            let loop = context.eventLoop
-            let completion: @Sendable (Result<Void, Error>) -> Void = { result in
-                loop.assertInEventLoop()
+            // `handlerRemoved` runs too (the pool's streamed finish, cc3a4d3). `assumeIsolated` accepts only a future
+            // of this loop, in release builds too, so the hop cannot be dropped and still run.
+            written.hop(to: context.eventLoop).assumeIsolated().whenComplete { result in
                 self.backpressure?.complete()
                 if case .failure(let error) = result {
                     self.onError(error)
@@ -1703,24 +1711,17 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
                 }
                 self.onComplete()
             }
-            if let backpressure {
-                backpressure.write(.end(trailers), flush: true, upstreamContext: context)
-                    .hop(to: loop).whenComplete(completion)
-            } else {
-                clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers))
-                    .hop(to: loop).whenComplete(completion)
-            }
         }
     }
 
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
+    package func errorCaught(context: ChannelHandlerContext, error: Error) {
         context.close(promise: nil)
         fail(error)
     }
 
     /// The origin socket closed before `.end`: the origin hung up, or a VPN
     /// transition sweep closed it (#156). Either way the client must hear.
-    func channelInactive(context: ChannelHandlerContext) {
+    package func channelInactive(context: ChannelHandlerContext) {
         fail(ChannelError.eof)
         context.fireChannelInactive()
     }

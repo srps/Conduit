@@ -153,7 +153,7 @@ jobs:
   # The full tier of both TLA+ models, which pull requests skip for speed.
   # The draft release needs every shard of it, checked by tlx and by TLC as
   # the independent reference, with the same verdicts and, for each
-  # completed search, the same states and depth (decision 0056). A check
+  # completed search, the same states and depth (decision 0057). A check
   # only tlx finishes runs on tlx and says that TLC skipped it.
   vpn-model-full:
     if: github.event_name == 'push' && github.ref_type == 'tag'

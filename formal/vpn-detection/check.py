@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Model-check the VPN detection chain (VPNDetection.tla) and the 0049 resolver override
-(VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0056).
+(VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0057).
 
     python3 formal/vpn-detection/check.py            # the checks CI runs
     python3 formal/vpn-detection/check.py --mutants  # also show each property catching its bug
@@ -50,7 +50,7 @@ TLA_VERSION = "1.7.4"
 TLA_URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
 TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
-# tlx v0.2.1, the release decision 0056 benchmarked. Each archive's digest is the one the
+# tlx v0.2.1, the release decision 0057 benchmarked. Each archive's digest is the one the
 # release's SHA256SUMS and GitHub's asset digest both give; the binary's is what that archive
 # holds, so a binary changed after extraction is fetched again.
 TLX_VERSION = "0.2.1"
@@ -175,7 +175,7 @@ class Budget:
         self.maxmem, self.maxdisk, self.memory_gib, self.disk_gib = maxmem, maxdisk, memory_gib, disk_gib
 
 
-# The budget decision 0056 measured every check at: the default and full tiers complete within it.
+# The budget decision 0057 measured every check at: the default and full tiers complete within it.
 BUDGET = Budget()
 TLX_ONLY = ("tlx",)
 BOTH_ENGINES = ("tlx", "tlc")
@@ -233,7 +233,7 @@ CHECKS = [
     # whose graph it shares, under fair liveness. TLC ran past 70 minutes and 12 GB of state on a
     # 12-core laptop without finishing it, before the proxy-alone Stop was in the model; tlx finished
     # it. At 745a08a tlx did: 28.4M distinct states, depth 66, 275 s with 4 workers on an M5 Max,
-    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0056). `--full` only,
+    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0057). `--full` only,
     # on tlx alone, in its own shard, with room to spare on a 16 GB runner.
     Check("liveness-restart-helper-store-outage", None, invariants=["TypeOK"], properties=LIVENESS,
           full=HELPER, shard="combined", engines=TLX_ONLY,

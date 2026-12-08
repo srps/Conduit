@@ -57,6 +57,7 @@ Executables:
 
 ### Always
 
+- Make every check's failure explain itself: a lint, a CI script, an `assert` or `precondition` message, and a test written to guard a rule. It names what failed and where, how to fix it, why the rule exists (the incident or decision behind it), and the record that owns that reason. Someone who hits it can then fix it cleanly, or see that the rule no longer serves its intent and change the rule with its record, rather than work around it. `scripts/check-handler-isolation.py` is the model.
 - Emit a `RuntimeEvent` first for every routing, auth, failover, health or config decision, and derive the log line from it. Events are the contract with the UI, `pmctl` and `pm-sim`. They are listed in `docs/events.md`; add new ones there. CI fails on an emitted name the catalogue lacks (`scripts/check-event-catalogue.py`).
 - Put machine side effects behind a protocol in `PlatformMac`, with a fake in `Sources/PlatformMac/PlatformFakes.swift`.
 - Validate at the boundary and trust inside: `ProxyConfig` in `ConfigValidation.swift`, network input in the NIO handlers. Inside, assertions catch bugs, not user errors.
