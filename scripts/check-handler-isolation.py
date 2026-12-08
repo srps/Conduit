@@ -90,6 +90,56 @@ UNHOPPED_ASSUMES = {}
 
 CANARY = 'Support/HandlerIsolationCanary.swift'
 
+DESIGN = 'docs/design-loop-confined-handlers.md'
+DECISION = 'docs/decisions/0056-loop-confined-channel-handlers.md'
+
+# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so the agent or person who hits
+# it can fix it cleanly, and can tell when the rule no longer serves its intent.
+WHY = {
+    'unchecked-handler': (
+        "`@unchecked Sendable` tells the compiler a handler's author will always hop back to the handler's loop. "
+        "Twice someone did not: the pool's streamed finish (cc3a4d3) and the direct response (#352), whose race sat "
+        "in a red sanitizer soak for two weeks. A handler that is not Sendable makes the compiler warn at the capture "
+        "instead, and this gate fails on that warning.",
+        f'{DESIGN}#intent; {DECISION}'),
+    'unsafe-binding': (
+        "`nonisolated(unsafe)` carries a context or a handler into a closure that may run on another loop, past every "
+        "compiler check; it is how the #352 race compiled silently. `context.loopBound` and `NIOLoopBound` carry the "
+        "same value and trap off-loop instead.",
+        f'{DESIGN}#steering-rules (rule 4); {DECISION}'),
+    'unhopped-assume': (
+        "`assumeIsolated()` traps in release builds when it runs off its loop. A trap ends the app, which nothing "
+        "relaunches, and the Mac then has no network: the system proxy and DNS point at 127.0.0.1 ports nobody serves. "
+        "Directly after `.hop(to:)` the trap cannot fire, because the hop has already moved the callback there.",
+        f'{DESIGN}#steering-rules (rule 3); {DECISION} (Consequences)'),
+    'capture-warning': (
+        "NIO's callback APIs are `@preconcurrency`, so the compiler reports a non-Sendable value captured by a "
+        "completion that may run on another loop as a warning, never an error, under every flag tried on Swift 6.4.2. "
+        "This gate is what makes that warning fail the build.",
+        f'{DESIGN}#intent; {DECISION}'),
+    'canary': (
+        "The gate reads warnings from the build log. An incremental build does not repeat warnings for unchanged files, "
+        "and a toolchain can rename or drop the diagnostic; either way the gate would pass everything. The canary is a "
+        "capture that must always be warned, so a blind gate fails instead.",
+        f'{DESIGN}#gate-blind-spots; {DECISION} (Consequences)'),
+    'stale-allowlist': (
+        "The allowlists hold code not migrated yet and only shrink, so the migration cannot stall with an entry nobody "
+        "needs. The last unit deletes them (#361).",
+        f'{DESIGN}#the-migration'),
+}
+
+CHANGE_THE_RULE = (
+    f'These rules serve the intent in {DESIGN}#intent. If one no longer does (for example NIO makes these captures '
+    'compile errors, or a better mechanism exists), change the rule, this script and decision 0056 together, through '
+    'a new decision record if 0056 is accepted. Do not get past a rule with an allowlist entry, `@unchecked Sendable` '
+    'or `@preconcurrency import`.'
+)
+
+
+def problem(rule, what, fix):
+    why, see = WHY[rule]
+    return f'[{rule}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}'
+
 CONCURRENCY_GROUPS = {'SendableClosureCaptures', 'SendingRisksDataRace', 'SendingClosureRisksDataRace'}
 
 DECLARATION = re.compile(
@@ -209,36 +259,47 @@ def check_sources(root, unconverted=None, unsafe_bindings=None, unhopped=None):
         assumes = unhopped_assumes(strip_comments_and_strings(text))
         allowed_assumes = unhopped.get(relative, 0)
         if len(assumes) > allowed_assumes:
-            problems.append(
+            problems.append(problem(
+                'unhopped-assume',
                 f'{KERNEL.as_posix()}/{relative}: assumeIsolated() with no .hop(to:) directly before it '
-                f'(lines {", ".join(str(line) for line in assumes)}), {allowed_assumes} allowed; it traps in release '
-                'builds when the future completes on another loop, so write future.hop(to: loop).assumeIsolated()'
-            )
+                f'(lines {", ".join(str(line) for line in assumes)}), {allowed_assumes} allowed',
+                'write future.hop(to: owningLoop).assumeIsolated(). If the future is provably created on that loop in the '
+                'same function, add the hop anyway (it is free on the same loop); count it in UNHOPPED_ASSUMES only with '
+                'a reason a reviewer accepts'))
         elif len(assumes) < allowed_assumes:
-            problems.append(f'{relative}: has {len(assumes)} unhopped assumeIsolated() calls; lower UNHOPPED_ASSUMES from {allowed_assumes}')
+            problems.append(problem(
+                'stale-allowlist', f'{relative}: has {len(assumes)} unhopped assumeIsolated() calls, {allowed_assumes} allowed',
+                f'lower UNHOPPED_ASSUMES for {relative} to {len(assumes)}'))
         allowed = unconverted.get(relative, set())
         for name, line in sorted(unchecked.items(), key=lambda item: item[1]):
             if name not in allowed:
-                problems.append(
-                    f'{KERNEL.as_posix()}/{relative}:{line}: channel handler {name} is @unchecked Sendable; '
-                    'drop the conformance, add it with ChannelPipeline.addHandler(building:), and attach '
-                    'cross-loop completions with future.hop(to: context.eventLoop).assumeIsolated()'
-                )
+                problems.append(problem(
+                    'unchecked-handler',
+                    f'{KERNEL.as_posix()}/{relative}:{line}: channel handler {name} is @unchecked Sendable',
+                    'drop the conformance; build the handler on its channel\'s loop with '
+                    'ChannelPipeline.addHandler(building:); attach a completion that may run elsewhere with '
+                    'future.hop(to: context.eventLoop).assumeIsolated(); carry state off the loop in NIOLoopBound'))
         for name in sorted(allowed - set(unchecked)):
-            problems.append(f'{relative}: {name} is no longer an @unchecked Sendable handler; remove it from UNCONVERTED_HANDLERS')
+            problems.append(problem(
+                'stale-allowlist', f'{relative}: {name} is no longer an @unchecked Sendable handler',
+                f'remove {name} from UNCONVERTED_HANDLERS'))
         limit = unsafe_bindings.get(relative, 0)
         if len(bindings) > limit:
             lines = ', '.join(str(line) for line in bindings)
-            problems.append(
+            problems.append(problem(
+                'unsafe-binding',
                 f'{KERNEL.as_posix()}/{relative}: {len(bindings)} nonisolated(unsafe) context or handler bindings '
-                f'(lines {lines}), {limit} allowed; use context.loopBound or NIOLoopBoundBox, which trap off-loop'
-            )
+                f'(lines {lines}), {limit} allowed',
+                'capture context.loopBound, or NIOLoopBound(handler, eventLoop:), and read .value only on that loop, '
+                'inside eventLoop.execute or a hopped completion'))
         elif len(bindings) < limit:
-            problems.append(
-                f'{relative}: has {len(bindings)} nonisolated(unsafe) context bindings; lower UNSAFE_CONTEXT_BINDINGS from {limit}'
-            )
+            problems.append(problem(
+                'stale-allowlist', f'{relative}: has {len(bindings)} nonisolated(unsafe) context bindings, {limit} allowed',
+                f'lower UNSAFE_CONTEXT_BINDINGS for {relative} to {len(bindings)}'))
     for relative in sorted((set(unconverted) | set(unsafe_bindings) | set(unhopped)) - seen):
-        problems.append(f'{relative}: listed but not under {KERNEL.as_posix()}')
+        problems.append(problem(
+            'stale-allowlist', f'{relative}: listed but not under {KERNEL.as_posix()}',
+            'remove the entry, or rename it to where the file moved'))
     return problems
 
 
@@ -255,16 +316,19 @@ def check_build_log(log_text, kernel_marker=f'/{KERNEL.as_posix()}/', require_ca
             if where == CANARY:
                 canary_seen = True
                 continue
-            problems.add(
-                f'{KERNEL.as_posix()}/{where}:{match.group("line")}: {match.group("text")}; '
-                'a loop-confined value crosses to another isolation: hop back with '
-                'future.hop(to: loop).assumeIsolated() or carry it in a NIOLoopBound'
-            )
+            problems.add(problem(
+                'capture-warning',
+                f'{KERNEL.as_posix()}/{where}:{match.group("line")}: {match.group("text")}',
+                'the captured value belongs to one loop and the closure may run on another: hop the future to the '
+                'owning loop and attach with .assumeIsolated(), or carry the value in NIOLoopBound; build a handler '
+                'on its loop with addHandler(building:) rather than passing a finished one across'))
     if require_canary and not canary_seen:
-        problems.add(
-            f'{KERNEL.as_posix()}/{CANARY}: its capture warning is missing from the build log, so the log cannot show a '
-            'missed hop: build from clean (no cached build products), or find the diagnostic this toolchain reports instead'
-        )
+        problems.add(problem(
+            'canary',
+            f'{KERNEL.as_posix()}/{CANARY}: its capture warning is missing from the build log',
+            'pass the log of a clean build (no cached build products). If the build was clean, this toolchain reports '
+            'the capture differently: find the new diagnostic and teach LOG_WARNING and CONCURRENCY_GROUPS to read it; '
+            'if it is now an error, the warning layer is no longer needed and the rule can change'))
     return sorted(problems)
 
 
@@ -279,9 +343,10 @@ if __name__ == '__main__':
     problems = check_sources(root)
     if log is not None:
         problems += check_build_log(log.read_text(errors='replace'))
-    for problem in problems:
-        print(f'FAIL: {problem}', file=sys.stderr)
+    for found in problems:
+        print(f'FAIL {found}', file=sys.stderr)
     if problems:
+        print(f'\n{CHANGE_THE_RULE}', file=sys.stderr)
         sys.exit(1)
     print('PASS: no new @unchecked Sendable channel handler or unsafe context binding in ProxyKernel'
           + (', and no concurrency warning in the build log' if log is not None else ''))

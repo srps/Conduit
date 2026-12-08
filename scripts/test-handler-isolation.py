@@ -37,7 +37,7 @@ source_cases = [
     ('the #352 shape', BUG_352, {}, {}, UNCHECKED),
     ('the converted forwarder', CONVERTED, {}, {}, None),
     ('an allowlisted handler', BUG_352, {'F.swift': {'DirectHTTPResponseForwarder'}}, {}, None),
-    ('a stale handler entry', CONVERTED, {'F.swift': {'DirectHTTPResponseForwarder'}}, {}, 'remove it from UNCONVERTED_HANDLERS'),
+    ('a stale handler entry', CONVERTED, {'F.swift': {'DirectHTTPResponseForwarder'}}, {}, 'from UNCONVERTED_HANDLERS'),
     ('a declaration over several lines',
      'private final class H:\n    ChannelDuplexHandler,\n    RemovableChannelHandler,\n    @unchecked Sendable\n{\n}\n', {}, {}, UNCHECKED),
     ('a module-qualified protocol', 'final class H: NIOCore.ChannelInboundHandler, @unchecked Sendable {}\n', {}, {}, UNCHECKED),
