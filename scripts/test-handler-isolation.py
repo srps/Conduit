@@ -58,6 +58,11 @@ source_cases = [
     ('one binding more than allowed', 'nonisolated(unsafe) let ctx = context\nnonisolated(unsafe) let ctx = context\n', {}, {'F.swift': 1}, BINDING),
     ('a stale binding count', 'let x = 1\n', {}, {'F.swift': 1}, 'lower UNSAFE_CONTEXT_BINDINGS'),
     ('an entry for a missing file', None, {'Gone.swift': {'H'}}, {}, 'listed but not under'),
+    ('the conformance in an extension in another file',
+     {'Handler.swift': 'final class H: ChannelInboundHandler {}\n', 'H+Sendable.swift': 'extension H: @unchecked Sendable {}\n'},
+     {}, {}, 'H+Sendable.swift:1: channel handler H is @unchecked Sendable'),
+    ('a lock-guarded class extended in another file',
+     {'Pool.swift': 'final class Pool {}\n', 'Pool+Sendable.swift': 'extension Pool: @unchecked Sendable {}\n'}, {}, {}, None),
     ('assumeIsolated with no hop', 'func f() {\n    written.assumeIsolated().whenComplete { _ in }\n}\n', {}, {}, 'no .hop(to:) directly before'),
     ('assumeIsolated after a hop over lines',
      'func f() {\n    written\n        .hop(to: context.eventLoop)\n        .assumeIsolated()\n        .whenComplete { _ in }\n}\n', {}, {}, None),
@@ -96,8 +101,9 @@ for name, source, unconverted, bindings, expected in source_cases:
     with tempfile.TemporaryDirectory() as directory:
         kernel = Path(directory) / check.KERNEL
         kernel.mkdir(parents=True)
-        if source is not None:
-            (kernel / 'F.swift').write_text(source)
+        files = source if isinstance(source, dict) else ({} if source is None else {'F.swift': source})
+        for file_name, text in files.items():
+            (kernel / file_name).write_text(text)
         problems = check.check_sources(Path(directory), unconverted, bindings)
     ok = not problems if expected is None else len(problems) == 1 and expected in problems[0]
     if not ok:

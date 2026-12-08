@@ -39,6 +39,9 @@ so this gate holds three lines:
 The lists only shrink: an entry whose handler is converted, or a count higher
 than the file has, fails as stale.
 
+A handler whose `@unchecked Sendable` is written in an extension in another
+file is caught there: handler types are collected across the whole kernel first.
+
 Blind spots. A handler that conforms through a typealias or a local protocol
 that refines a NIO one is not recognised. A `nonisolated(unsafe)` binding with
 an unrelated name and a computed initialiser is not seen. Comments and string
@@ -224,14 +227,24 @@ def unhopped_assumes(code):
     return lines
 
 
-def scan(source):
-    """(handlers that are `@unchecked Sendable`, count of unsafe context bindings) in one file's text."""
-    code = strip_comments_and_strings(source)
-    declarations = [
+def declarations_in(code):
+    return [
         (m.group('name').split('.')[-1], m.group('inherits'), code.count('\n', 0, m.start()) + 1)
         for m in DECLARATION.finditer(code)
     ]
-    handlers = {name for name, inherits, _ in declarations if inherited_names(inherits) & HANDLER_PROTOCOLS}
+
+
+def handler_names(code):
+    """Types this file declares, or extends, as conforming to a NIO handler protocol."""
+    return {name for name, inherits, _ in declarations_in(code) if inherited_names(inherits) & HANDLER_PROTOCOLS}
+
+
+def scan(source, handlers=None):
+    """(handlers that are `@unchecked Sendable`, count of unsafe context bindings) in one file's text. `handlers` are
+    the handler types of the whole kernel, so a conformance written in an extension in another file is still seen."""
+    code = strip_comments_and_strings(source)
+    declarations = declarations_in(code)
+    handlers = handler_names(code) if handlers is None else handlers
     unchecked = {
         name: line for name, inherits, line in declarations
         if name in handlers and re.search(r'@unchecked\s+Sendable', inherits)
@@ -251,11 +264,12 @@ def check_sources(root, unconverted=None, unsafe_bindings=None, unhopped=None):
     problems = []
     kernel = root / KERNEL
     seen = set()
-    for path in sorted(kernel.rglob('*.swift')):
+    texts = {path: path.read_text() for path in sorted(kernel.rglob('*.swift'))}
+    handlers = set().union(*(handler_names(strip_comments_and_strings(text)) for text in texts.values()))
+    for path, text in texts.items():
         relative = path.relative_to(kernel).as_posix()
         seen.add(relative)
-        text = path.read_text()
-        unchecked, bindings = scan(text)
+        unchecked, bindings = scan(text, handlers)
         assumes = unhopped_assumes(strip_comments_and_strings(text))
         allowed_assumes = unhopped.get(relative, 0)
         if len(assumes) > allowed_assumes:
