@@ -453,15 +453,19 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
 
         let removed = Box<Bool??>(nil)
         let woke = DispatchSemaphore(value: 0)
+        let wokeDuringTick = Box(false)
         store.afterOwnKeyRead = {
             Thread {
                 removed.value = .some(expiry.expire(now: oldDeadline) { fake.removeOwnKey() })
                 woke.signal()
             }.start()
-            _ = woke.wait(timeout: .now() + 0.2)
+            wokeDuringTick.value = woke.wait(timeout: .now() + 0.2) == .success
         }
         publisher.tick()
-        if removed.value == nil { _ = woke.wait(timeout: .now() + 5) }
+        // Read `removed` only after the watchdog's signal: polling it races the watchdog's write.
+        if !wokeDuringTick.value {
+            XCTAssertEqual(woke.wait(timeout: .now() + 5), .success, "the watchdog's wake finishes after the tick")
+        }
 
         XCTAssertEqual(removed.value, .some(nil), "the tick confirmed the key, so the old deadline is gone")
         XCTAssertEqual(fake.ownKey, key)
