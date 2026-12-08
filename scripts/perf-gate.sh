@@ -9,8 +9,14 @@ MAX_WALL_SECONDS="${PM_PERF_MAX_WALL_SECONDS:-20}"
 
 cd "$ROOT_DIR"
 
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
-  $SWIFT build --product pm-proxy --product pm-sim
+# Xcode when no toolchain is chosen and it is installed; a Command Line Tools machine keeps its own.
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+$SWIFT build --product pm-proxy --product pm-sim
+# The directory the build wrote, as the other CI steps find it, rather than the `.build/debug` symlink.
+BIN_DIR="$($SWIFT build --show-bin-path)"
+export BIN_DIR
 
 state_dir="$(mktemp -d /tmp/pm-perf-XXXXXX)"
 trap 'rm -rf "$state_dir"' EXIT
@@ -18,7 +24,7 @@ trap 'rm -rf "$state_dir"' EXIT
 # A failing step does not stop the script here: the last step explains every failure.
 ready_status=0
 ready_output="$(
-  .build/debug/pm-proxy \
+  "$BIN_DIR/pm-proxy" \
     --minimal \
     --state-dir "$state_dir" \
     --port 0 \
@@ -31,12 +37,13 @@ echo "$ready_output"
 perf_status=0
 perf_output="$(
   python3 - <<'PY'
+import os
 import subprocess
 import sys
 
 try:
     result = subprocess.run(
-        ["./.build/debug/pm-sim", "--perf-baseline"],
+        [os.path.join(os.environ["BIN_DIR"], "pm-sim"), "--perf-baseline"],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

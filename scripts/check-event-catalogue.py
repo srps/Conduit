@@ -182,7 +182,7 @@ BUILT_NAMES = [
           'event: "helper.\\(operation)_failed", detail:', 'changeHelper', 'helper.{}_failed',
           {'helper.install_failed', 'helper.uninstall_failed'}),
 ]
-# The typed migration inventory (decision 0013): every lifecycle name with a
+# The typed migration inventory (decision 0013, superseded by 0031): every lifecycle name with a
 # typed value, which is the whole family. Changing it is a reviewed change to
 # LifecycleEventName as well.
 TYPED_NAMES = {
