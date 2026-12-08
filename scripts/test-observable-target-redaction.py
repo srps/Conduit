@@ -9,11 +9,49 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/pm-proxy").resolve()
 SECRETS = ["s06query", "s06fragment", "s06body", "s06failure"]
 # The fixture's own files, kept on a failure for diagnosis. The summary prints their path.
 KEPT_ON_FAILURE = ["config.json", "ready.json", "stdout.log", "stderr.log", "snapshot.json", "events.ndjson", "audit.ndjson"]
+
+RECORD = "docs/fix-observable-target-redaction.md (S06)"
+# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
+# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    "wire-preserved": (
+        "Redaction is for observations only. The request on the wire reaches the origin byte for byte, query "
+        "included, or the proxy breaks the signed URLs and tokens it is hiding from its own logs (S06, #28).",
+        f"{RECORD}; #28",
+        "forward the original request target; use the observation target only for logs, records, events and errors"),
+    "observation-private": (
+        "Queries and fragments carry short secrets that token-pattern redaction does not recognise. HTTP routing put "
+        "raw targets into ordinary logs and active connection records, so snapshots exposed them even with audit "
+        "targets masked (S06, #28). Every observation path must hold only the observation target.",
+        f"{RECORD}; #28; docs/threat-model.md",
+        "build the observed value with SensitiveValueSanitizer.observableTarget wherever a target reaches a log, "
+        "record, event, snapshot or error"),
+}
+
+CHANGE_THE_RULE = (
+    f"These rules carry out {RECORD}. If one no longer serves it, change the rule, this script and that record "
+    "together. Do not get past a rule by weakening the synthetic secrets or skipping an observation file."
+)
+
+guarded = {"rule": None}
+
+
+def guarding(rule):
+    """The assertions that follow guard `rule` until the next call."""
+    guarded["rule"] = rule
+
+
+def explained(error):
+    """The failure's first line, with the fix, reason and record of the rule it broke; the traceback has the rest."""
+    why, see, fix = WHY[guarded["rule"]]
+    what = (str(error).splitlines() or ["assertion failed"])[0][:300]
+    return f"FAIL [{guarded['rule']}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}\n\n{CHANGE_THE_RULE}"
 
 
 def wait_for(predicate, description):
@@ -36,7 +74,9 @@ def read_headers(connection):
 
 
 def assert_private(text):
+    guarding("observation-private")
     assert not any(secret in text for secret in SECRETS), "URL secret reached an observation"
+    guarding(None)
 
 
 def main():
@@ -59,6 +99,9 @@ def main():
             # Keep the summary short; the re-raised traceback retains synthetic assertion details.
             print(f"FAIL: phase={state['phase']} phaseElapsed={now - state['since']:.3f}s total={now - started:.3f}s "
                   f"error={type(error).__name__} kept={kept}", file=sys.stderr)
+            if isinstance(error, AssertionError) and guarded["rule"] is not None:
+                traceback.print_exc()
+                sys.exit(explained(error))
             raise
     print("PASS: unchanged wire queries; private active snapshots, stdout, stderr and events across success/body-limit/connect-failure paths")
 
@@ -89,7 +132,9 @@ def run(directory, begin):
                         with peer:
                             peer.settimeout(10)
                             received = read_headers(peer)
+                            guarding("wire-preserved")
                             assert received.split(b"\r\n", 1)[0] == f"GET {wire_path} HTTP/1.1".encode(), received
+                            guarding(None)
 
                             def active_snapshot():
                                 path = directory / "snapshot.json"
