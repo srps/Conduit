@@ -4,6 +4,30 @@
 import json
 import subprocess
 import sys
+import traceback
+
+# Why the rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these, so
+# whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = (
+    "Scenarios recorded failed invariants in prose notes while pm-sim exited 0, so CI could not tell a failed scenario "
+    "from a pass (#51). A result passes only through named assertions in its SIM_NDJSON row; a failed, thrown, missing "
+    "or empty result, or a timeout, fails the run, later scenarios still report, and notes stay informational.",
+    "#51; #63 (779b0a0)",
+    "derive `passed` only from the named assertions in pm-sim's result and exit 1 when any result failed; never read "
+    "success from notes or connection counts",
+)
+
+CHANGE_THE_RULE = (
+    "This rule is what makes `pm-sim all` in CI mean something. If it no longer serves that, change pm-sim's reporting, "
+    "this script and #51's acceptance together. Do not get past it by dropping a fixture or a fault-injected family."
+)
+
+
+def explained(error):
+    """The failure's first line, with the fix, reason and record; the traceback has the rest."""
+    why, see, fix = WHY
+    what = (str(error).splitlines() or ["assertion failed"])[0][:300]
+    return f"FAIL [sim-outcomes] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}\n\n{CHANGE_THE_RULE}"
 
 
 def run(binary, fixture, expected_code, statuses):
@@ -11,7 +35,9 @@ def run(binary, fixture, expected_code, statuses):
         [binary, fixture, "--self-test-outcomes"],
         capture_output=True, text=True, timeout=10, check=False,
     )
-    assert process.returncode == expected_code, (fixture, process.returncode, process.stdout, process.stderr)
+    assert process.returncode == expected_code, \
+        f"pm-sim {fixture} --self-test-outcomes exited {process.returncode}, expected {expected_code}\n" \
+        f"{process.stdout}{process.stderr}"
     rows = [json.loads(line.removeprefix("SIM_NDJSON "))
             for line in process.stdout.splitlines() if line.startswith("SIM_NDJSON ")]
     assert [row["passed"] for row in rows] == statuses, (fixture, rows)
@@ -43,7 +69,9 @@ def main():
                      "websocket-upgrade", "security-boundaries", "shared-inbound-budget"]:
         process = subprocess.run([binary, scenario, "--inject-failed-assertion"],
                                  capture_output=True, text=True, timeout=45, check=False)
-        assert process.returncode == 1, (scenario, process.returncode, process.stdout, process.stderr)
+        assert process.returncode == 1, \
+            f"pm-sim {scenario} --inject-failed-assertion exited {process.returncode}, expected 1\n" \
+            f"{process.stdout}{process.stderr}"
         rows = [json.loads(line.removeprefix("SIM_NDJSON "))
                 for line in process.stdout.splitlines() if line.startswith("SIM_NDJSON ")]
         assert len(rows) == 1, (scenario, rows)
@@ -56,4 +84,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AssertionError as error:
+        traceback.print_exc()
+        sys.exit(explained(error))

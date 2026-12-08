@@ -108,6 +108,55 @@ NOT_EVENTS = {
 }
 
 
+CONTRACT = (
+    'Events are the contract with the UI, pmctl and pm-sim, and docs/events.md is where a consumer finds what a name '
+    'means.'
+)
+# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so whoever hits it can fix it
+# cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    'uncatalogued': (
+        f'{CONTRACT} Nothing enforced the catalogue until #179, which found 12 emitted names missing from it; a name '
+        'pm-sim asserts on must exist there too, or the scenario tests a name no product sends.',
+        'AGENTS.md (Always: emit a RuntimeEvent first); #179; docs/events.md'),
+    'unemitted': (
+        f'{CONTRACT} A catalogued name no product source emits tells a consumer to wait for an event that never comes.',
+        '#179; docs/events.md'),
+    'catalogue-syntax': (
+        'The check, and anyone searching the catalogue, matches whole names; a shorthand row hides the name it stands '
+        'for.',
+        '#179; docs/events.md (Event catalogue)'),
+    'built-name': (
+        'Event names are free strings until typed events (#180), and the check reads them from string literals. A name '
+        'assembled at run time has no literal, so it is seen only through BUILT_NAMES, which lists the names each '
+        'template builds and is compared both ways with the calls that feed it.',
+        '#179; #180'),
+    'stale-exception': (
+        'NOT_EVENTS and PM_SIM_FIXTURES exempt literals from the check. An entry nothing uses any more could later '
+        'exempt a real event name, so the lists only shrink.',
+        '#179'),
+    'typed-namespace': (
+        'A migrated family is closed: its producers emit a typed value through RuntimeEvent(payload:), which carries '
+        'its structured payload and redaction, and consumers match that value. A string literal in the namespace '
+        'bypasses both, and the legacy init refuses the namespace only at run time, as a trap.',
+        'docs/decisions/0031-incremental-runtime-development-single-activation.md; '
+        'docs/decisions/0013-runtime-module-isolation.md; docs/decisions/0014-runtime-client-stream.md; '
+        'docs/decisions/0032-explicit-reload-and-reconcile.md; #180'),
+}
+
+CHANGE_THE_RULE = (
+    'This is an interim gate until typed events (#180) generate the catalogue; retire it then. If a rule no longer '
+    'serves the event contract in AGENTS.md, change this script, docs/events.md and the record together. Do not get '
+    'past it by listing a real event name in NOT_EVENTS or by assembling a name the tokenizer cannot read.'
+)
+CATALOGUE_IT = 'add a row for it under the matching section of docs/events.md, with its kind and what it means'
+
+
+def problem(rule, what, fix):
+    why, see = WHY[rule]
+    return f'[{rule}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}'
+
+
 class Built:
     """A literal that builds names: `template` as lexed, in `file`, inside the
     source text `expression`, which must appear verbatim so any change to how
@@ -133,7 +182,7 @@ BUILT_NAMES = [
           'event: "helper.\\(operation)_failed", detail:', 'changeHelper', 'helper.{}_failed',
           {'helper.install_failed', 'helper.uninstall_failed'}),
 ]
-# The typed migration inventory (decision 0013): every lifecycle name with a
+# The typed migration inventory (decision 0013, superseded by 0031): every lifecycle name with a
 # typed value, which is the whole family. Changing it is a reviewed change to
 # LifecycleEventName as well.
 TYPED_NAMES = {
@@ -479,7 +528,8 @@ def catalogue(text):
     names, planned, problems = set(), set(), []
     section = text.split('\n## Event catalogue', 1)
     if len(section) != 2:
-        return names, planned, ['docs/events.md has no "## Event catalogue" section']
+        return names, planned, [problem('catalogue-syntax', 'docs/events.md has no "## Event catalogue" section',
+                                        'restore the section heading; the check reads the tables under it')]
     body = section[1].split('\n## ', 1)[0]
     for line in body.splitlines():
         row = line.strip()
@@ -488,7 +538,8 @@ def catalogue(text):
         cell = re.split(r'(?<!\\)\|', row)[1]  # first column; `\|` is an escaped pipe
         for token in re.findall(r'`([^`]+)`', cell):
             if not (NAME.match(token) or token in UNDOTTED_EVENTS):
-                problems.append(f'docs/events.md: `{token}` is not a full event name; write each name out in full')
+                problems.append(problem('catalogue-syntax', f'docs/events.md: `{token}` is not a full event name',
+                                        'write each name out in full, one backticked name per name'))
                 continue
             names.add(token)
             if '*(planned)*' in row:
@@ -513,16 +564,20 @@ def check_built(entry, tokens, problems):
     produced = set()
     calls = first_arguments(tokens, entry.caller)
     if not calls:
-        problems.append(f'{entry.file}: no {entry.caller}(…) call feeds "{entry.template}"; update BUILT_NAMES')
+        problems.append(problem('built-name', f'{entry.file}: no {entry.caller}(…) call feeds "{entry.template}"',
+                                'update the BUILT_NAMES entry to the function that now feeds the template'))
     for line, strings in calls:
         if not strings:
-            problems.append(f'{entry.file}:{line}: {entry.caller}(…) is not given a string literal, '
-                            f'so the names "{entry.template}" builds cannot be read')
+            problems.append(problem('built-name', f'{entry.file}:{line}: {entry.caller}(…) is not given a string literal, '
+                                    f'so the names "{entry.template}" builds cannot be read',
+                                    'pass the name suffix as a string literal at the call'))
         produced |= {entry.pattern.format(s) for s in strings}
     for name in sorted(produced - entry.names):
-        problems.append(f'{entry.file}: `{name}` is built by "{entry.template}" but not listed in BUILT_NAMES')
+        problems.append(problem('built-name', f'{entry.file}: `{name}` is built by "{entry.template}" but not listed in BUILT_NAMES',
+                                f'add `{name}` to the entry\'s names, and catalogue it in docs/events.md'))
     for name in sorted(entry.names - produced):
-        problems.append(f'BUILT_NAMES: `{name}` is listed for "{entry.template}" but no call in {entry.file} builds it')
+        problems.append(problem('built-name', f'BUILT_NAMES: `{name}` is listed for "{entry.template}" but no call in {entry.file} builds it',
+                                f'remove `{name}` from the entry, and from docs/events.md unless something else emits it'))
     return produced
 
 
@@ -545,16 +600,19 @@ def check(root):
             for names, namespace, _, _, wire, _, authorization in TYPED_FAMILIES:
                 if literal.text.startswith(namespace) and not relative.startswith(TYPED_DIRECTORY) and relative != wire:
                     what = 'a typed name' if literal.text in names else f'in the closed {namespace[:-1]} namespace'
-                    problems.append(f'{where}: `{literal.text}` is {what}; emit it through RuntimeEvent(payload:) '
-                                    f'and match its typed value, not a literal ({authorization})')
+                    problems.append(problem('typed-namespace', f'{where}: `{literal.text}` is {what} ({authorization})',
+                                            'emit it through RuntimeEvent(payload:) and match its typed value, not a '
+                                            'literal; a new name gets a typed case in its domain inventory first'))
             if not is_event_literal(literal, families, seen_exceptions):
                 continue
             if literal.built:
                 entry = templates.get((relative, literal.text))
                 if entry is not None:
                     if entry.expression not in source:
-                        problems.append(f'{where}: "{entry.template}" is no longer built as '
-                                        f'`{entry.expression}`; check the names it builds and update BUILT_NAMES')
+                        problems.append(problem('built-name', f'{where}: "{entry.template}" is no longer built as '
+                                                f'`{entry.expression}`',
+                                                'check the names the new expression builds, then update the entry\'s '
+                                                'expression and names in BUILT_NAMES'))
                     elif entry.template not in built_seen:
                         built_seen.add(entry.template)
                         for name in check_built(entry, tokens, problems):
@@ -563,28 +621,32 @@ def check(root):
                 if target is pm_sim and literal.text in PM_SIM_FIXTURES:
                     seen_exceptions.add(literal.text)
                     continue
-                problems.append(f'{where}: event name built at run time ("{literal.text}"); '
-                                'list it and the names it produces in BUILT_NAMES')
+                problems.append(problem('built-name', f'{where}: event name built at run time ("{literal.text}")',
+                                        'write the full name as a literal if you can; otherwise list the template '
+                                        'and the names it produces in BUILT_NAMES and catalogue each name'))
                 continue
             target.setdefault(literal.text, where)
 
     for entry in BUILT_NAMES:
         if entry.template not in built_seen:
-            problems.append(f'BUILT_NAMES: "{entry.template}" no longer appears in {entry.file}; update the entry')
+            problems.append(problem('built-name', f'BUILT_NAMES: "{entry.template}" no longer appears in {entry.file}',
+                                    'update the entry to where the template now lives, or delete it if no name is built'))
 
     for name, where in sorted(product.items()):
         if name not in documented:
-            problems.append(f'{where}: `{name}` is emitted but not catalogued in docs/events.md')
+            problems.append(problem('uncatalogued', f'{where}: `{name}` is emitted but not catalogued in docs/events.md', CATALOGUE_IT))
     for name in sorted(documented - planned - set(product)):
-        problems.append(f'docs/events.md: `{name}` is catalogued but no product source emits it; '
-                        'remove it or mark it *(planned)*')
+        problems.append(problem('unemitted', f'docs/events.md: `{name}` is catalogued but no product source emits it',
+                                'remove the row, or mark it *(planned)* if an issue plans the emitter'))
     for name, where in sorted(pm_sim.items()):
         if name in PM_SIM_FIXTURES:
             seen_exceptions.add(name)
         elif name not in documented:
-            problems.append(f'{where}: pm-sim refers to `{name}`, which is not catalogued in docs/events.md')
+            problems.append(problem('uncatalogued', f'{where}: pm-sim refers to `{name}`, which is not catalogued in docs/events.md',
+                                    'match a name a product emits, or list a synthetic name in PM_SIM_FIXTURES'))
     for text in sorted((NOT_EVENTS | PM_SIM_FIXTURES) - seen_exceptions):
-        problems.append(f'"{text}" is listed in NOT_EVENTS or PM_SIM_FIXTURES but no source uses it; drop it')
+        problems.append(problem('stale-exception', f'"{text}" is listed in NOT_EVENTS or PM_SIM_FIXTURES but no source uses it',
+                                'delete the entry'))
     problems += typed_inventory_problems(root)
     return problems, product
 
@@ -595,8 +657,10 @@ def typed_inventory_problems(root):
     payload = root / PAYLOAD_INVENTORY
     payload_text = payload.read_text() if payload.exists() else ''
     if 'legacyLifecycleNames' in payload_text:
-        problems.append(f'{PAYLOAD_INVENTORY}: legacyLifecycleNames reintroduces an untyped lifecycle exception; '
-                        'the namespace is closed, so a lifecycle name gets a typed case')
+        problems.append(problem('typed-namespace',
+                                f'{PAYLOAD_INVENTORY}: legacyLifecycleNames reintroduces an untyped lifecycle exception',
+                                'delete it; the namespace is closed, so a lifecycle name gets a typed case in '
+                                'LifecycleEventName'))
     for names, namespace, enum_name, inventory, wire, prefix, _ in TYPED_FAMILIES:
         domain = root / inventory
         domain_text = domain.read_text() if domain.exists() else ''
@@ -604,28 +668,37 @@ def typed_inventory_problems(root):
         pattern = r'"(' + re.escape(namespace) + r'[a-z_]+)"'
         listed = set(re.findall(pattern, block.group(1))) if block else set()
         if listed != names:
-            problems.append(f'{inventory}: {enum_name} lists {sorted(listed)}, but the typed inventory '
-                            f'pins {sorted(names)}; change both together')
+            problems.append(problem('typed-namespace', f'{inventory}: {enum_name} lists {sorted(listed)}, but the '
+                                    f'typed inventory pins {sorted(names)}',
+                                    'change the domain enum, the wire file, the inventory in this script and '
+                                    'docs/events.md together'))
         if f'name.hasPrefix({prefix})' not in payload_text:
-            problems.append(f'{PAYLOAD_INVENTORY}: requiresTypedPayload no longer closes the {namespace[:-1]} namespace')
+            problems.append(problem('typed-namespace',
+                                    f'{PAYLOAD_INVENTORY}: requiresTypedPayload no longer closes the {namespace[:-1]} namespace',
+                                    f'restore `name.hasPrefix({prefix})` in requiresTypedPayload'))
         wire_path = root / wire
         wire_text = wire_path.read_text() if wire_path.exists() else ''
         wire_names = set(re.findall(pattern, wire_text))
         if wire_names != names:
-            problems.append(f'{wire}: the wire spells {sorted(wire_names)}, but the typed inventory '
-                            f'pins {sorted(names)}; change both together')
+            problems.append(problem('typed-namespace', f'{wire}: the wire spells {sorted(wire_names)}, but the typed '
+                                    f'inventory pins {sorted(names)}',
+                                    'change the wire file, the domain enum, the inventory in this script and '
+                                    'docs/events.md together'))
     kernel = root / KERNEL_EVENT
     if not kernel.exists() or '!RuntimeEventPayload.requiresTypedPayload(event)' not in kernel.read_text():
-        problems.append(f'{KERNEL_EVENT}: the legacy RuntimeEvent init no longer refuses the typed namespaces; '
-                        'a typed name must be emitted through RuntimeEvent(payload:)')
+        problems.append(problem('typed-namespace',
+                                f'{KERNEL_EVENT}: the legacy RuntimeEvent init no longer refuses the typed namespaces',
+                                'restore the `!RuntimeEventPayload.requiresTypedPayload(event)` precondition in the '
+                                'legacy init'))
     return problems
 
 
 if __name__ == '__main__':
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent)
     problems, emitted = check(root)
-    for problem in problems:
-        print(f'FAIL: {problem}', file=sys.stderr)
+    for found in problems:
+        print(f'FAIL {found}', file=sys.stderr)
     if problems:
+        print(f'\n{CHANGE_THE_RULE}', file=sys.stderr)
         sys.exit(1)
     print(f'PASS: docs/events.md catalogues all {len(emitted)} event names in product sources, and nothing more')

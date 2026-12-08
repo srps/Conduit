@@ -102,5 +102,41 @@ class LostNotificationTests(unittest.TestCase):
             self.assertEqual(names(quietly(check.select, only=old)), ["lost-notification"])
 
 
+# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failing test class prints these
+# after unittest's report, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    ShardTests: (
+        "shards-partition",
+        "check.py owns the CI shards, so swift.yml and release.yml list none (#353). A check or mutant in no shard would "
+        "never run in CI, and one in two shards would run twice, with every job still green.",
+        "#353 (a5347f7); formal/vpn-detection/check.py",
+        "give the check a shard in check.py (a mutant runs in its check's shard), then compare `check.py --matrix all` "
+        "with the jobs you expect"),
+    FailClosedTests: (
+        "fail-closed",
+        "A selection that named an unknown check, spec or shard, or that ran nothing, passed empty: a green model job "
+        "that checked nothing (#353).",
+        "#353 (a5347f7); formal/vpn-detection/check.py",
+        "make select() and matrix() exit non-zero on the unknown name or empty selection"),
+    LostNotificationTests: (
+        "lost-notification-merged",
+        "safety-lost-notification and liveness-lost-notification ran the same bounds twice; one lost-notification check "
+        "holds every safety invariant and liveness property, and --only keeps the old names working (#353).",
+        "#353 (a5347f7)",
+        "keep SAFETY and LIVENESS in the lost-notification check, and map the old names to it in check.py"),
+}
+
+CHANGE_THE_RULE = (
+    "These rules keep the TLA+ model jobs honest. If one no longer serves that, change check.py, the workflows and this "
+    "script together. Do not get past a rule by removing a shard, a mutant or a test."
+)
+
 if __name__ == "__main__":
-    unittest.main()
+    result = unittest.main(exit=False).result
+    broken = {type(test) for test, _ in result.failures + result.errors if type(test) in WHY}
+    for case in sorted(broken, key=lambda case: case.__name__):
+        rule, why, see, fix = WHY[case]
+        print(f"FAIL [{rule}] {case.__name__} failed (above)\n  fix: {fix}\n  why: {why}\n  see: {see}", file=sys.stderr)
+    if broken:
+        print(f"\n{CHANGE_THE_RULE}", file=sys.stderr)
+    sys.exit(not result.wasSuccessful())
