@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for formal/vpn-detection/check.py's selection of checks, mutants and CI shards.
 
-Runs no TLC: it checks that the shards split each tier with nothing lost or run twice, and
+Runs no model checker: it checks that the shards split each tier with nothing lost or run twice, and
 that a selection naming nothing, or something unknown, fails instead of passing empty.
 """
 import contextlib
