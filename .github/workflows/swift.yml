@@ -129,66 +129,177 @@ jobs:
         python3 scripts/test-dns-shutdown.py "$conduit_bin_dir/pm-dns"
         python3 scripts/test-status-stream.py "$conduit_bin_dir/pm-proxy"
 
-  vpn-detection-model:
-    # The TLA+ models of the VPN detection chain and of the 0049 resolver
-    # override (formal/vpn-detection, skills vpn-detection-model and
-    # vpn-dns-override-model), one job per spec. Pull requests and pushes
-    # check the default tier; the nightly and manual runs, and the release
-    # workflow on a tag, check the full tier.
-    strategy:
-      fail-fast: false
-      matrix:
-        spec: [detection, override]
-    name: vpn-model (${{ matrix.spec }})
+  vpn-model-plan:
+    # Which TLA+ model jobs run, at which tier, and the detection spec's
+    # shards, all from formal/vpn-detection/check.py, so a shard added
+    # there runs here with no edit to this file.
+    name: vpn-model plan
     runs-on: ubuntu-24.04
-    # Full tier on a 4-core runner: 80 to 130 minutes for detection, 15 to 55
-    # for override, depending on the runner.
-    timeout-minutes: 180
-
+    timeout-minutes: 10
     permissions:
       contents: read
       # The nightly run reads the last green nightly run's commit.
       actions: read
-
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      detection: ${{ steps.plan.outputs.detection }}
+      override: ${{ steps.plan.outputs.override }}
+      detection-matrix: ${{ steps.plan.outputs.detection-matrix }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # The nightly run diffs against the last green nightly run's commit.
         fetch-depth: 0
-    - name: Skip the nightly run when this spec's files are unchanged
+    - name: Check and shard selection fails closed
+      run: python3 scripts/test-vpn-model-selection.py
+    - name: Plan the model jobs
       id: plan
-      if: github.event_name == 'schedule'
       env:
         GH_TOKEN: ${{ github.token }}
-        SPEC: ${{ matrix.spec }}
+        EVENT: ${{ github.event_name }}
       run: |
-        last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow swift.yml --event schedule \
-          --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
-        if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
-          echo "No green nightly run to compare with; checking the full tier"
-          exit 0
+        set -euo pipefail
+        matrix="$(python3 formal/vpn-detection/check.py --matrix detection)"
+        echo "detection-matrix=$matrix" >> "$GITHUB_OUTPUT"
+        full=false
+        run=detection,override
+        if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
+          full=true
         fi
-        specs="$(python3 formal/vpn-detection/check.py --full-for "$last")"
-        if printf '%s' "$specs" | tr ',' '\n' | grep -qx "$SPEC"; then
-          echo "Changed since the last green nightly run ($last):"
-          python3 formal/vpn-detection/check.py --changed "$last"
-        else
-          echo "Nothing this spec covers changed since $last; skipping"
-          echo "skip=true" >> "$GITHUB_OUTPUT"
+        if [ "$EVENT" = schedule ]; then
+          # Each model's full tier runs only when its covered or model files
+          # changed since the last green nightly run.
+          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow swift.yml --event schedule \
+            --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
+          if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+            echo "No green nightly run to compare with; checking the full tiers"
+          else
+            run="$(python3 formal/vpn-detection/check.py --full-for "$last")"
+            echo "Changed since the last green nightly run ($last), for: ${run:-nothing}"
+            python3 formal/vpn-detection/check.py --changed "$last"
+          fi
         fi
+        echo "full=$full" >> "$GITHUB_OUTPUT"
+        for spec in detection override; do
+          if printf '%s' "$run" | tr ',' '\n' | grep -qx "$spec"; then
+            echo "$spec=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing $spec covers changed; skipping it"
+            echo "$spec=false" >> "$GITHUB_OUTPUT"
+          fi
+        done
+
+  vpn-model-shard:
+    # The TLA+ model of the VPN detection chain (formal/vpn-detection, skill
+    # vpn-detection-model), one job per shard: safety-orchestrator and its
+    # mutants beside the rest. `vpn-model (detection)` gathers them. Pull
+    # requests and pushes check the default tier; the nightly and manual
+    # runs, and the release workflow on a tag, check the full tier.
+    needs: vpn-model-plan
+    if: needs.vpn-model-plan.outputs.detection == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.detection-matrix) }}
+    name: vpn-model shard (${{ matrix.spec }}, ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    # Full tier on a 4-core runner: 80 to 130 minutes for detection as one
+    # job; the slower shard sets the time now.
+    timeout-minutes: 180
+    # A newer push to the same pull request cancels this shard of the older
+    # run, and nothing else; pushes, nightly and manual runs are never cancelled.
+    concurrency:
+      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-${{ matrix.spec }}-${{ matrix.shard }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      if: steps.plan.outputs.skip != 'true'
       with:
         distribution: temurin
         java-version: "25"
     - name: Model-check with TLC, and show each historical bug caught
-      if: steps.plan.outputs.skip != 'true'
       env:
         SPEC: ${{ matrix.spec }}
-        FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        SHARD: ${{ matrix.shard }}
+        FULL: ${{ needs.vpn-model-plan.outputs.full }}
       run: |
         if [ "$FULL" = true ]; then
-          python3 formal/vpn-detection/check.py --spec "$SPEC" --full="$SPEC" --mutants
+          python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
         else
-          python3 formal/vpn-detection/check.py --spec "$SPEC" --mutants
+          python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --mutants
+        fi
+
+  vpn-model-detection:
+    # The check name `vpn-model (detection)`: green only when the plan ran
+    # and either skipped the spec on purpose or every shard passed. A shard
+    # that failed, was cancelled or never ran fails it.
+    needs: [vpn-model-plan, vpn-model-shard]
+    if: always()
+    name: vpn-model (detection)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-detection-gather
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions: {}
+    steps:
+    - name: Every detection shard passed
+      env:
+        PLAN: ${{ needs.vpn-model-plan.result }}
+        RUN: ${{ needs.vpn-model-plan.outputs.detection }}
+        SHARDS: ${{ needs.vpn-model-shard.result }}
+      run: |
+        if [ "$PLAN" != success ]; then
+          echo "The plan job did not succeed ($PLAN)"; exit 1
+        fi
+        if [ "$RUN" = false ]; then
+          echo "Nothing the detection spec covers changed; skipped on purpose"; exit 0
+        fi
+        if [ "$RUN" != true ] || [ "$SHARDS" != success ]; then
+          echo "Detection shards: $SHARDS (planned: $RUN)"; exit 1
+        fi
+        echo "Every detection shard passed"
+
+  vpn-model-override:
+    # The TLA+ model of the 0049 resolver override (skill
+    # vpn-dns-override-model), in one job; same tiers as detection.
+    # It runs even when the plan failed, to fail rather than show as skipped.
+    needs: vpn-model-plan
+    if: always()
+    name: vpn-model (override)
+    runs-on: ubuntu-24.04
+    # Full tier on a 4-core runner: 15 to 55 minutes.
+    timeout-minutes: 180
+    concurrency:
+      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-override-all
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+    - name: The plan ran
+      env:
+        PLAN: ${{ needs.vpn-model-plan.result }}
+        RUN: ${{ needs.vpn-model-plan.outputs.override }}
+      run: |
+        if [ "$PLAN" != success ] || { [ "$RUN" != true ] && [ "$RUN" != false ]; }; then
+          echo "The plan job did not succeed ($PLAN, override: $RUN)"; exit 1
+        fi
+        if [ "$RUN" = false ]; then echo "Nothing the override spec covers changed; skipped on purpose"; fi
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: needs.vpn-model-plan.outputs.override == 'true'
+    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      if: needs.vpn-model-plan.outputs.override == 'true'
+      with:
+        distribution: temurin
+        java-version: "25"
+    - name: Model-check with TLC, and show each historical bug caught
+      if: needs.vpn-model-plan.outputs.override == 'true'
+      env:
+        FULL: ${{ needs.vpn-model-plan.outputs.full }}
+      run: |
+        if [ "$FULL" = true ]; then
+          python3 formal/vpn-detection/check.py --spec override --full=override --mutants
+        else
+          python3 formal/vpn-detection/check.py --spec override --mutants
         fi

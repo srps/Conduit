@@ -132,16 +132,33 @@ jobs:
             .build/share/appcast.xml
           if-no-files-found: error
 
+  # The shards of both TLA+ models, from check.py, so a shard added there
+  # runs here too.
+  vpn-model-plan:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check and shard selection fails closed
+        run: python3 scripts/test-vpn-model-selection.py
+      - name: List every model's shards
+        id: plan
+        run: echo "matrix=$(python3 formal/vpn-detection/check.py --matrix)" >> "$GITHUB_OUTPUT"
+
   # The full tier of both TLA+ models, which pull requests skip for speed.
+  # The draft release needs every shard of it.
   vpn-model-full:
     if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: vpn-model-plan
     strategy:
       fail-fast: false
-      matrix:
-        spec: [detection, override]
-    name: vpn-model full (${{ matrix.spec }})
+      matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.matrix) }}
+    name: vpn-model full (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # 80 to 130 minutes for detection on a 4-core runner (see swift.yml).
+    # 80 to 130 minutes for detection as one job on a 4-core runner (see swift.yml).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,7 +169,8 @@ jobs:
       - name: Model-check the full tier with TLC
         env:
           SPEC: ${{ matrix.spec }}
-        run: python3 formal/vpn-detection/check.py --spec "$SPEC" --full="$SPEC" --mutants
+          SHARD: ${{ matrix.shard }}
+        run: python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
 
   draft-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
