@@ -142,6 +142,7 @@ enum PMSim {
               kerberos-kdc-recovery   A process-pinned KDC failure recovers after independent ticket acquisition
               ntlm-credential-cache   A burst of NTLM fallbacks reads the saved password once, also across a proxy start; a failing store is reported once
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
+              pool-client-loop-pairing  An upstream connection is dialed on its client's event loop; an idle one on that loop is taken first, and one on another loop is reused rather than dialing
               network-location-recovery  inactive-location recovery, external edits, and write races
               launch-recovery-ownership  Launch recovery restores DNS on the helper's relay witness, declines a live session, and falls back to the probe and its notice (#201)
               environment-drift       A silently wiped shell environment is repaired with its events; repeats are withheld past the budget; an unsafe profile is left alone (#175)
@@ -370,6 +371,7 @@ enum PMSim {
         "kerberos-kdc-recovery",
         "ntlm-credential-cache",
         "pool-auth-reset-during-exchange",
+        "pool-client-loop-pairing",
         "helper-caller-identity",
         "network-location-recovery",
         "launch-recovery-ownership",
@@ -643,6 +645,8 @@ enum PMSim {
             return [try await CredentialCacheScenarios.burstReadsOnce(verbose: verbose)]
         case "pool-auth-reset-during-exchange":
             return [try await PoolConcurrencyScenarios.authResetDuringExchange(verbose: verbose)]
+        case "pool-client-loop-pairing":
+            return [try await PoolLoopPairingScenarios.clientLoopPairing(verbose: verbose)]
         case "network-location-recovery":
             return [try await NetworkLocationScenarios.recovery()]
         case "launch-recovery-ownership":
