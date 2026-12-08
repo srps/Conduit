@@ -90,7 +90,7 @@ Init ==
                  crashes |-> MaxHelperCrashes, relay |-> MaxRelayDeaths, fwd |-> MaxForwarderFaults,
                  stops |-> MaxDNSStops, lost |-> MaxLostReplies, refusals |-> MaxRemovalRefusals,
                  sock |-> MaxProbeSocketFailures, busy |-> MaxBusyCommands]
-    /\ ghost = [vwritten |-> FALSE]
+    /\ ghost = [vwritten |-> FALSE, armStopped |-> FALSE]
 
 OwnerAlive == app.alive /\ app.id = h.owner
 ExitPending == watch /\ ~OwnerAlive
@@ -422,7 +422,8 @@ AppRead ==
     /\ app' = [app EXCEPT !.view = ReadingOf, !.snap = Snap]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
-NewSet == IF app.dns # "on" \/ ~vgate THEN NONE
+\* A kept Stop keeps the monitor and the live set (c9bfbd1).
+NewSet == IF app.dns \notin {"on", "kept"} \/ ~vgate THEN NONE
           ELSE IF app.view # NONE THEN app.view
           ELSE app.taken
 
@@ -437,6 +438,7 @@ AppTake ==
 
 AppPass ==
     /\ AppAwake /\ app.req = "none"
+    /\ ghost' = [ghost EXCEPT !.armStopped = @ \/ (Want(app) /\ app.known # app.view /\ app.dns # "on")]
     /\ CASE Want(app) /\ app.known # app.view ->
               app' = [app EXCEPT !.req = "arm", !.reqN = app.view]
          [] ~Want(app) /\ MayArm(app) ->
@@ -444,7 +446,7 @@ AppPass ==
          [] OTHER ->
               /\ ~MayArm(app) /\ app.held # NOHELD
               /\ app' = [app EXCEPT !.live = app.held, !.held = NOHELD]
-    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget>>
 
 AppPoll ==
     /\ AppAwake /\ app.req = "none" /\ MayArm(app) /\ HelperFree
@@ -459,19 +461,24 @@ AppCallFails ==
     /\ fwd' = IF app.req = "stopRelay" THEN "refuses" ELSE fwd
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, budget, ghost>>
 
+\* A kept Stop rearms the health timer, whose result can restart the relay.
 AppRestartRelay ==
-    /\ AppAwake /\ app.dns = "on" /\ (~rwant \/ ~RelayUp) /\ app.req = "none"
+    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ (~rwant \/ ~RelayUp) /\ app.req = "none"
     /\ app' = [app EXCEPT !.req = "startRelay"]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
+\* A Start over a forwarder a kept Stop left serving only reconciles: no start-dns-relay (fa381f0).
 AppStartDNS ==
-    /\ AppAwake /\ app.dns = "off" /\ app.req = "none"
-    /\ app' = [app EXCEPT !.dns = "on", !.req = "startRelay", !.snap = NEVER]
-    /\ fwd' = "answers"
+    /\ AppAwake /\ app.dns \in {"off", "kept"} /\ app.req = "none"
+    /\ IF app.dns = "off"
+       THEN /\ app' = [app EXCEPT !.dns = "on", !.req = "startRelay", !.snap = NEVER]
+            /\ fwd' = "answers"
+       ELSE /\ app' = [app EXCEPT !.dns = "on"]
+            /\ UNCHANGED fwd
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, budget, ghost>>
 
 AppStop ==
-    /\ AppAwake /\ app.dns = "on" /\ budget.stops > 0
+    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ budget.stops > 0
     /\ app' = [app EXCEPT !.dns = "stop_disarm"] /\ budget' = [budget EXCEPT !.stops = @ - 1]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, ghost>>
 
@@ -481,9 +488,13 @@ AppTdDisarm ==
               ELSE [app EXCEPT !.dns = "stop_relay"]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
+\* tearDownDNS after the disarm: SystemDNSManager.clear(keepingRelayWhileInUse:) stops the relay, or,
+\* when a restore fails while a service still uses the relay (8395495), keeps it and the forwarder
+\* serving and sends no stop-dns-relay. The kept Stop is fenced: `Want` needs `dns = "on"` (8a29485).
 AppTdRelay ==
     /\ AppAwake /\ app.dns = "stop_relay" /\ app.req = "none"
-    /\ app' = [app EXCEPT !.dns = "stop_wait_relay", !.req = "stopRelay"]
+    /\ \/ app' = [app EXCEPT !.dns = "stop_wait_relay", !.req = "stopRelay"]
+       \/ app' = [app EXCEPT !.dns = "kept"]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
 -----------------------------------------------------------------------------
@@ -520,7 +531,7 @@ TypeOK ==
     /\ h.busy \in BOOLEAN /\ h.wdOff \in BOOLEAN
     /\ relay \in {"off", "conduit", "vpn", "dead"} /\ rwant \in BOOLEAN
     /\ fwd \in {"answers", "refuses", "silent", "probeOnly", "tcpLost"}
-    /\ app.dns \in {"on", "stop_disarm", "stop_wait_disarm", "stop_relay", "stop_wait_relay", "off"}
+    /\ app.dns \in {"on", "stop_disarm", "stop_wait_disarm", "stop_relay", "stop_wait_relay", "kept", "off"}
     /\ app.req \in {"none", "arm", "disarm", "startRelay", "stopRelay"}
 
 \* Whenever the own key is in the store, the helper and its relay run and the VPN publishes servers,
@@ -533,6 +544,11 @@ KeyAnswered == (okey /\ h.up /\ relay # "dead" /\ VPNUsable /\ ~Unnoticed) => An
 BoundHeld == (okey /\ h.pub) => h.unverified <= UnverifiedTicks
 
 VPNKeyUntouched == ~ghost.vwritten
+
+\* After a DNS Stop, until the next DNS Start, the app sends no new arm: a Stop that kept the relay
+\* serving stays disarmed (8a29485, RuntimeHostVPNDNSOverrideTests). An arm already in flight when the
+\* Stop begins is not new; the Stop's disarm follows it. Harm: resolver #1 returns behind a Stop.
+ArmsOnlyWhileDNSOn == ~ghost.armStopped
 
 NoLoopbackTarget == (okey /\ UsingFailover) => FailoverTarget # LB
 

@@ -72,6 +72,10 @@ OVERRIDE_COVERED = [
     "Sources/PlatformMac/PushedResolverMonitor.swift",
     "Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift",
     "Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift",
+    # The app's DNS start, health result and teardown (AppStartDNS, AppRestartRelay, AppStop, AppTd*).
+    "Sources/ConduitRuntime/RuntimeHost.swift",
+    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift",
+    "Sources/PlatformMac/SystemDNSManager.swift",
 ]
 OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/check.py",
                   ".claude/skills/vpn-dns-override-model/"]
@@ -108,7 +112,7 @@ SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPu
           "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
 OVERRIDE_SAFETY = ["TypeOK", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
-                   "InternalNamesServed", "NoSelfReference", "BoundHeld"]
+                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn"]
 OVERRIDE_LIVENESS = ["EventuallyWithdrawn", "KeyReturns"]
 TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
 
@@ -409,6 +413,12 @@ MUTANTS += [
         "so Conduit's own key is read as a pushed resolver and 127.0.0.1 enters the live split-DNS set",
         [("IgnoresOwnKey == TRUE", "IgnoresOwnKey == FALSE")],
         "NoSelfReference"),
+    override_mutant(
+        "ov-kept-stop-rearms",
+        "RuntimeHostVPNDNSOverride.vpnDNSOverrideInputs: drop `|| workflow.dnsIntent.fenced` from `dnsStopping`, "
+        "so a Stop that kept the relay serving arms the key again on the rearmed health timer's next pass (8a29485)",
+        [('/\\ a.dns = "on" /\\ vgate', '/\\ a.dns \\in {"on", "kept"} /\\ vgate')],
+        "ArmsOnlyWhileDNSOn"),
     override_mutant(
         "ov-arm-before-live-set",
         "VPNResolverOverridePolicy.wanted: delete `guard tunnel.servers.allSatisfy(input.serversInUse.contains)`, "
