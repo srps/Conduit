@@ -8,6 +8,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+
+def explained(stderr, expected):
+    """The failure naming `expected` says how to fix it, why the rule exists and where that is recorded."""
+    failure = next((block for block in stderr.split('FAIL ') if expected in block), '')
+    return all(line in failure for line in ('\n  fix: ', '\n  why: ', '\n  see: docs/decisions/README.md')) \
+        and 'change the README, template.md and this script together' in stderr
+
+
 script = Path(__file__).with_name('check-decisions.py')
 
 SECTIONS = """
@@ -333,6 +341,7 @@ with tempfile.TemporaryDirectory(prefix='conduit-decisions-') as directory:
         result = run(root)
         assert result.returncode != 0, (label, result.stdout)
         assert expected in result.stderr, (label, expected, result.stderr)
+        assert explained(result.stderr, expected), (label, 'failure does not explain itself', result.stderr)
     for label, change in variants:
         root = Path(directory) / label.replace(' ', '-')
         make_tree(root)
@@ -342,6 +351,7 @@ with tempfile.TemporaryDirectory(prefix='conduit-decisions-') as directory:
     assert run(base).returncode == 0, 'a tree without git history passes without --require-history'
     result = run(base, '--require-history')
     assert result.returncode != 0 and 'no full git history' in result.stderr, ('--require-history', result.stderr)
+    assert explained(result.stderr, 'no full git history'), ('--require-history', result.stderr)
     for label, change, passes in history_cases:
         root = Path(directory) / label.replace(' ', '-').replace(':', '')
         git_tree(root)
@@ -351,6 +361,7 @@ with tempfile.TemporaryDirectory(prefix='conduit-decisions-') as directory:
         assert (result.returncode == 0) == passes, (label, result.stderr)
         if not passes:
             assert 'must not be reused' in result.stderr, (label, result.stderr)
+            assert explained(result.stderr, 'must not be reused'), (label, 'failure does not explain itself', result.stderr)
 
 repository = run(script.resolve().parent.parent)
 assert repository.returncode == 0, ('repository', repository.stderr)
