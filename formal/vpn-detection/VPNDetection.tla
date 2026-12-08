@@ -505,19 +505,32 @@ GateForgetsAtStop == TRUE
 FenceAtStop == TRUE
 Max(a, b) == IF a > b THEN a ELSE b
 
-\* RuntimeHostLifecycle.tearDown: runtimeStarted = false; after the DNS teardown, with every
-\* module going down, stopVPNMonitor(); then tearDownProxy's clear (resolvers.clear) queued with
-\* its place. A report that lands between them can queue only a removal, so one step stands for all.
+\* RuntimeHostLifecycle.tearDown, its first turn: runtimeStarted = false. The DNS teardown
+\* follows (vpnDNSOverride.disarm, the system DNS restore on platformWork, orchestrator.stopDNS),
+\* and tunnels stop, each awaited, so the stop goes on in `HStopEnd`. In between the monitor
+\* still runs: its reports land with runtimeStarted false, and a helper retry may run.
 \* A Stop of the proxy alone (`whole` false), with DNS or tunnels staying up, keeps the monitor,
-\* its session and the gate's verdict.
-HStopBegin(failCancel, whole) ==
-    /\ host.phase = "running" /\ StopWaitsForBarrier
-    /\ failCancel => (whole /\ budget.cancelFails > 0 /\ lc.sub # 0)
+\* its session and the gate's verdict. A Stop of every module whose DNS restore kept the
+\* forwarder serving (`.relayKept`, c9bfbd1) is one too.
+StopPhases == {"stopWhole", "stopProxy"}
+HStopBegin(whole) ==
+    /\ host.phase = "running"
     /\ ~whole => budget.proxyStops > 0
-    /\ budget' = CASE failCancel -> [budget EXCEPT !.cancelFails = @ - 1]
-                    [] ~whole    -> [budget EXCEPT !.proxyStops = @ - 1]
-                    [] OTHER     -> budget
-    /\ LET h == [host EXCEPT !.phase = "clearing", !.started = FALSE,
+    /\ budget' = IF ~whole THEN [budget EXCEPT !.proxyStops = @ - 1] ELSE budget
+    /\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE]
+    /\ UNCHANGED <<store, monVars, platQ, done, files, helperUp, repair, orchVars, ghost>>
+
+\* tearDown after the DNS teardown: with every module going down, stopVPNMonitor(); then
+\* tearDownProxy's clear (resolvers.clear) queued with its place. The tunnels' stop between
+\* them is awaited, but the gate refuses every report the stopped session stamped by then, so
+\* a report landing there queues nothing and only reaches the orchestrator.
+HStopEnd(failCancel) ==
+    LET whole == host.phase = "stopWhole" IN
+    /\ host.phase \in StopPhases
+    /\ whole => StopWaitsForBarrier
+    /\ failCancel => (whole /\ budget.cancelFails > 0 /\ lc.sub # 0)
+    /\ budget' = IF failCancel THEN [budget EXCEPT !.cancelFails = @ - 1] ELSE budget
+    /\ LET h == [host EXCEPT !.phase = "clearing",
                              !.gate = IF whole /\ GateForgetsAtStop THEN "unknown" ELSE @,
                              !.gateSeq = IF whole /\ FenceAtStop THEN Max(@, stamp) ELSE @]
        IN /\ host' = h
@@ -594,7 +607,7 @@ RecordOutcome(o) ==
 \* RuntimeHost.retrySplitDNSEntryFiles once the helper check sees it answering.
 Retry ==
     /\ repair.pending /\ helperUp /\ ~repair.inFlight
-    /\ host.phase \in {"stopped", "running"}
+    /\ host.phase \in {"stopped", "running"} \cup StopPhases
     /\ platQ' = Append(platQ, Op(IF host.started /\ Wanted(host.gate) THEN "apply" ELSE "remove", "retry", NoFwd))
     /\ repair' = [repair EXCEPT !.inFlight = TRUE, !.queued = NextPlace]
     /\ UNCHANGED <<store, budget, monVars, host, done, files, helperUp, orchVars, ghost>>
@@ -654,11 +667,12 @@ Init ==
                 orchEarly |-> FALSE, forgot |-> FALSE]
 
 HostTakesReport == \E r \in inbox : HostDeliver(r)
+HStopFinish == \E f \in BOOLEAN : HStopEnd(f)
 HostRecords == \E o \in done : RecordOutcome(o)
 
 MonitorNext == MonStep \/ Enter \/ VerdictCheck \/ Call \/ WakeFire \/ CallbackRestart
 HostNext == HostTakesReport \/ HostRecords \/ HStartBegin \/ HStartObservers
-            \/ (\E f, w \in BOOLEAN : HStopBegin(f, w)) \/ PlatformRun \/ Retry
+            \/ (\E w \in BOOLEAN : HStopBegin(w)) \/ HStopFinish \/ PlatformRun \/ Retry
 OrchNext == SweepsDone \/ SystemWake
 EnvNext == VPNConnect \/ (\E t \in Tunnels : TunnelDrop(t) \/ SilentChange(t))
            \/ StoreBreak \/ StoreHeal \/ AgeLoss \/ HelperDown \/ HelperUp
@@ -668,11 +682,12 @@ Next == MonitorNext \/ HostNext \/ OrchNext \/ EnvNext \/ Done
 \* Each piece of code that has work runs: the monitor queue, every delivery task, every task
 \* waiting on platformWork, and the queue itself. Time passes; the helper and the VPN client
 \* come back. Startup progresses: a Start whose surfaces are applied goes on to start its
-\* observers (`HStartObservers`), which assumes the DNS and tunnel member starts return.
+\* observers (`HStartObservers`), which assumes the DNS and tunnel member starts return. A Stop
+\* that began goes on past its DNS teardown (`HStopEnd`), which assumes the awaits return.
 \* Nothing forces the store to heal, a Start, or a Stop.
 Fairness ==
     /\ WF_vars(MonStep) /\ WF_vars(Enter) /\ WF_vars(VerdictCheck) /\ WF_vars(Call) /\ WF_vars(WakeFire)
-    /\ WF_vars(HostTakesReport) /\ WF_vars(HostRecords) /\ WF_vars(HStartObservers)
+    /\ WF_vars(HostTakesReport) /\ WF_vars(HostRecords) /\ WF_vars(HStartObservers) /\ WF_vars(HStopFinish)
     /\ WF_vars(PlatformRun) /\ WF_vars(Retry) /\ WF_vars(SweepsDone)
     /\ WF_vars(AgeLoss) /\ WF_vars(HelperUp) /\ WF_vars(VPNConnect)
 

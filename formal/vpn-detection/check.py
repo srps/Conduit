@@ -324,6 +324,18 @@ MUTANTS = [
            "report stamped before the stop lands after it and restores the verdict",
            [("FenceAtStop == TRUE", "FenceAtStop == FALSE")],
            "ApplyOnlyFromCurrentSession"),
+    Mutant("stop-gate-reset-before-dns-teardown",
+           "RuntimeHostLifecycle.tearDown: reset `splitDNSGate` beside `runtimeStarted = false`, before the "
+           "awaited DNS teardown, while the monitor still runs, so a report landing in between restores the "
+           "stopped session's verdict (the order c9bfbd1 made reachable)",
+           [("""    /\\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE]
+    /\\ UNCHANGED <<store, monVars, platQ, done, files, helperUp, repair, orchVars, ghost>>""",
+             """    /\\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE,
+                            !.gate = IF whole THEN "unknown" ELSE @]
+    /\\ ghost' = [ghost EXCEPT !.forgot = @ \\/ whole]
+    /\\ UNCHANGED <<store, monVars, platQ, done, files, helperUp, repair, orchVars>>"""),
+            ("""!.gate = IF whole /\\ GateForgetsAtStop THEN "unknown" ELSE @,""", """!.gate = @,""")],
+           "GateFollowsLastPublished"),
 ]
 
 
