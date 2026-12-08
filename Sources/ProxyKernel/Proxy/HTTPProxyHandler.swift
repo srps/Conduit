@@ -1696,7 +1696,11 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
             }
         case .end(let trailers):
             settled = true
+            // The client write completes on the client channel's loop. Handler state is confined to this loop, where
+            // `handlerRemoved` runs too, so hop back before touching it (the pool's streamed finish, cc3a4d3).
+            let loop = context.eventLoop
             let completion: @Sendable (Result<Void, Error>) -> Void = { result in
+                loop.assertInEventLoop()
                 self.backpressure?.complete()
                 if case .failure(let error) = result {
                     self.onError(error)
@@ -1705,9 +1709,11 @@ final class DirectHTTPResponseForwarder: ChannelInboundHandler, @unchecked Senda
                 self.onComplete()
             }
             if let backpressure {
-                backpressure.write(.end(trailers), flush: true, upstreamContext: context).whenComplete(completion)
+                backpressure.write(.end(trailers), flush: true, upstreamContext: context)
+                    .hop(to: loop).whenComplete(completion)
             } else {
-                clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers)).whenComplete(completion)
+                clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers))
+                    .hop(to: loop).whenComplete(completion)
             }
         }
     }
