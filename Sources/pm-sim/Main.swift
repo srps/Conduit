@@ -143,6 +143,7 @@ enum PMSim {
               ntlm-credential-cache   A burst of NTLM fallbacks reads the saved password once, also across a proxy start; a failing store is reported once
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
               pool-client-loop-pairing  An upstream connection is dialed on its client's event loop; an idle one on that loop is taken first, and one on another loop is reused rather than dialing
+              tunnel-direct-loop-pairing  A direct port tunnel returns every client's bytes, with its remote dialed on the client's event loop (a debug build traps otherwise)
               network-location-recovery  inactive-location recovery, external edits, and write races
               launch-recovery-ownership  Launch recovery restores DNS on the helper's relay witness, declines a live session, and falls back to the probe and its notice (#201)
               environment-drift       A silently wiped shell environment is repaired with its events; repeats are withheld past the budget; an unsafe profile is left alone (#175)
@@ -372,6 +373,7 @@ enum PMSim {
         "ntlm-credential-cache",
         "pool-auth-reset-during-exchange",
         "pool-client-loop-pairing",
+        "tunnel-direct-loop-pairing",
         "helper-caller-identity",
         "network-location-recovery",
         "launch-recovery-ownership",
@@ -647,6 +649,8 @@ enum PMSim {
             return [try await PoolConcurrencyScenarios.authResetDuringExchange(verbose: verbose)]
         case "pool-client-loop-pairing":
             return [try await PoolLoopPairingScenarios.clientLoopPairing(verbose: verbose)]
+        case "tunnel-direct-loop-pairing":
+            return [try await TunnelLoopPairingScenarios.directTunnel(verbose: verbose)]
         case "network-location-recovery":
             return [try await NetworkLocationScenarios.recovery()]
         case "launch-recovery-ownership":

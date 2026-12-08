@@ -592,7 +592,6 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
                     pacRoutingEngine: self.pacRoutingEngine,
                     gatewayMode: gatewayMode,
                     authSource: channel.remoteAddress?.ipAddress,
-                    eventLoopGroup: self.group,
                     onConnectionOpened: self.onConnectionOpened,
                     onConnectionClosed: self.onConnectionClosed,
                     onConnectionActivity: self.onConnectionActivity,
