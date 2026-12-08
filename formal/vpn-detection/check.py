@@ -8,6 +8,8 @@
     python3 formal/vpn-detection/check.py --spec override --mutants  # one spec's checks and mutants
     python3 formal/vpn-detection/check.py --full --mutants  # larger bounds, the `--full` checks and mutants
     python3 formal/vpn-detection/check.py --full=override --mutants  # the full tier for one spec only
+    python3 formal/vpn-detection/check.py --spec detection --shard orchestrator --mutants  # one CI shard
+    python3 formal/vpn-detection/check.py --matrix detection  # the CI shard matrix, as JSON
     python3 formal/vpn-detection/check.py --changed origin/main  # the covered files a branch changes
     python3 formal/vpn-detection/check.py --full-for origin/main # the specs those files belong to
 
@@ -17,6 +19,7 @@ lands in formal/vpn-detection/.out/<check>/tlc.out.
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -75,9 +78,12 @@ OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detecti
 
 
 class Spec:
-    def __init__(self, name, module, covered, model, constants):
+    def __init__(self, name, module, covered, model, constants, shards=("all",)):
         self.name, self.module, self.covered, self.model = name, module, covered, model
         self.constants = constants
+        # The CI shards: one job each. A check names its shard; a mutant runs in its check's,
+        # or in the first one. Every shard must select something in each tier (`validate`).
+        self.shards = list(shards)
         # Open bugs as (old, new) edits: checks run with the fix; the spec's text runs as a `bug-` mutant that must fail.
         self.fixes = []
 
@@ -91,7 +97,9 @@ class Spec:
         return text
 
 
-DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"})
+# safety-orchestrator is the slowest default check; its own shard runs beside the rest.
+DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"},
+                 shards=("rest", "orchestrator"))
 OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {})
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
@@ -120,11 +128,18 @@ LIVENESS_BOUNDS = BASE
 
 
 class Check:
-    def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION):
+    def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None):
         self.name, self.bounds = name, bounds  # None: a `--full` check only
         self.full = full or bounds  # the bounds `--full` runs
         self.invariants, self.properties = list(invariants), list(properties)
         self.spec = spec
+        self.shard = shard or spec.shards[0]
+
+    def bounds_for(self, full, only):
+        """The bounds this run uses, or None when the tier does not run this check."""
+        if full:
+            return self.full
+        return self.full if self.bounds is None and only == self.name else self.bounds
 
     def config(self):
         lines = ["SPECIFICATION Spec" if self.properties else "INIT Init\nNEXT Next", "CONSTANTS"]
@@ -138,13 +153,14 @@ class Check:
 
 CHECKS = [
     Check("safety-core", CORE, invariants=SAFETY),
-    Check("safety-lost-notification", LOST_NOTIFICATION, invariants=SAFETY),
+    # Every safety invariant and every liveness property at the same bounds, in one run: the
+    # invariants are checked on the states the liveness run explores anyway.
+    Check("lost-notification", LOST_NOTIFICATION, invariants=SAFETY, properties=LIVENESS),
     # The outcomes of operations queued around a helper outage, recorded in any order, are the
     # costliest interleavings: one Start by default, two with `--full`.
     Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER),
-    Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY),
+    Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY, shard="orchestrator"),
     Check("liveness", LIVENESS_BOUNDS, invariants=["TypeOK"], properties=LIVENESS),
-    Check("liveness-lost-notification", LOST_NOTIFICATION, invariants=["TypeOK"], properties=LIVENESS),
     # By default one Start and no store outage. `--full` adds the store outage: the repair must
     # then remove the files while the proxy runs and the gate stays .unknown.
     Check("liveness-helper-outage", dict(HELPER, MaxStarts=1, MaxStoreBreaks=0), invariants=["TypeOK"],
@@ -187,6 +203,8 @@ CHECKS += [
 ]
 
 CHECK_NAMED = {check.name: check for check in CHECKS}
+# Names a check had before it was merged into another; `--only` runs the one it is now part of.
+RENAMED = {"safety-lost-notification": "lost-notification", "liveness-lost-notification": "lost-notification"}
 
 
 class Mutant:
@@ -199,6 +217,7 @@ class Mutant:
         # `check`: the check that catches it, at that check's bounds in each tier (`bounds_for`).
         self.check = check
         self.bounds = bounds or (LIVENESS_BOUNDS if live else SAFETY_BOUNDS)
+        self.shard = CHECK_NAMED[check].shard if check else spec.shards[0]
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this mutant."""
@@ -257,12 +276,12 @@ MUTANTS = [
     Mutant("wake-recovers-blind",
            "ProxyOrchestrator.handleSystemWake: `!vpn.blind` dropped from the recovery guard",
            [("WakeSeesStore == ~orch.blind", "WakeSeesStore == TRUE")],
-           "WakeRecoversOnlyWhenSeeing", bounds=ORCHESTRATOR),
+           "WakeRecoversOnlyWhenSeeing", check="safety-orchestrator"),
     Mutant("blinded-keeps-sweeps",
            "VPNReactionHistory.record: `wasBlind ||` dropped from the confirmed guard, so the same definite "
            "verdict after a blind reading returns nil and the held sweeps never resume",
            [("ConfirmsAfterBlind(o) == o.blind", "ConfirmsAfterBlind(o) == FALSE")],
-           "SweepsNotHeldWhenDefinite", bounds=ORCHESTRATOR),
+           "SweepsNotHeldWhenDefinite", check="safety-orchestrator"),
     Mutant("repair-takes-stale-outcome",
            "SplitDNSEntryFileRepair.record: the `startedAt < generation` guard removed, so an older success "
            "recorded after a newer failure forgets the failure",
@@ -277,11 +296,11 @@ MUTANTS = [
            "RuntimeHost.handleVPNStateChange: orchestrator.handleVPNStateChange called before "
            "`await reconcileEntryFiles`",
            [("OrchestratorAfterFiles == TRUE", "OrchestratorAfterFiles == FALSE")],
-           "OrchestratorAfterEntryFiles", bounds=ORCHESTRATOR),
+           "OrchestratorAfterEntryFiles", check="safety-orchestrator"),
     Mutant("orchestrator-order-unchecked",
            "ProxyOrchestrator.handleVPNStateChange: the `vpnObservations.admit` check removed (#155)",
            [("OrchAdmits(r) == r.seq > orch.seq", "OrchAdmits(r) == TRUE")],
-           "OrchestratorFollowsLastPublished", bounds=ORCHESTRATOR),
+           "OrchestratorFollowsLastPublished", check="safety-orchestrator"),
     Mutant("retry-skips-unknown",
            "SplitDNSEntryFileRepair.desiredOperation returns nil for an `.unknown` gate, so planRetry runs "
            "nothing: a removal that failed while the gate is .unknown, after a Stop or on an unreadable store, "
@@ -556,11 +575,68 @@ def changed(ref, specs=SPECS.values()):
     return result.stdout.split()
 
 
+def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=False):
+    """The (check, bounds) and (mutant, bounds) pairs a run makes. A selection that names
+    something unknown, or that runs nothing, exits: a typo in CI must not pass as green."""
+    if spec is not None and spec not in SPECS:
+        sys.exit(f"--spec: unknown spec {spec!r}; known: {', '.join(sorted(SPECS))}")
+    if shard is not None:
+        if spec is None:
+            sys.exit("--shard needs --spec: shard names belong to one spec")
+        if shard not in SPECS[spec].shards:
+            sys.exit(f"--shard: {spec} has no shard {shard!r}; it has {', '.join(SPECS[spec].shards)}")
+    if unknown := set(full_specs) - set(SPECS):
+        sys.exit(f"--full: unknown spec {', '.join(sorted(unknown))}")
+    if only in RENAMED:
+        print(f"{only} is now part of {RENAMED[only]}, which runs instead")
+        only = RENAMED[only]
+    if only is not None and only not in CHECK_NAMED and only not in {m.name for m in MUTANTS}:
+        sys.exit(f"--only: no check or mutant is named {only!r}")
+
+    def wanted(item):
+        return ((only is None or only == item.name) and (spec is None or spec == item.spec.name)
+                and (shard is None or shard == item.shard))
+
+    checks = [(c, b) for c in CHECKS if wanted(c)
+              and (b := c.bounds_for(c.spec.name in full_specs, only)) is not None]
+    chosen = [(m, b) for m in MUTANTS if (mutants or only == m.name) and wanted(m)
+              and (b := m.bounds_for(m.spec.name in full_specs, only)) is not None]
+    if not checks and not chosen:
+        named = ", ".join(f"{k}={v}" for k, v in
+                          dict(only=only, spec=spec, shard=shard, full=",".join(sorted(full_specs)) or None).items()
+                          if v)
+        sys.exit(f"the selection ({named or 'everything'}) runs no check and no mutant")
+    return checks, chosen
+
+
+def validate():
+    """Every check and mutant belongs to a shard its spec declares, and every shard runs
+    something in each tier, so no shard job passes by running nothing."""
+    for item in CHECKS + MUTANTS:
+        if item.shard not in item.spec.shards:
+            sys.exit(f"{item.name}: shard {item.shard!r} is not one of {item.spec.name}'s {item.spec.shards}")
+    for spec in SPECS.values():
+        for shard in spec.shards:
+            for full in (frozenset(), frozenset({spec.name})):
+                checks, _ = select(spec=spec.name, shard=shard, full_specs=full, mutants=True)
+                if not checks:
+                    sys.exit(f"{spec.name} shard {shard} runs no check{' with --full' if full else ''}")
+
+
+def matrix(specs):
+    """The CI matrix: one entry per shard of each named spec."""
+    names = list(SPECS) if specs == "all" else [s for s in specs.split(",") if s]
+    if not names or set(names) - set(SPECS):
+        sys.exit(f"--matrix: unknown or no spec in {specs!r}; known: {', '.join(sorted(SPECS))}")
+    return {"include": [{"spec": name, "shard": shard} for name in names for shard in SPECS[name].shards]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mutants", action="store_true", help="also run every historical-bug mutant")
     parser.add_argument("--only", help="run only the named check or mutant")
     parser.add_argument("--spec", choices=sorted(SPECS), help="run only this spec's checks and mutants")
+    parser.add_argument("--shard", help="with --spec, run only that spec's checks and mutants in this CI shard")
     parser.add_argument("--full", nargs="?", const="all", metavar="SPECS",
                         help="run the checks at their larger bounds, the `--full` checks, and with --mutants their "
                              "mutants; `--full=override` (comma-separated spec names) does so for those specs only")
@@ -568,32 +644,30 @@ def main():
                         help="print the covered and model files changed since REF, and run nothing")
     parser.add_argument("--full-for", metavar="REF",
                         help="print the specs (comma-separated) whose covered or model files changed since REF")
+    parser.add_argument("--matrix", nargs="?", const="all", metavar="SPECS",
+                        help="print the CI shard matrix of these specs (comma-separated, default all) as JSON")
     args = parser.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
+    validate()
     if args.changed:
         print("\n".join(changed(args.changed)))
         return
     if args.full_for:
         print(",".join(spec.name for spec in SPECS.values() if changed(args.full_for, [spec])))
         return
+    if args.matrix:
+        print(json.dumps(matrix(args.matrix), separators=(",", ":")))
+        return
     full_specs = set(SPECS) if args.full == "all" else set((args.full or "").split(",")) - {""}
-    if full_specs - set(SPECS):
-        sys.exit(f"--full: unknown spec {', '.join(sorted(full_specs - set(SPECS)))}")
+    checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
     jar = tla_jar()
     texts = {name: spec.text() for name, spec in SPECS.items()}
     failures = []
 
-    for check in CHECKS:
-        if args.only and args.only != check.name or args.spec and args.spec != check.spec.name:
-            continue
-        full = check.spec.name in full_specs
-        if full or check.bounds is None:
-            if not (full or args.only):
-                continue
-            check.bounds = check.full
-        output, code, elapsed, work = run_tlc(jar, check.name, check.spec.module, texts[check.spec.name],
-                                              check.config())
+    for check, bounds in checks:
+        cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
+        output, code, elapsed, work = run_tlc(jar, check.name, check.spec.module, texts[check.spec.name], cfg)
         got = outcome(output, code)
         if got is None:
             failures.append(check.name)
@@ -606,14 +680,7 @@ def main():
             failures.append(check.name)
             print(f"     see {work / 'tlc.out'}")
 
-    for mutant in MUTANTS:
-        if not (args.mutants or args.only == mutant.name) or (args.only and args.only != mutant.name):
-            continue
-        if args.spec and args.spec != mutant.spec.name:
-            continue
-        bounds = mutant.bounds_for(mutant.spec.name in full_specs, args.only)
-        if bounds is None:
-            continue
+    for mutant, bounds in mutants:
         text = texts[mutant.spec.name]
         for old, new in mutant.edits:
             if text.count(old) != 1:
