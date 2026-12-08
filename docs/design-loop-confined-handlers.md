@@ -1,6 +1,6 @@
 # Loop-confined channel handlers
 
-Status: proposed under decision [0056](decisions/0056-loop-confined-channel-handlers.md). Unit 1 ships the gate and the first converted handler, and units 2 to 8 follow. It builds on [0055](decisions/0055-upstream-channels-on-the-client-loop.md), which dials every upstream channel on its client's loop.
+Status: proposed under decision [0056](decisions/0056-loop-confined-channel-handlers.md). Unit 1 ships the gate and the first converted handler; units 2 to 8 follow, tracked in #361. It builds on [0055](decisions/0055-upstream-channels-on-the-client-loop.md), which dials every upstream channel on its client's loop.
 
 ## Intent
 
