@@ -1,7 +1,7 @@
 # 0054: Suppress the TSan continuation-handoff report in NIO's `get()`
 
 - Date: 2026-12-08
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-08, #352)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
@@ -40,7 +40,7 @@ Assumed: the concurrency runtime orders a resume that arrives before the await w
 
 - The soak can go green, so a new report fails it visibly.
 - Blind spot: a genuine race whose stack runs through NIO's `get()` callback is also suppressed. That callback only resumes a continuation, so the risk is a defect in NIO or the runtime, not in Conduit.
-- The ByteBuffer entries already in `.tsan-suppressions` are unaffected. Their cause is a buffer crossing event loops; pinning each upstream channel to its client's loop is the follow-up that could remove them.
+- The ByteBuffer entries already in `.tsan-suppressions` are unaffected. Their cause is a buffer crossing threads. [0055](0055-upstream-channels-on-the-client-loop.md) pins every dialed upstream to its client's loop, which removes most reports; pooled reuse across loops and the request-body spool still hand buffers across, so the entries stay.
 
 ## Invariants and verification
 
