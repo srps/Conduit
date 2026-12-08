@@ -274,6 +274,8 @@ jobs:
       with:
         name: vpn-model-${{ matrix.spec }}-${{ matrix.shard }}-tlx
         path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
         retention-days: 14
 
   vpn-model-detection:
@@ -347,6 +349,8 @@ jobs:
       with:
         name: vpn-model-override-tlx
         path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
         retention-days: 14
 
   vpn-model-reference:
@@ -392,6 +396,8 @@ jobs:
       with:
         name: vpn-model-${{ matrix.spec }}-${{ matrix.shard }}-reference
         path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
         retention-days: 14
 
   vpn-model-platform:
@@ -426,4 +432,6 @@ jobs:
       with:
         name: vpn-model-platform-${{ matrix.os }}
         path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
         retention-days: 14

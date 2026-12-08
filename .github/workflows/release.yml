@@ -186,6 +186,8 @@ jobs:
         with:
           name: vpn-model-full-${{ matrix.spec }}-${{ matrix.shard }}
           path: formal/vpn-detection/.out/
+          # .out is hidden, which upload-artifact leaves out by default.
+          include-hidden-files: true
           retention-days: 30
 
   draft-release:
