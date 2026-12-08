@@ -43,16 +43,16 @@ def only_nested_license(root):
 
 
 mutations = [
-    ('missing vendored directory', lambda r: shutil.rmtree(vendored(r, 'beta'))),
-    ('no license file', lambda r: (vendored(r, 'beta') / 'LICENSE').unlink()),
-    ('missing NOTICE entry', lambda r: (r / 'NOTICE').write_text('ThirdPartyLicenses/alpha/\n')),
-    ('stale vendored directory', lambda r: vendored(r, 'gamma').mkdir()),
-    ('upstream NOTICE not vendored', lambda r: (vendored(r, 'alpha') / 'NOTICE.txt').unlink()),
-    ('vendored text differs from checkout', lambda r: (vendored(r, 'alpha') / 'LICENSE.txt').write_text('old')),
-    ('nested component license not vendored', lambda r: (vendored(r, 'alpha') / 'Sources/CPart/LICENSE').unlink()),
-    ('nested component license differs', lambda r: (vendored(r, 'alpha') / 'Sources/CPart/LICENSE').write_text('old')),
-    ('only a nested license, none at the top', only_nested_license),
-    ('bundle stops copying', lambda r: (r / 'bundle-app.sh').write_text('')),
+    ('missing vendored directory', 'vendored-license', lambda r: shutil.rmtree(vendored(r, 'beta'))),
+    ('no license file', 'vendored-license', lambda r: (vendored(r, 'beta') / 'LICENSE').unlink()),
+    ('missing NOTICE entry', 'notice-entry', lambda r: (r / 'NOTICE').write_text('ThirdPartyLicenses/alpha/\n')),
+    ('stale vendored directory', 'stale-vendored', lambda r: vendored(r, 'gamma').mkdir()),
+    ('upstream NOTICE not vendored', 'vendored-license', lambda r: (vendored(r, 'alpha') / 'NOTICE.txt').unlink()),
+    ('vendored text differs from checkout', 'vendored-license', lambda r: (vendored(r, 'alpha') / 'LICENSE.txt').write_text('old')),
+    ('nested component license not vendored', 'vendored-license', lambda r: (vendored(r, 'alpha') / 'Sources/CPart/LICENSE').unlink()),
+    ('nested component license differs', 'vendored-license', lambda r: (vendored(r, 'alpha') / 'Sources/CPart/LICENSE').write_text('old')),
+    ('only a nested license, none at the top', 'vendored-license', only_nested_license),
+    ('bundle stops copying', 'bundle-copy', lambda r: (r / 'bundle-app.sh').write_text('')),
 ]
 
 
@@ -69,14 +69,18 @@ with tempfile.TemporaryDirectory(prefix='conduit-notices-') as directory:
     assert run(base, '--require-checkouts').returncode == 0, 'checkouts present'
     shutil.rmtree(base / '.build')
     assert run(base).returncode == 0, 'a tree without checkouts must still pass'
-    assert run(base, '--require-checkouts').returncode != 0, 'bundling without checkouts must fail'
-    for label, mutate in mutations:
+    result = run(base, '--require-checkouts')
+    assert result.returncode != 0 and '[no-checkout]' in result.stderr, ('bundling without checkouts must fail', result.stderr)
+    for label, rule, mutate in mutations:
         root = Path(directory) / label.replace(' ', '-')
         root.mkdir()
         make_tree(root)
         mutate(root)
         result = run(root)
         assert result.returncode != 0, (label, result.stdout)
+        # Each failure names its rule, the fix, why the rule exists and the record that owns the reason.
+        for line in (f'FAIL [{rule}] ', '\n  fix: ', '\n  why: ', '\n  see: #187'):
+            assert line in result.stderr, (label, 'failure does not explain itself', line, result.stderr)
 
 repository = run(script.resolve().parent.parent)
 assert repository.returncode == 0, ('repository', repository.stderr)
