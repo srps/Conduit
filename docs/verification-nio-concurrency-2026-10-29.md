@@ -136,4 +136,5 @@ skips, zero failures/misuse diagnostics and 104 simulator cases. Perf passed at
 wording were added after that run, with their checks rerun before push.
 
 The separate Swift continuation finding remains tracked in [issue #118](https://github.com/srps/Conduit/issues/118).
+On 2026-12-08, [decision 0054](decisions/0054-suppress-the-continuation-handoff-report.md) proposes suppressing this one report in the sanitizer soak; every other diagnostic still fails it.
 The full unsuppressed TSan run remains failed; scoped passes do not erase it.
