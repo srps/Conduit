@@ -112,6 +112,13 @@ IdleMon == [pc |-> "idle", gen |-> 0, verdict |-> "unknown", events |-> FALSE,
             deliver |-> FALSE, armsWake |-> FALSE, next |-> NoSession, fresh |-> FALSE]
 BarrierPCs == {"emitted", "calling"}
 
+\* The monitor inside barrier.deliver. Past `Enter` the session, the wake-up and the events are
+\* done, so only what the rest of the delivery reads is kept: the generation and the verdict,
+\* and whether to deliver it while the verdict check is still ahead (`emitted`). The rest takes
+\* IdleMon's values, which merges states that differ only in what no later step reads.
+InBarrier(pc, m) == [IdleMon EXCEPT !.pc = pc, !.gen = m.gen, !.verdict = m.verdict,
+                                    !.deliver = pc = "emitted" /\ m.deliver]
+
 \* VPNStatusMonitor.isCurrent
 IsCurrent(g) == lc.started /\ lc.generation = g
 
@@ -129,6 +136,12 @@ Notify == LET new == SeqOf(liveSubs \ pendingCb) IN
 \* A fired wake-up whose number is no longer the newest does nothing when it runs
 \* (`wake` compares `wakeID`), so arming a new one drops it from the queue here.
 StaleWakes(q) == SelectSeq(q, LAMBDA it : it.kind # "wake")
+
+\* Once the generation moves past them, a queued start block or wake-up does nothing when it
+\* runs: StartItem and Attempt check isCurrent first, and the generation never comes back.
+\* So a Stop or a restart drops them from the queue. A store callback stays: running it
+\* clears its subscription's mark in pendingCb.
+DropObsolete(q) == SelectSeq(q, LAMBDA it : it.kind = "store")
 
 \* The decide half of VPNStatusMonitor.reconcile: outside the barrier.
 Decide(g, s, reading) ==
@@ -203,8 +216,8 @@ Enter ==
        THEN /\ sess' = mon.next
             /\ IF mon.armsWake THEN Arm(mon.gen) ELSE UNCHANGED <<wakeTask, monQ>>
             \* With no event there is no callback before the verdict check, so it runs here.
-            /\ mon' = IF mon.events THEN [mon EXCEPT !.pc = "emitted"]
-                      ELSE IF VerdictCheckOK /\ mon.deliver THEN [mon EXCEPT !.pc = "calling"]
+            /\ mon' = IF mon.events THEN InBarrier("emitted", mon)
+                      ELSE IF VerdictCheckOK /\ mon.deliver THEN InBarrier("calling", mon)
                       ELSE IdleMon
             /\ ghost' = [ghost EXCEPT !.fresh = mon.fresh,
                                       !.late = ghost.late \/ (mon.events /\ ~IsCurrent(mon.gen))]
@@ -215,7 +228,7 @@ Enter ==
 \* The generation check before names and onChange.
 VerdictCheck ==
     /\ mon.pc = "emitted"
-    /\ mon' = IF VerdictCheckOK /\ mon.deliver THEN [mon EXCEPT !.pc = "calling"] ELSE IdleMon
+    /\ mon' = IF VerdictCheckOK /\ mon.deliver THEN InBarrier("calling", mon) ELSE IdleMon
     /\ UNCHANGED <<lc, wakeTask, monQ, pendingCb, liveSubs, sess, stamp, inbox, lastPub,
                    store, budget, hostVars, orchVars, ghost>>
 
@@ -247,7 +260,8 @@ StopMonitor(failCancel) ==
     THEN /\ lc' = [started |-> FALSE, generation |-> lc.generation + 1, sub |-> 0]
          /\ wakeTask' = [sleeping |-> FALSE, gen |-> 0]
          /\ liveSubs' = IF lc.sub # 0 /\ ~failCancel THEN liveSubs \ {lc.sub} ELSE liveSubs
-    ELSE UNCHANGED <<lc, wakeTask, liveSubs>>
+         /\ monQ' = DropObsolete(monQ)
+    ELSE UNCHANGED <<lc, wakeTask, liveSubs, monQ>>
 
 \* A consumer stops and starts the monitor from inside onEvent (ObserverStopBarrier is recursive).
 CallbackRestart ==
@@ -257,7 +271,7 @@ CallbackRestart ==
     /\ lc' = [started |-> TRUE, generation |-> lc.generation + 2, sub |-> 0]
     /\ wakeTask' = [sleeping |-> FALSE, gen |-> 0]
     /\ liveSubs' = IF lc.sub # 0 THEN liveSubs \ {lc.sub} ELSE liveSubs
-    /\ monQ' = Append(monQ, [kind |-> "start", gen |-> lc.generation + 2, cur |-> FALSE])
+    /\ monQ' = Append(DropObsolete(monQ), [kind |-> "start", gen |-> lc.generation + 2, cur |-> FALSE])
     /\ sess' = NoSession
     /\ UNCHANGED <<pendingCb, mon, stamp, inbox, lastPub, store, hostVars, orchVars, ghost>>
 
@@ -516,8 +530,8 @@ HStopBegin(failCancel, whole) ==
             \* What the stopped session saw is read only behind isCurrent from here on, so it is dropped.
             /\ sess' = NoSession
             /\ ghost' = [ghost EXCEPT !.forgot = TRUE]
-       ELSE UNCHANGED <<lc, wakeTask, liveSubs, sess, ghost>>
-    /\ UNCHANGED <<store, monQ, pendingCb, mon, stamp, lastPub,
+       ELSE UNCHANGED <<lc, wakeTask, liveSubs, sess, ghost, monQ>>
+    /\ UNCHANGED <<store, pendingCb, mon, stamp, lastPub,
                    done, files, helperUp, orchVars>>
 
 \* PlatformWork runs the next operation: SplitDNSVPNGate.perform through the helper, the
