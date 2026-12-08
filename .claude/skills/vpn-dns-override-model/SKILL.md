@@ -12,7 +12,7 @@ Decision 0049, as revised in #330, makes the helper's relay resolver #1 on a ful
 It does if it changes the behaviour of any function in the coverage record below, or adds a path that publishes or removes Conduit's key, writes any VPN key, changes where the relay forwards, feeds the override policy, or orders a disarm against a split-DNS set update.
 
 ```sh
-python3 formal/vpn-detection/check.py --full-for 50808a30
+python3 formal/vpn-detection/check.py --full-for 7199264
 ```
 
 prints `override` when a file in `OVERRIDE_COVERED` in `check.py`, the spec or this skill changed since the sync commit; `--changed REF` lists the files. `OVERRIDE_COVERED` is the one list of covered files.
@@ -23,7 +23,7 @@ prints `override` when a file in `OVERRIDE_COVERED` in `check.py`, the spec or t
 python3 formal/vpn-detection/check.py --spec override --mutants
 ```
 
-That runs the five checks and every mutant at the default bounds (times in **Bounds**). `--full=override` runs the larger bounds; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0055; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
+That runs the five checks and every mutant at the default bounds (times in **Bounds**). `--full=override` runs the larger bounds; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0056; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
 
 CI runs it with tlx in the `vpn-model (override)` job of `.github/workflows/swift.yml`, in parallel with the detection spec's shards: pull requests and pushes check this spec's default tier. `vpn-model reference (override, all)` runs the same tier with `--engine both` when a pull request or push changes this spec's covered or model files, and `vpn-model platform (...)` runs it on macOS arm64 and Linux arm64. The full tier runs nightly on main when the spec's covered or model files changed since the last green nightly run, with the TLC reference beside it, when the workflow is started by hand, and in `release.yml` on a tag, where it gates the draft release with both engines compared. CI does not run it for a pull request, so run `--full=override` yourself when `check.py --full-for origin/main` names this spec.
 
@@ -37,6 +37,7 @@ Each property's comment in the spec says what it guarantees.
 - `BoundHeld`. A published key never goes more than `UnverifiedTicks` (30 s) without a confirmed answer, whether or not a tick runs. Harm: a command that holds the helper's loop keeps a key in front of a Conduit nobody has confirmed.
 - `VPNKeyUntouched`. Nothing Conduit does writes the VPN's DNS key. Harm: Conduit fights the client over its own state, as the rewrite did.
 - `NoLoopbackTarget`. The relay never fails a lookup over to a loopback server taken from the VPN's key. Harm: the lookup loops or reaches a server that is not the VPN's.
+- `ArmsOnlyWhileDNSOn`. After a DNS Stop, until the next DNS Start, the app sends no new arm, also when the Stop kept the relay serving (8a29485). An arm in flight when the Stop begins is not new. Harm: resolver #1 comes back behind a Stop the user made.
 - `KeyWithdrawn`. Once the helper has handled every pending event (the owner's exit, the VPN's store notifications, a cleanup the store refused), Conduit's key exists only while its owner is alive and the VPN publishes usable servers. Harm: resolver #1 outlives Conduit or the VPN.
 - `InternalNamesServed`. While the relay sends the key's lookups to a serving Conduit, and the helper has handled the VPN's last change, Conduit's live set is the VPN's current servers. Harm: internal names fail.
 - `NoSelfReference`. The reading, the live set and a held set never hold `127.0.0.1`. Harm: the forwarder queries itself.
@@ -55,6 +56,7 @@ Each must be caught. The `swift` text in `check.py` names the change in the code
 - `ov-no-republish-after-configd-restart` (`KeyReturns`). The helper does not watch its own key.
 - `ov-writes-vpn-key` (`VPNKeyUntouched`). Publishing also writes `127.0.0.1` into the VPN's key.
 - `ov-reads-own-key` (`NoSelfReference`). The parser reads Conduit's key as a pushed resolver.
+- `ov-kept-stop-rearms` (`ArmsOnlyWhileDNSOn`). `dnsStopping` reads only the health timer, which a kept Stop rearms, so the next pass arms again.
 - `ov-arm-before-live-set` (`InternalNamesServed`). The policy arms before the live set has the VPN's servers.
 - `ov-set-dropped-before-disarm` (`InternalNamesServed`). A new set is applied while the key may be armed.
 - `ov-unconfirmed-arm-kept` (`InternalNamesServed`). An arm whose reply was lost is not treated as armed.
@@ -87,11 +89,11 @@ Every check starts from `OVERRIDE_NONE` (one server list, no fault) and adds one
 
 `--full` adds a list to each safety check and an app exit or a configd restart; the liveness check adds a gate flap and a lost reply. Safety mutants run at `OVERRIDE_MUTANT`; the others at the bound named in `check.py`.
 
-Measured on a 12-core laptop: the default tier (`--spec override --mutants`) took about 3 min wall: client 1.4M distinct states in 6 s, process 0.9M in 4 s, relay 4.6M in 17 s, liveness 1.5M in 47 s, helper faults 1.0M in 36 s, `ov-real-query-failure-per-interval` 4 s and every other mutant 1 s. The full-tier figures below predate the helper-faults check and the pending-cleanup and probe-bound state. The full tier (`--full=override --mutants`) took 16 min wall: client 7.9M in 30 s, process 3.2M in 13 s, relay 25.2M in 146 s, liveness 9.8M in 768 s, every mutant 1 s.
+Measured on a 12-core laptop: the default tier (`--spec override --mutants`) took about 3 min wall: client 1.4M distinct states in 6 s, process 0.9M in 4 s, relay 4.6M in 17 s, liveness 1.5M in 47 s, helper faults 1.0M in 36 s, `ov-real-query-failure-per-interval` 4 s and every other mutant 1 s. The full-tier figures below predate the helper-faults check and the pending-cleanup and probe-bound state. The full tier (`--full=override --mutants`) took 16 min wall: client 7.9M in 30 s, process 3.2M in 13 s, relay 25.2M in 146 s, liveness 9.8M in 768 s, every mutant 1 s. With the kept Stop modelled (`dns = "kept"`, `ArmsOnlyWhileDNSOn`), the full tier's state counts are client 9.0M, process 10.0M, relay 67.6M and liveness 21.5M; that run shared a loaded machine, so its times are not comparable.
 
 ## Coverage record
 
-Synced at 50808a30, the combined design with the #330 review follow-ups (pending cleanup, bounded verification, the probe through the relay; then the sticky real-query failure, the deferred relay stop owned by the publisher, and the age gate with its watchdog; then the failure per half, the arm that reads the relay's counts, and the watchdog bound to the loop's steps). Move it forward only after you confirm, function by function, that the model still describes the code at the new commit.
+Synced at 7199264 (origin/main at 0.7.0): since 50808a30 the kept Stop (8395495, 8a29485, c9bfbd1, fa381f0) is modelled as `dns = "kept"`, `RuntimeHost.swift`, `RuntimeHostLifecycle.swift` and `SystemDNSManager.swift` joined `OVERRIDE_COVERED`, and the relay's recheck fixes (420d7ac to f914a10) were checked and left `RecheckOver` and `LosesOn` as they were. Before that, synced at 50808a30, the combined design with the #330 review follow-ups (pending cleanup, bounded verification, the probe through the relay; then the sticky real-query failure, the deferred relay stop owned by the publisher, and the age gate with its watchdog; then the failure per half, the arm that reads the relay's counts, and the watchdog bound to the loop's steps). Move it forward only after you confirm, function by function, that the model still describes the code at the new commit.
 
 | Model | Code |
 | --- | --- |
@@ -112,7 +114,8 @@ Synced at 50808a30, the combined design with the #330 review follow-ups (pending
 | `ReadingOf`, `IgnoresOwnKey`, `AppRead`, `Snap` | `Sources/PlatformMac/PushedResolver.swift` `PushedResolverReading.parse` (Conduit's key skipped by `HelperConstants.vpnDNSOverrideServiceID`); `Sources/PlatformMac/PushedResolverMonitor.swift` |
 | `Want`, `ServersInUse`, `MayArm`, `ReleasesUnconfirmed`, `AppPass`, `AppPoll` | `Sources/PlatformMac/VPNResolverOverridePolicy.swift` `decide`, `wanted`; `Sources/PlatformMac/VPNResolverOverrideController.swift` `mayArm`, `decide` (`unconfirmed ?? armed`), `pass`, `arm`, `disarm`, `status`, `confirm` |
 | `AppTake`, `NewSet`, `HoldBeforeDisarm` | `Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift` `applyPendingSplitDNSDetection`; `Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift` |
-| `AppRestartRelay`, `AppStartDNS`, `AppStop`, `AppTdDisarm`, `AppTdRelay`, `AppCallFails` | `RuntimeHost.handleDNSHealthResult`, `startDNSModule`, `RuntimeHostLifecycle`'s DNS teardown; a call while the helper is down |
+| `AppRestartRelay`, `AppStartDNS`, `AppStop`, `AppTdDisarm`, `AppTdRelay`, `AppCallFails` | `RuntimeHost.handleDNSHealthResult`, `startDNSModule` (over a forwarder a kept Stop left serving it only reconciles: `AppStartDNS` from `kept`), `RuntimeHostLifecycle.tearDownDNS` (`vpnDNSOverride.disarm(.stop)`, then `SystemDNSManager.clear(keepingRelayWhileInUse:)`: `AppTdRelay` stops the relay or keeps it, `dns = "kept"`, with the health timer rearmed); a call while the helper is down |
+| `ghost.armStopped`, `ArmsOnlyWhileDNSOn`, `Want`'s `dns = "on"` | `RuntimeHostVPNDNSOverride.vpnDNSOverrideInputs`: `dnsStopping: dnsHealthTimer == nil \|\| workflow.dnsIntent.fenced` |
 | `OwnerExit`, `AppLaunch`, `ForwarderFault`, `ForwarderRecovers` | the environment |
 | `LoopFree` | `HelperEventLoop`: one event at a time, none while a request is served |
 

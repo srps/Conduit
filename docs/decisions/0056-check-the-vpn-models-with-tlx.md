@@ -1,4 +1,4 @@
-# 0055: Check the VPN models with tlx, and keep TLC as the independent reference
+# 0056: Check the VPN models with tlx, and keep TLC as the independent reference
 
 - Date: 2026-12-08
 - Decision: accepted (owner, 2026-12-08, #357)

@@ -134,7 +134,7 @@ jobs:
     # shards, all from formal/vpn-detection/check.py, so a shard added
     # there runs here with no edit to this file. tlx gates every tier; the
     # TLC reference jobs run beside it when a model's covered or model
-    # files change (decision 0055).
+    # files change (decision 0056).
     name: vpn-model plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -359,7 +359,7 @@ jobs:
     # and depth of a completed search. It runs when a model's covered or
     # model files change, on the nightly run beside the full tier and by
     # hand; a check only tlx finishes is skipped here and says so. Pull
-    # requests that touch no model take tlx alone (decision 0055).
+    # requests that touch no model take tlx alone (decision 0056).
     needs: vpn-model-plan
     if: needs.vpn-model-plan.outputs.reference-matrix != ''
     strategy:

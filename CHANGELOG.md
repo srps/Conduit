@@ -306,6 +306,19 @@ address with a NUL byte in it, which the app already refuses before it asks.
   Conduit's resolver answered and when; a button stays disabled while its test
   runs. Test DNS also works while DNS shows a warning or has failed, when the
   check matters most (#342).
+- A plain HTTP request sent direct no longer races its own finish (#352).
+  The finish ran on the client connection's thread while the origin
+  connection's own teardown ran on another, both touching the same request
+  state; the sanitizer soak reported it as a data race. The finish now runs on
+  the origin connection's thread.
+- The connection to an origin or an upstream proxy now runs on the same thread
+  as the client connection it serves (#354, decision 0055). A direct request,
+  a SOCKS5 or port tunnel, a CONNECT tunnel and a new pooled connection are
+  all opened there. The two halves of a relay no longer hand data and
+  completions between threads, so a missed hand-back between them can no
+  longer race. An idle pooled connection is still reused from any thread
+  before a new one is opened, so the upstream sees no extra authentication
+  handshakes and no more connections.
 
 ### Development
 
@@ -320,6 +333,12 @@ address with a NUL byte in it, which the app already refuses before it asks.
 - A TLA+ model of the full-tunnel resolver override
   (`formal/vpn-detection/VPNDNSOverride.tla`) runs in CI beside the detection
   model, and the full tier of both runs before a release tag is drafted.
+- The weekly sanitizer soak runs green (#352). One ThreadSanitizer report in
+  NIO's `EventLoopFuture.get()` comes from the Swift runtime's continuation
+  handoff, which the sanitizer cannot see, and is suppressed with its reasons
+  (decision 0054, #118). Every other report still fails the soak.
+- The VPN models' CI checks run sharded, and their state space is smaller
+  with no behaviour of the code removed (#353).
 
 ## 0.6.2
 

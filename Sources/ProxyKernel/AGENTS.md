@@ -12,6 +12,7 @@ The portable product library: proxy, PAC routing engine, DNS forwarding, tunnels
 ## Event loop and connections
 
 - Don't block the NIO event loop with auth, DNS, Keychain, file I/O or other system work. Hop off the loop; a handler does no synchronous work over 1 ms.
+- Dial an upstream channel on the event loop of the client channel it serves: `ClientBootstrap(group: clientLoop)` in a handler, and the client loop passed to `CONNECTCoordinator.connectUpstreamTunnel(target:on:)` or taken from `clientChannel` by `ConnectionPool`. A pair on one loop needs no hop between its handlers and hands no buffer to another loop. Only the pool pairs across loops, when it reuses an idle connection from another loop rather than dial one, because a new connection costs the upstream an authentication handshake; the hops in its exchange handler cover that case. `Channel.assertDialed(on:)` checks each fresh pairing in debug builds, and `pm-sim pool-client-loop-pairing` the pool's order.
 - Validate every port to 0–65535 before the `UInt16` cast in `TCPRelay` and `UDPRelay`.
 - Keep `SNIParser` hostname validation per label (RFC 952), never a whole-string check. `SNIParserTests` backs this with a property test.
 - Reuse the one `ProxyAuthenticator` that `CONNECTHandler` and `ConnectionPool` cache for every challenge round of a handshake; never call the provider again on a later 407. Upstream proxy auth is stateful per connection, and a new instance breaks multi-leg SPNEGO and NTLM.

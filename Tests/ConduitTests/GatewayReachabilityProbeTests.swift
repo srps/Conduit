@@ -327,7 +327,6 @@ private final class GatewayTestProxy: @unchecked Sendable {
                     pacRoutingEngine: nil,
                     gatewayMode: gatewayMode,
                     authSource: nil,
-                    eventLoopGroup: group,
                     onConnectionOpened: { _ in },
                     onConnectionClosed: { _ in },
                     onConnectionActivity: { _ in },

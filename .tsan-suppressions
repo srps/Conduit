@@ -2,12 +2,21 @@
 #
 # SwiftNIO ByteBuffer copy-on-write: the recv-buffer reuse path checks
 # `isKnownUniquelyReferenced` and reallocates in place when the last other
-# reference was released on a different event loop moments earlier. Swift's
+# reference was released on a different thread moments earlier. Swift's
 # retain/release are not TSan-visible synchronization, so TSan pairs the
 # releasing thread's final read with the reallocating thread's write and
 # reports a race that the CoW protocol actually forbids. Every report in
 # this class shows only NIO-internal frames (ByteBuffer._Storage /
-# NIOPooledRecvBufferAllocator / PendingStreamWritesManager) on both sides.
+# NIOPooledRecvBufferAllocator / PendingStreamWritesManager /
+# NonBlockingFileIO) on both sides.
+#
+# Two hand-offs still give a received buffer to another thread (decision
+# 0055). `ConnectionPool` reuses an idle upstream connection that lives on
+# another event loop rather than dial a new one, so that exchange writes
+# the upstream's buffers to the client from the upstream's loop. A request
+# body spooled to disk is written by NonBlockingFileIO's thread pool
+# (`Proxy/HTTPRequestBody.swift`). Every channel dialed for a client is on
+# the client's loop and hands no buffer across.
 #
 # Caveat: TSan matches `race:` patterns against EVERY frame of both racing
 # stacks, so these entries also mask a genuine cross-loop misuse of a shared

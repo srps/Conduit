@@ -376,7 +376,6 @@ package final class TunnelForwarder: @unchecked Sendable {
                                 DirectTunnelClientHandler(
                                     remoteHost: def.remoteHost,
                                     remotePort: def.remotePort,
-                                    group: self.group,
                                     logger: self.logger
                                 )
                             )
@@ -636,7 +635,7 @@ private final class ProxiedTunnelClientHandler: ChannelInboundHandler, @unchecke
         // Hop the CONNECT result to the client channel's event loop — every
         // piece of handler state is owned by it. Same shape as
         // DirectTunnelClientHandler so the two flows read identically.
-        connectCoordinator.connectUpstreamTunnel(target: target)
+        connectCoordinator.connectUpstreamTunnel(target: target, on: context.eventLoop)
             .hop(to: context.eventLoop)
             .whenComplete { [self] result in
                 handleConnectResult(result, clientChannel: clientChannel)
@@ -650,6 +649,7 @@ private final class ProxiedTunnelClientHandler: ChannelInboundHandler, @unchecke
     ) {
         switch result {
         case .success(let (upstreamChannel, endpoint, _)):
+            upstreamChannel.assertDialed(on: clientChannel.eventLoop)
             if clientGone {
                 // Client dropped while CONNECT was in flight. `upstream` was
                 // never assigned, so channelInactive could not close it —
@@ -793,7 +793,6 @@ private final class DirectTunnelClientHandler: ChannelInboundHandler, @unchecked
 
     private let remoteHost: String
     private let remotePort: Int
-    private let group: EventLoopGroup
     private let logger: any LogSink
     private var upstream: Channel?
     private var buffered: [ByteBuffer] = []
@@ -801,34 +800,32 @@ private final class DirectTunnelClientHandler: ChannelInboundHandler, @unchecked
     private var connectComplete = false
     private var clientGone = false
 
-    init(remoteHost: String, remotePort: Int, group: EventLoopGroup, logger: any LogSink) {
+    init(remoteHost: String, remotePort: Int, logger: any LogSink) {
         self.remoteHost = remoteHost
         self.remotePort = remotePort
-        self.group = group
         self.logger = logger
     }
 
     func channelActive(context: ChannelHandlerContext) {
         let clientChannel = context.channel
-        // The connect future completes on the UPSTREAM channel's event loop;
-        // all handler state is owned by the client channel's loop, so hop the
-        // future there — the TSan soak flagged clientGone/upstream/buffered
-        // accesses in this callback racing channelRead/channelInactive.
-        ClientBootstrap(group: group)
-            .resolver(AddressFamilyAwareResolver(group: group))
+        // Dialed on the client channel's loop, which owns all handler state:
+        // the TSan soak flagged clientGone/upstream/buffered accesses in this
+        // callback racing channelRead/channelInactive when it ran elsewhere.
+        ClientBootstrap(group: context.eventLoop)
+            .resolver(AddressFamilyAwareResolver(group: context.eventLoop))
             .connectTimeout(.seconds(10))
             .channelOption(ChannelOptions.tcpNoDelay, value: 1)
             .connect(host: remoteHost, port: remotePort)
-            .hop(to: context.eventLoop)
             .whenComplete { [self] result in
                 handleConnectResult(result, clientChannel: clientChannel)
             }
     }
 
-    /// Runs on the client event loop (the caller hops the future there).
+    /// Runs on the client event loop, where the caller dials.
     private func handleConnectResult(_ result: Result<Channel, Error>, clientChannel: Channel) {
         switch result {
         case .success(let ch):
+            ch.assertDialed(on: clientChannel.eventLoop)
             if clientGone {
                 // Client dropped while the connect was in flight. `upstream`
                 // was never assigned, so channelInactive could not close it.

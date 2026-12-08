@@ -90,7 +90,6 @@ final class SOCKS5Server: @unchecked Sendable {
                         SOCKS5Handler(
                             connectCoordinator: self.connectCoordinator,
                             logger: self.logger,
-                            group: self.group,
                             directModeProvider: self.directModeProvider,
                             pacRoutingEngine: self.pacRoutingEngine,
                             configProvider: self.configProvider,
@@ -124,7 +123,6 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
 
     private let connectCoordinator: CONNECTCoordinator
     private let logger: any LogSink
-    private let group: EventLoopGroup
     private let directModeProvider: () -> (Bool, DirectModeCause)
     private let pacRoutingEngine: PACRoutingEngine?
     private let configProvider: () -> ProxyConfig
@@ -144,7 +142,6 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
     init(
         connectCoordinator: CONNECTCoordinator,
         logger: any LogSink,
-        group: EventLoopGroup,
         directModeProvider: @escaping () -> (Bool, DirectModeCause),
         pacRoutingEngine: PACRoutingEngine?,
         configProvider: @escaping () -> ProxyConfig,
@@ -161,7 +158,6 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         self.nameRejectionGate = nameRejectionGate
         self.connectCoordinator = connectCoordinator
         self.logger = logger
-        self.group = group
         self.directModeProvider = directModeProvider
         self.pacRoutingEngine = pacRoutingEngine
         self.configProvider = configProvider
@@ -482,7 +478,6 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
     private func connectDirect(host: String, port: UInt16, context: ChannelHandlerContext) {
         nonisolated(unsafe) let ctx = context
         let clientEL = ctx.eventLoop
-        let group = self.group
         let logger = self.logger
         let gatewayMode = self.gatewayMode
         let sockets = connectCoordinator.socketRegistry
@@ -491,15 +486,14 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         // get a short budget and a remembered timeout fails the next attempt at once.
         LinkLocalConnectPolicy.dial(host: host, port: Int(port), on: clientEL, eventSink: eventSink) { connectTimeout in
             let makeBootstrap: @Sendable () -> ClientBootstrap = {
-                ClientBootstrap(group: group)
-                    .resolver(AddressFamilyAwareResolver(group: group))
+                ClientBootstrap(group: clientEL)
+                    .resolver(AddressFamilyAwareResolver(group: clientEL))
                     .connectTimeout(connectTimeout)
                     .channelOption(ChannelOptions.tcpNoDelay, value: 1)
             }
 
             return makeBootstrap()
                 .connect(host: host, port: Int(port))
-                .hop(to: clientEL)
                 .flatMap { upstreamChannel -> EventLoopFuture<Channel> in
                     // Mirror the HTTP handler's direct path: NIO's happy-eyeballs
                     // connector can hand back a half-open channel (remoteAddress nil)
@@ -515,7 +509,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
                         on: clientEL,
                         ipv4Reconnect: { address in
                             logger.log(.info, "SOCKS5: half-open fallback reconnecting to \(host):\(port) via IPv4 \(address)", category: .proxy)
-                            return makeBootstrap().connect(to: address).hop(to: clientEL)
+                            return makeBootstrap().connect(to: address)
                         }
                     )
                 }
@@ -559,7 +553,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         let clientEL = ctx.eventLoop
         let target = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
         let authSource = context.remoteAddress?.ipAddress
-        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain)
+        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain, on: clientEL)
             .hop(to: clientEL)
             .whenComplete { result in
                 switch result {
@@ -582,6 +576,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
     private func attachRelay(context: ChannelHandlerContext, upstream: Channel, isUpstreamTunnel: Bool) {
         // Reached from connect-completion callbacks; mutates `state`.
         context.eventLoop.assertInEventLoop()
+        upstream.assertDialed(on: context.eventLoop)
         sendReply(context: context, rep: 0x00)
         state = .relaying
         let clientChannel = context.channel

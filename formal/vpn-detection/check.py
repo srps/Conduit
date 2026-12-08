@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Model-check the VPN detection chain (VPNDetection.tla) and the 0049 resolver override
-(VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0055).
+(VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0056).
 
     python3 formal/vpn-detection/check.py            # the checks CI runs
     python3 formal/vpn-detection/check.py --mutants  # also show each property catching its bug
@@ -50,7 +50,7 @@ TLA_VERSION = "1.7.4"
 TLA_URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
 TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
-# tlx v0.2.1, the release decision 0055 benchmarked. Each archive's digest is the one the
+# tlx v0.2.1, the release decision 0056 benchmarked. Each archive's digest is the one the
 # release's SHA256SUMS and GitHub's asset digest both give; the binary's is what that archive
 # holds, so a binary changed after extraction is fetched again.
 TLX_VERSION = "0.2.1"
@@ -103,6 +103,10 @@ OVERRIDE_COVERED = [
     "Sources/PlatformMac/PushedResolverMonitor.swift",
     "Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift",
     "Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift",
+    # The app's DNS start, health result and teardown (AppStartDNS, AppRestartRelay, AppStop, AppTd*).
+    "Sources/ConduitRuntime/RuntimeHost.swift",
+    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift",
+    "Sources/PlatformMac/SystemDNSManager.swift",
 ]
 OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/check.py",
                   ".claude/skills/vpn-dns-override-model/"]
@@ -142,7 +146,7 @@ SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPu
           "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
 OVERRIDE_SAFETY = ["TypeOK", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
-                   "InternalNamesServed", "NoSelfReference", "BoundHeld"]
+                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn"]
 OVERRIDE_LIVENESS = ["EventuallyWithdrawn", "KeyReturns"]
 TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
 
@@ -171,7 +175,7 @@ class Budget:
         self.maxmem, self.maxdisk, self.memory_gib, self.disk_gib = maxmem, maxdisk, memory_gib, disk_gib
 
 
-# The budget decision 0055 measured every check at: the default and full tiers complete within it.
+# The budget decision 0056 measured every check at: the default and full tiers complete within it.
 BUDGET = Budget()
 TLX_ONLY = ("tlx",)
 BOTH_ENGINES = ("tlx", "tlc")
@@ -229,7 +233,7 @@ CHECKS = [
     # whose graph it shares, under fair liveness. TLC ran past 70 minutes and 12 GB of state on a
     # 12-core laptop without finishing it, before the proxy-alone Stop was in the model; tlx finished
     # it. At 745a08a tlx did: 28.4M distinct states, depth 66, 275 s with 4 workers on an M5 Max,
-    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0055). `--full` only,
+    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0056). `--full` only,
     # on tlx alone, in its own shard, with room to spare on a 16 GB runner.
     Check("liveness-restart-helper-store-outage", None, invariants=["TypeOK"], properties=LIVENESS,
           full=HELPER, shard="combined", engines=TLX_ONLY,
@@ -387,6 +391,18 @@ MUTANTS = [
            "report stamped before the stop lands after it and restores the verdict",
            [("FenceAtStop == TRUE", "FenceAtStop == FALSE")],
            "ApplyOnlyFromCurrentSession"),
+    Mutant("stop-gate-reset-before-dns-teardown",
+           "RuntimeHostLifecycle.tearDown: reset `splitDNSGate` beside `runtimeStarted = false`, before the "
+           "awaited DNS teardown, while the monitor still runs, so a report landing in between restores the "
+           "stopped session's verdict (the order c9bfbd1 made reachable)",
+           [("""    /\\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE]
+    /\\ UNCHANGED <<store, monVars, platQ, done, files, helperUp, repair, orchVars, ghost>>""",
+             """    /\\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE,
+                            !.gate = IF whole THEN "unknown" ELSE @]
+    /\\ ghost' = [ghost EXCEPT !.forgot = @ \\/ whole]
+    /\\ UNCHANGED <<store, monVars, platQ, done, files, helperUp, repair, orchVars>>"""),
+            ("""!.gate = IF whole /\\ GateForgetsAtStop THEN "unknown" ELSE @,""", """!.gate = @,""")],
+           "GateFollowsLastPublished"),
 ]
 
 
@@ -460,6 +476,12 @@ MUTANTS += [
         "so Conduit's own key is read as a pushed resolver and 127.0.0.1 enters the live split-DNS set",
         [("IgnoresOwnKey == TRUE", "IgnoresOwnKey == FALSE")],
         "NoSelfReference"),
+    override_mutant(
+        "ov-kept-stop-rearms",
+        "RuntimeHostVPNDNSOverride.vpnDNSOverrideInputs: drop `|| workflow.dnsIntent.fenced` from `dnsStopping`, "
+        "so a Stop that kept the relay serving arms the key again on the rearmed health timer's next pass (8a29485)",
+        [('/\\ a.dns = "on" /\\ vgate', '/\\ a.dns \\in {"on", "kept"} /\\ vgate')],
+        "ArmsOnlyWhileDNSOn"),
     override_mutant(
         "ov-arm-before-live-set",
         "VPNResolverOverridePolicy.wanted: delete `guard tunnel.servers.allSatisfy(input.serversInUse.contains)`, "

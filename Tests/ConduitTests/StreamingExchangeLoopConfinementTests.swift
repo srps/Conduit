@@ -63,8 +63,14 @@ final class StreamingExchangeLoopConfinementTests: XCTestCase {
         )
         defer { pool.closeAll() }
 
+        // A new connection is dialed on the client's loop. One that is
+        // already idle on the pool's own loop is reused from there, which is
+        // the cross-loop case this test is about.
+        try await pool.prewarmConnections().get()
+        let idle = pool.allConnectionSnapshot
+        XCTAssertEqual(idle.count, 1)
         XCTAssertFalse(
-            clientChannel.eventLoop === upstreamGroup.next(),
+            idle.contains { $0.channel.eventLoop === clientChannel.eventLoop },
             "the client and upstream channels must live on different loops for this test to mean anything"
         )
 
@@ -128,6 +134,10 @@ final class StreamingExchangeLoopConfinementTests: XCTestCase {
             eventSink: { event in events.withLockedValue { $0.append(event.event) } }
         )
         defer { pool.closeAll() }
+
+        // Idle on the pool's loop, so the exchange reuses it across loops.
+        try await pool.prewarmConnections().get()
+        XCTAssertEqual(pool.allConnectionSnapshot.filter { $0.channel.eventLoop !== clientChannel.eventLoop }.count, 1)
 
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "http://example.com/")
         let result = try await pool.streamingExchange(head: head, body: nil, clientChannel: clientChannel).get()

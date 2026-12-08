@@ -214,7 +214,7 @@ final class CONNECTTargetValidationTests: XCTestCase {
                 let handler = HTTPProxyHandler(
                     pool: pool, connectCoordinator: coordinator, logger: DiscardingLogSink(), configProvider: { fixed },
                     directModeProvider: { (false, .none) }, directConnectDetector: detector, pacRoutingEngine: engine,
-                    gatewayMode: false, authSource: nil, eventLoopGroup: self.group,
+                    gatewayMode: false, authSource: nil,
                     onConnectionOpened: { _ in }, onConnectionClosed: { _ in }, onConnectionActivity: { _ in },
                     onRequestCompleted: { outcome, _ in outcomes.withLockedValue { $0.append(outcome) } },
                     eventSink: sink
