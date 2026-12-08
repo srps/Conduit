@@ -14,9 +14,61 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/pm-proxy").resolve()
+
+FIXES = "docs/security-fixes-2026-09-09.md"
+# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
+# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    "config-rejection": (
+        "A configuration that cannot be read or decoded used to be replaced silently with defaults, so the proxy ran a "
+        "policy nobody configured and a later save could overwrite the user's file (S02, #26). Defaults are only for a "
+        "genuine first run or an explicit --minimal; pm-dns leaves no state that could tell a first run apart, so it "
+        "always needs configuration or --minimal.",
+        f"{FIXES} (S02); #26",
+        "keep a load failure an error: emit config.load_rejected, start nothing and leave the file untouched"),
+    "loopback-bind": (
+        "Outside gateway mode the listeners serve this machine only; a LAN bind would offer the proxy, and the "
+        "upstream credentials it presents, to anyone on the network. `localhost` is pinned to 127.0.0.1 so ambient "
+        "DNS cannot turn it into a LAN bind, and DNS, which has no client filter, needs loopback even in gateway mode "
+        "(S03, #26).",
+        f"{FIXES} (S03); #26",
+        "validate the bind address in ConfigValidation.swift and at listener startup: 127/8, ::1, or localhost "
+        "resolved to 127.0.0.1"),
+    "reload-preservation": (
+        "A rejected reload, by the control socket or SIGHUP, keeps the previous configuration and generation, so the "
+        "running proxy never serves a policy that no valid file describes (S02, #26).",
+        f"{FIXES} (S02); #26",
+        "validate the whole candidate before applying any of it, and report the rejection with config.reload_rejected"),
+    "orderly-stop": (
+        "pm-proxy's SIGINT and SIGTERM share one handler; a stop that traps instead of exiting would otherwise be "
+        "hidden by this script's cleanup. No record gives more than that comment.",
+        "c8547b7 (the comment above the assertion)",
+        "make the shared signal handler stop the runtime and exit 0"),
+}
+
+CHANGE_THE_RULE = (
+    f"These rules carry out the trust boundaries in {FIXES} (#26). If one no longer serves them, change the rule, "
+    "this script and that record together. Do not get past a rule by loosening the assertion or adding a startup "
+    "flag that skips the boundary."
+)
+
+guarded = {"rule": None}
+
+
+def guarding(rule):
+    """The assertions that follow guard `rule` until the next call."""
+    guarded["rule"] = rule
+
+
+def explained(error):
+    """The failure's first line, with the fix, reason and record of the rule it broke; the traceback has the rest."""
+    why, see, fix = WHY[guarded["rule"]]
+    what = (str(error).splitlines() or ["assertion failed"])[0][:300]
+    return f"FAIL [{guarded['rule']}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}\n\n{CHANGE_THE_RULE}"
 
 
 def control(directory, command):
@@ -48,7 +100,9 @@ def startup(directory, args, succeeds=False):
         [str(BINARY), "--state-dir", str(directory), "--port", "0", "--exit-after-ready", *args],
         capture_output=True, text=True, timeout=15,
     )
-    assert (result.returncode == 0) == succeeds, result.stderr
+    expected = "start" if succeeds else "be refused"
+    assert (result.returncode == 0) == succeeds, \
+        f"pm-proxy {' '.join(args) or '(no flags)'} should {expected}, exited {result.returncode}\n{result.stderr}"
     if succeeds:
         assert '"kind":"ready"' in result.stdout, result.stdout
     else:
@@ -83,6 +137,7 @@ def standalone_dns():
                         process.kill()
                         process.wait()
 
+        guarding("config-rejection")
         rejects()  # Absent state must not imply permission for public defaults.
         starts(["--minimal"])
         config_file.write_text(json.dumps({"localHost": "127.0.0.1", "dnsForwarderPort": 0}))
@@ -101,6 +156,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="conduit-sec-", dir="/tmp") as temporary:
         directory = Path(temporary)
         config_file = directory / "config.json"
+        guarding("config-rejection")
         for args in [["--config-json", "{"], ["--config", str(directory / "missing.json")]]:
             result = startup(directory, args)
             assert '"event":"config.load_rejected"' in result.stderr
@@ -111,6 +167,7 @@ def main():
         startup(directory, [], succeeds=True)  # Genuine first run.
         startup(directory, [])  # Reused runtime state is no longer a first run.
         startup(directory, ["--minimal"], succeeds=True)
+        guarding("loopback-bind")
         for host in ["192.0.2.1", "10.0.0.1", "::", "host.example.test"]:
             startup(directory, ["--minimal", "--host", host])
         startup(directory, ["--minimal", "--host", "localhost", "--dns-port", "0", "--socks-port", "0"], succeeds=True)
@@ -131,6 +188,7 @@ def main():
                                        stdout=stdout, stderr=stderr)
             try:
                 wait_until(lambda: (directory / "ready.json").exists(), "runtime startup")
+                guarding("reload-preservation")
                 original = control(directory, "status")["status"]
                 assert original["configGeneration"] == 0
                 assert original["profileName"] == config["profileName"]
@@ -168,6 +226,7 @@ def main():
                 assert repaired["profileName"] == config["profileName"]
                 assert repaired["directModeCause"] == original["directModeCause"]
                 # SIGINT and SIGTERM share one handler: a stop that traps instead of exiting would be hidden by the cleanup below.
+                guarding("orderly-stop")
                 os.kill(process.pid, signal.SIGTERM)
                 code = process.wait(timeout=10)
                 assert code == 0, f"SIGTERM stop exited {code}"
@@ -182,4 +241,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AssertionError as error:
+        if guarded["rule"] is None:
+            raise
+        traceback.print_exc()
+        sys.exit(explained(error))
