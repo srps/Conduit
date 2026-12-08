@@ -32,4 +32,6 @@ race:ByteBuffer._slicedStorageBuffer
 # This is the one allowed exception to the rule above: the matching frames
 # are NIO's resume callback, which calls only `resume` and runs no
 # ProxyKernel code, so this entry hides no report in our own code.
+# Decision 0054 records the choice; issue #118 tracks the finding, and the
+# entry goes once a toolchain stops reporting its Swift-only probe.
 race:EventLoopFuture.get()
