@@ -41,7 +41,10 @@ jobs:
       # A clean build takes about three minutes; a compiler that stops
       # making progress would otherwise hold the runner for six hours.
       timeout-minutes: 30
-      run: xcrun swift build -v
+      # The log feeds the handler confinement check below; this runner starts
+      # with no build products, so the build is clean and repeats every warning.
+      shell: bash
+      run: xcrun swift build -v 2>&1 | tee build.log
     - name: Kernel import and process fence
       run: |
         python3 scripts/check-kernel-imports.py
@@ -54,6 +57,10 @@ jobs:
       run: |
         python3 scripts/check-event-catalogue.py
         python3 scripts/test-event-catalogue.py
+    - name: Channel handler loop confinement
+      run: |
+        python3 scripts/check-handler-isolation.py --build-log build.log
+        python3 scripts/test-handler-isolation.py
     - name: Decision records
       run: |
         python3 scripts/check-decisions.py --require-history
