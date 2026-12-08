@@ -29,7 +29,7 @@ When a unit hits a case the plan did not foresee, apply these in order:
 
 1. **Prefer removing a crossing to checking it.** After 0055, many relays have both channels on one loop. Where that holds, delete the hops, futures and buffering that existed for two loops, and assert the shared loop once. The upgrade splice is the model case.
 2. **Build a handler on the loop that runs it.** Never construct a handler on one thread and `addHandler(_:)` it onto a channel on another. Use `ChannelPipeline.addHandler(building:)` (`Sources/ProxyKernel/Support/LoopConfinedHandler.swift`), or `syncOperations` when already on the loop.
-3. **Hop, then assume.** A callback that touches handler state is `.hop(to: owningLoop).assumeIsolated().whenComplete { … }`. Never `assumeIsolated()` without the hop, unless the future is created on that loop in the same function, where a reader can see it.
+3. **Hop, then assume.** A callback that touches handler state is `.hop(to: owningLoop).assumeIsolated().whenComplete { … }`. The gate fails on an `assumeIsolated()` with no `.hop(to:)` directly before it, because a trap ends the app and leaves the Mac with no network (0056, Consequences). An exception, such as a future created on that loop in the same function, is counted in `UNHOPPED_ASSUMES` with a reason a reviewer accepted.
 4. **Carry with `NIOLoopBound`, never `nonisolated(unsafe)`.** Off-loop work such as Kerberos, NTLM or PAC evaluation captures `NIOLoopBound(handler, eventLoop:)` and reads `.value` only inside `eventLoop.execute`. Use `context.loopBound` for the context.
 5. **Make values `Sendable`, not handlers.** A value that has to cross, such as an authenticator or a config snapshot, should be `Sendable` in its own right. If it cannot be, wrap it in `NIOLoopBoundBox` on the loop that owns it.
 6. **Never silence the gate.** Don't add an allowlist entry, mark a type `@unchecked Sendable`, or add `@preconcurrency import NIOCore` to quiet a warning. If a case truly needs one, it is an owner decision. Record it in 0056 before merging.
@@ -92,6 +92,6 @@ The prototype measured the size by removing every marker at once: 19 errors and 
 From the check's own header, and accepted:
 - It does not recognise a handler that conforms through a typealias or a local protocol.
 - It does not see a `nonisolated(unsafe)` binding with an unrelated name and a computed initialiser.
-- Build-log mode needs a clean build, because an incremental build does not repeat warnings for unchanged files.
+- Build-log mode needs a clean build, because an incremental build does not repeat warnings for unchanged files. The canary in `Support/HandlerIsolationCanary.swift` turns that into a failure: its warning must be in the log.
 
 Review covers these. If one is used to slip a crossing past the gate, treat it as rule 6.

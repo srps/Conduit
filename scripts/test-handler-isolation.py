@@ -58,12 +58,21 @@ source_cases = [
     ('one binding more than allowed', 'nonisolated(unsafe) let ctx = context\nnonisolated(unsafe) let ctx = context\n', {}, {'F.swift': 1}, BINDING),
     ('a stale binding count', 'let x = 1\n', {}, {'F.swift': 1}, 'lower UNSAFE_CONTEXT_BINDINGS'),
     ('an entry for a missing file', None, {'Gone.swift': {'H'}}, {}, 'listed but not under'),
+    ('assumeIsolated with no hop', 'func f() {\n    written.assumeIsolated().whenComplete { _ in }\n}\n', {}, {}, 'no .hop(to:) directly before'),
+    ('assumeIsolated after a hop over lines',
+     'func f() {\n    written\n        .hop(to: context.eventLoop)\n        .assumeIsolated()\n        .whenComplete { _ in }\n}\n', {}, {}, None),
+    ('assumeIsolated after a hop to a computed loop',
+     'func f() {\n    written.hop(to: loop(for: channel)).assumeIsolated().whenComplete { _ in }\n}\n', {}, {}, None),
+    ('assumeIsolated after another call', 'func f() {\n    written.map { 1 }.assumeIsolated().whenComplete { _ in }\n}\n', {}, {}, 'no .hop(to:) directly before'),
+    ('an event loop assumed', 'func f() {\n    context.eventLoop.assumeIsolated().execute { }\n}\n', {}, {}, 'no .hop(to:) directly before'),
 ]
 
 CAPTURE = ("/w/Sources/ProxyKernel/Proxy/HTTPProxyHandler.swift:1706:17: \x1b[1;33mwarning: \x1b[1;39mcapture of 'self' with "
            "non-Sendable type 'DirectHTTPResponseForwarder' in a '@Sendable' closure\x1b[0;0m "
            "[#\x1b]8;;https://docs.swift.org/compiler/documentation/diagnostics/sendable-closure-captures\x1b\\"
            "SendableClosureCaptures\x1b]8;;\x1b\\]")
+CANARY_LINE = ("/w/Sources/ProxyKernel/Support/HandlerIsolationCanary.swift:14:29: warning: capture of 'state' with "
+               "non-Sendable type 'HandlerIsolationCanaryState' in a '@Sendable' closure [#SendableClosureCaptures]")
 log_cases = [
     ('the compiler warning for the #352 shape', CAPTURE, 'HTTPProxyHandler.swift:1706'),
     ('the same warning without colour',
@@ -77,6 +86,8 @@ log_cases = [
      "/w/Sources/pm-sim/A.swift:3:1: warning: capture of 'self' with non-Sendable type 'H' in a '@Sendable' closure [#SendableClosureCaptures]",
      None),
     ('a warning of another group', "/w/Sources/ProxyKernel/A.swift:3:1: warning: immutable value 'x' was never used [#NoUsage]", None),
+    ('the canary alone, from a clean build', CANARY_LINE, None, True),
+    ('no canary in the log', "/w/Sources/ProxyKernel/A.swift:3:1: warning: immutable value 'x' was never used [#NoUsage]", 'HandlerIsolationCanary.swift: its capture warning is missing', True),
     ('its note line', "     |                 `- warning: capture of 'self' with non-Sendable type 'H' in a '@Sendable' closure [#SendableClosureCaptures]", None),
 ]
 
@@ -92,8 +103,8 @@ for name, source, unconverted, bindings, expected in source_cases:
     if not ok:
         failures += 1
         print(f'FAIL: {name}: expected {expected!r}, got {problems}', file=sys.stderr)
-for name, log, expected in log_cases:
-    problems = check.check_build_log(log)
+for name, log, expected, *canary in log_cases:
+    problems = check.check_build_log(log, require_canary=bool(canary))
     ok = not problems if expected is None else len(problems) == 1 and expected in problems[0]
     if not ok:
         failures += 1

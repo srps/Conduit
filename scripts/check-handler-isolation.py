@@ -27,7 +27,16 @@ so this gate holds three lines:
    build: an incremental build does not recompile an unchanged file and so
    does not repeat its warnings.
 
-Both lists only shrink: an entry whose handler is converted, or a count higher
+4. Every `.assumeIsolated()` in Sources/ProxyKernel directly follows a
+   `.hop(to:)`, so it cannot trap: the hop has already put the callback on that
+   loop. `assumeIsolated()` traps in release builds too, and a trap ends the
+   app that serves the machine's proxy and DNS. UNHOPPED_ASSUMES holds the
+   count each file may have without the hop, each one reviewed.
+5. With --build-log, the canary in Support/HandlerIsolationCanary.swift must be
+   warned. Without it the log came from an incremental build, or the toolchain
+   stopped reporting the capture, and line 3 would pass everything.
+
+The lists only shrink: an entry whose handler is converted, or a count higher
 than the file has, fails as stale.
 
 Blind spots. A handler that conforms through a typealias or a local protocol
@@ -75,6 +84,11 @@ UNSAFE_CONTEXT_BINDINGS = {
     'Proxy/SOCKS5Server.swift': 4,
     'Proxy/TransparentTCPProxy.swift': 3,
 }
+
+# `.assumeIsolated()` calls with no `.hop(to:)` directly before them, by file. Each needs a reason a reviewer accepted.
+UNHOPPED_ASSUMES = {}
+
+CANARY = 'Support/HandlerIsolationCanary.swift'
 
 CONCURRENCY_GROUPS = {'SendableClosureCaptures', 'SendingRisksDataRace', 'SendingClosureRisksDataRace'}
 
@@ -136,6 +150,30 @@ def inherited_names(inherits):
     return {part.strip().split()[-1].split('.')[-1] for part in inherits.split('where')[0].split(',') if part.strip()}
 
 
+def unhopped_assumes(code):
+    """Lines of `.assumeIsolated()` calls whose receiver is not a `.hop(to: …)` call."""
+    lines = []
+    for m in re.finditer(r'\.\s*assumeIsolated\s*\(', code):
+        i = m.start() - 1
+        while i >= 0 and code[i].isspace():
+            i -= 1
+        hopped = False
+        if i >= 0 and code[i] == ')':
+            depth, j = 0, i
+            while j >= 0:
+                if code[j] == ')':
+                    depth += 1
+                elif code[j] == '(':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j -= 1
+            hopped = j > 0 and re.search(r'\.\s*hop\s*$', code[:j]) is not None and code[j + 1:i].lstrip().startswith('to:')
+        if not hopped:
+            lines.append(code.count('\n', 0, m.start()) + 1)
+    return lines
+
+
 def scan(source):
     """(handlers that are `@unchecked Sendable`, count of unsafe context bindings) in one file's text."""
     code = strip_comments_and_strings(source)
@@ -156,16 +194,28 @@ def scan(source):
     return unchecked, bindings
 
 
-def check_sources(root, unconverted=None, unsafe_bindings=None):
+def check_sources(root, unconverted=None, unsafe_bindings=None, unhopped=None):
     unconverted = UNCONVERTED_HANDLERS if unconverted is None else unconverted
     unsafe_bindings = UNSAFE_CONTEXT_BINDINGS if unsafe_bindings is None else unsafe_bindings
+    unhopped = UNHOPPED_ASSUMES if unhopped is None else unhopped
     problems = []
     kernel = root / KERNEL
     seen = set()
     for path in sorted(kernel.rglob('*.swift')):
         relative = path.relative_to(kernel).as_posix()
         seen.add(relative)
-        unchecked, bindings = scan(path.read_text())
+        text = path.read_text()
+        unchecked, bindings = scan(text)
+        assumes = unhopped_assumes(strip_comments_and_strings(text))
+        allowed_assumes = unhopped.get(relative, 0)
+        if len(assumes) > allowed_assumes:
+            problems.append(
+                f'{KERNEL.as_posix()}/{relative}: assumeIsolated() with no .hop(to:) directly before it '
+                f'(lines {", ".join(str(line) for line in assumes)}), {allowed_assumes} allowed; it traps in release '
+                'builds when the future completes on another loop, so write future.hop(to: loop).assumeIsolated()'
+            )
+        elif len(assumes) < allowed_assumes:
+            problems.append(f'{relative}: has {len(assumes)} unhopped assumeIsolated() calls; lower UNHOPPED_ASSUMES from {allowed_assumes}')
         allowed = unconverted.get(relative, set())
         for name, line in sorted(unchecked.items(), key=lambda item: item[1]):
             if name not in allowed:
@@ -187,13 +237,14 @@ def check_sources(root, unconverted=None, unsafe_bindings=None):
             problems.append(
                 f'{relative}: has {len(bindings)} nonisolated(unsafe) context bindings; lower UNSAFE_CONTEXT_BINDINGS from {limit}'
             )
-    for relative in sorted((set(unconverted) | set(unsafe_bindings)) - seen):
+    for relative in sorted((set(unconverted) | set(unsafe_bindings) | set(unhopped)) - seen):
         problems.append(f'{relative}: listed but not under {KERNEL.as_posix()}')
     return problems
 
 
-def check_build_log(log_text, kernel_marker=f'/{KERNEL.as_posix()}/'):
+def check_build_log(log_text, kernel_marker=f'/{KERNEL.as_posix()}/', require_canary=True):
     problems = set()
+    canary_seen = False
     for raw in log_text.splitlines():
         match = LOG_WARNING.match(ANSI.sub('', raw).strip())
         if not match or kernel_marker not in match.group('path'):
@@ -201,11 +252,19 @@ def check_build_log(log_text, kernel_marker=f'/{KERNEL.as_posix()}/'):
         group = match.group('group')
         if group in CONCURRENCY_GROUPS or (group is None and UNGROUPED_SENDABLE.search(match.group('text'))):
             where = match.group('path').split(kernel_marker, 1)[1]
+            if where == CANARY:
+                canary_seen = True
+                continue
             problems.add(
                 f'{KERNEL.as_posix()}/{where}:{match.group("line")}: {match.group("text")}; '
                 'a loop-confined value crosses to another isolation: hop back with '
                 'future.hop(to: loop).assumeIsolated() or carry it in a NIOLoopBound'
             )
+    if require_canary and not canary_seen:
+        problems.add(
+            f'{KERNEL.as_posix()}/{CANARY}: its capture warning is missing from the build log, so the log cannot show a '
+            'missed hop: build from clean (no cached build products), or find the diagnostic this toolchain reports instead'
+        )
     return sorted(problems)
 
 

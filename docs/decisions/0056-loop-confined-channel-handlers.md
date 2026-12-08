@@ -43,15 +43,17 @@ Observed in a prototype on Swift 6.4.2 and NIO 2.101.0:
 ## Consequences
 
 - A capture that crosses loops fails CI, and a missed hop traps on its first run, in release builds too. Neither depends on timing.
-- `assumeIsolated()` and `NIOLoopBound.value` add one thread-ID comparison per use. A trap in production is a crash of the proxy rather than a silent race; that is the point, and pm-sim and the tests must reach every converted path first.
+- `assumeIsolated()` and `NIOLoopBound.value` add one thread-ID comparison per use, and trap off-loop in release builds too.
+- A trap ends the app, and the app is not relaunched: only the helper is a LaunchDaemon. Until Conduit is opened again, the system proxy and DNS point at `127.0.0.1` ports that nothing serves, so the Mac has no network. The helper's resolver key goes with its owner, but the proxy setting stays. So a trap must be unreachable, not merely likely to be caught. The gate requires every `assumeIsolated()` in `ProxyKernel` to follow a `.hop(to:)` directly, which puts the callback on the right loop before the check. An exception is counted in `UNHOPPED_ASSUMES` and reviewed. `NIOLoopBound.value` is read only inside `eventLoop.execute` on its loop.
 - About eight PRs of migration. The upgrade splice and the pool's exchange handler lose code: the paused relay and its buffer, and the handler built on one thread and run on another.
-- Build-log mode needs a clean build, so CI pays for one.
+- Build-log mode needs a clean build, so CI pays for one. A canary, `Support/HandlerIsolationCanary.swift`, is a capture the gate must see warned in every log. Its warning goes missing on an incremental build, or when a toolchain stops reporting the capture, and the gate then fails instead of passing everything.
 
 ## Invariants and verification
 
 - No `ProxyKernel` type that conforms to a NIO channel handler protocol is `@unchecked Sendable`, outside the allowlist. `scripts/check-handler-isolation.py` checks it, and `scripts/test-handler-isolation.py` proves the check fails on the pre-#352 code.
 - A clean build reports no `Sendable` capture warning in `ProxyKernel`. The same script checks it with `--build-log`.
 - A hop missing from a converted path traps. `pm-sim direct-response-loop-confinement` traps with the #352 hop removed.
+- No `assumeIsolated()` in `ProxyKernel` lacks a `.hop(to:)` directly before it, outside `UNHOPPED_ASSUMES`. The canary's warning is in every CI build log. Both are checked by the same script, and its fixtures cover a missing hop and a log with no canary.
 - Disproved by a ThreadSanitizer report whose stacks are a converted handler's state on two loops.
 
 ## Implementation evidence
