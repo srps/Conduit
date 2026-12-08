@@ -303,6 +303,11 @@ with tempfile.TemporaryDirectory(prefix='conduit-events-') as directory:
         else:
             assert result.returncode != 0, (label, 'was accepted', result.stdout)
             assert expected in result.stderr, (label, 'failed for another reason', result.stderr)
+            # The failure that names the mutation also says how to fix it, why the rule exists and where that is recorded.
+            failure = next(block for block in result.stderr.split('FAIL ') if expected in block)
+            for line in ('\n  fix: ', '\n  why: ', '\n  see: '):
+                assert line in failure, (label, 'failure does not explain itself', line, failure)
+            assert 'retire it then' in result.stderr, (label, 'no closing paragraph on changing the rule', result.stderr)
 
 result = run(repository)
 assert result.returncode == 0, ('repository', result.stderr)
