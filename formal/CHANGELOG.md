@@ -45,8 +45,11 @@ repeating it.
   `FilesFollowVPN` and `VPNReconnects` with two Starts, a helper outage and a
   store outage together, the case TLC never finished: 28,429,495 distinct
   states, depth 66. Every other check, bound and mutant is unchanged.
-- Evidence: decision 0055 lists the local and CI runs: both engines agreed on
-  every default-tier check and mutant, and on the full tier.
+- Evidence: decision 0055 lists the runs. In CI on #357 both engines agreed
+  on the states and depth of every check TLC finishes, in both tiers, and
+  caught every mutant with the expected property
+  ([48138201983](https://github.com/srps/Conduit/actions/runs/48138201983),
+  [48139986119](https://github.com/srps/Conduit/actions/runs/48139986119)).
 - Limits: a pass is bounded, as before. tlx 0.2.1 was four days old when it
   was pinned; TLC stays the reference because tlx's agreement with it is
   measured on these models, not proven. The combined check has no mutant in

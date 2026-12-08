@@ -69,7 +69,12 @@ Local runs at 745a08a on an 18-core M5 Max shared with other work, so the times 
 - Negative control for that check: three liveness mutants' edits at its bounds were caught on tlx. `correction-failure-dropped` violated `FilesFollowVPN`. `retry-skips-unknown` and `c-bootstrap-deadlock` each violated `FilesFollowVPN` and `VPNReconnects`, which tlx reports together as `Temporal properties FilesFollowVPN and VPNReconnects were violated`; the first parser counted that line as no verdict (failing closed), and `outcome` now reads it.
 - Cold install: removing `formal/.tools/` and running `--engine both` fetched and verified the tlx archive, binary and `tla2tools.jar`.
 
-CI on #357: pending.
+- Full tier, `--engine both`, locally: the 7 detection checks that finished before the run's 30-minute limit agreed on both engines, `safety-helper-outage` among them (158,911,423 generated, 28,429,495 distinct, depth 66).
+
+CI on #357, four-core GitHub runners:
+
+- [Pull-request run 48138201983](https://github.com/srps/Conduit/actions/runs/48138201983), default tier: the tlx gating jobs took 33 s (`vpn-model shard (detection, rest)`), 69 s (`(detection, orchestrator)`, `safety-orchestrator` 53 s against TLC's 579 s before this change) and 44 s (`vpn-model (override)`). The reference jobs (10 to 12 minutes, TLC-bound) and the platform jobs on `macos-26` and `ubuntu-24.04-arm` found no difference between the engines.
+- [Manual run 48139986119](https://github.com/srps/Conduit/actions/runs/48139986119), full tier: tlx gated in 1.5 minutes (orchestrator shard), 2.7 (rest), 4.5 (override) and 9 (combined: `liveness-restart-helper-store-outage` 431 s, the same counts as locally, with 85 GB free before `free-runner-disk.sh`). The TLC reference jobs took 11, 60 and 93 minutes. Every one of the 11 checks TLC can finish agreed with tlx on generated and distinct states and depth (for example `override-safety-relay` 361,085,425 generated, 56,293,468 distinct, depth 37: 74 s on tlx, 630 s on TLC). Both engines caught all 41 full-tier mutants with the expected property.
 
 Does not prove: that tlx and TLC agree beyond the checks and mutants run here, or on a model change still to come; the timings of a runner image other than the one measured; that the Swift code matches the models (their skills' coverage records do that).
 
