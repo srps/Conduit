@@ -737,9 +737,16 @@ def run_engine(engine, tool, work, module, budget, timeout):
                                    start_new_session=True)
         try:
             code = process.wait(timeout=timeout or None)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
+            # The checker and its workers are in their own session and do not receive terminal Ctrl-C.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The group already exited between wait() and killpg().
             code = process.wait()
+            if isinstance(exc, KeyboardInterrupt):
+                shutil.rmtree(states, ignore_errors=True)
+                raise
             timed_out = True
     elapsed = time.monotonic() - started
     shutil.rmtree(states, ignore_errors=True)

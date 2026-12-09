@@ -301,6 +301,21 @@ class RunTests(unittest.TestCase):
         self.assertIn("tlx did not finish: a resource or system limit", out)
         self.assertIn("see ", out)
 
+    def test_interrupt_stops_checker_group_and_reaps_checker(self):
+        for exited in (False, True):
+            with self.subTest(group_already_exited=exited):
+                process = mock.Mock(pid=1234)
+                process.wait.side_effect = [KeyboardInterrupt(), -9]
+                states = self.tmp / "states-tlx"
+                states.mkdir()
+                with mock.patch.object(subprocess, "Popen", return_value=process), mock.patch.object(
+                        os, "killpg", side_effect=ProcessLookupError if exited else None) as kill_group:
+                    with self.assertRaises(KeyboardInterrupt):
+                        check.run_engine("tlx", "tlx", self.tmp, "M", check.BUDGET, 0)
+                kill_group.assert_called_once_with(process.pid, check.signal.SIGKILL)
+                self.assertEqual(process.wait.call_args_list, [mock.call(timeout=None), mock.call()])
+                self.assertFalse(states.exists(), "Ctrl-C must release the interrupted run's spill directory")
+
     def test_timeout_fails_and_says_so(self):
         started = time.monotonic()
         failures, out = self.verify(tlx=(PASS, 0, 30), timeout=1)
