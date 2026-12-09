@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for formal/vpn-detection/check.py's selection of checks, mutants and CI shards.
 
-Runs no TLC: it checks that the shards split each tier with nothing lost or run twice, and
+Runs no model checker: it checks that the shards split each tier with nothing lost or run twice, and
 that a selection naming nothing, or something unknown, fails instead of passing empty.
 """
 import contextlib
@@ -28,12 +28,20 @@ def quietly(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
 
-class ShardTests(unittest.TestCase):
+class Case(unittest.TestCase):
+    def assertExits(self, fn, *args, **kwargs):
+        with self.assertRaises(SystemExit) as raised:
+            quietly(fn, *args, **kwargs)
+        self.assertNotIn(raised.exception.code, (0, None))
+
+
+class ShardTests(Case):
     def test_shards_partition_every_tier(self):
         for spec in check.SPECS.values():
             for full in (frozenset(), frozenset({spec.name})):
                 whole = names(check.select(spec=spec.name, full_specs=full, mutants=True))
-                parts = [n for shard in spec.shards
+                shards = [m["shard"] for m in check.matrix(spec.name, full=bool(full))["include"]]
+                parts = [n for shard in shards
                          for n in names(check.select(spec=spec.name, shard=shard, full_specs=full, mutants=True))]
                 self.assertEqual(sorted(parts), sorted(whole), (spec.name, full))
                 self.assertEqual(len(parts), len(set(parts)), (spec.name, full))
@@ -53,21 +61,34 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(sorted(names(check.select(full_specs=full, mutants=True))[len(check.CHECKS):]),
                          sorted(m.name for m in check.MUTANTS))
 
-    def test_matrix_lists_every_shard(self):
+    def test_matrix_lists_every_shard_of_its_tier(self):
         self.assertEqual(check.matrix("detection"),
+                         {"include": [{"spec": "detection", "shard": s} for s in ("rest", "orchestrator")]})
+        self.assertEqual(check.matrix("detection", full=True),
                          {"include": [{"spec": "detection", "shard": s} for s in check.DETECTION.shards]})
-        self.assertEqual(len(check.matrix("all")["include"]), sum(len(s.shards) for s in check.SPECS.values()))
+        self.assertEqual(len(check.matrix("all", full=True)["include"]),
+                         sum(len(s.shards) for s in check.SPECS.values()))
+
+    def test_full_only_shard_holds_only_full_work(self):
+        self.assertExits(check.select, spec="detection", shard="combined")
+        self.assertEqual(names(check.select(spec="detection", shard="combined", full_specs={"detection"},
+                                            mutants=True)), ["liveness-restart-helper-store-outage"])
+
+    def test_reference_matrix_leaves_out_tlx_only_shards(self):
+        full = check.matrix("all", full=True, reference=True)["include"]
+        self.assertNotIn({"spec": "detection", "shard": "combined"}, full)
+        self.assertEqual(check.matrix("all", reference=True), check.matrix("all"))
+
+    def test_tlx_only_checks_say_why(self):
+        for c in check.CHECKS:
+            self.assertIn("tlx", c.engines, c.name)
+            self.assertEqual(c.engines == check.TLX_ONLY, bool(c.why_tlx_only), c.name)
 
     def test_validate_passes(self):
         check.validate()
 
 
-class FailClosedTests(unittest.TestCase):
-    def assertExits(self, fn, *args, **kwargs):
-        with self.assertRaises(SystemExit) as raised:
-            quietly(fn, *args, **kwargs)
-        self.assertNotIn(raised.exception.code, (0, None))
-
+class FailClosedTests(Case):
     def test_unknown_names_exit(self):
         self.assertExits(check.select, only="no-such-check")
         self.assertExits(check.select, spec="no-such-spec")
@@ -83,6 +104,15 @@ class FailClosedTests(unittest.TestCase):
     def test_empty_selection_exits(self):
         self.assertExits(check.select, only="ov-no-age-gate", spec="detection")
         self.assertExits(check.select, only="safety-core", spec="detection", shard="orchestrator")
+
+    def test_full_only_shard_in_the_default_tier_is_refused(self):
+        saved = check.CHECKS[:]
+        try:
+            # Default-tier work in a full-only shard would never run in CI: validate refuses it.
+            check.CHECKS.append(check.Check("stray", check.BASE, invariants=["TypeOK"], shard="combined"))
+            self.assertExits(check.validate)
+        finally:
+            check.CHECKS[:] = saved
 
     def test_full_only_check_needs_full_or_only(self):
         self.assertNotIn("liveness-restart-helper-outage", names(check.select(spec="detection")))

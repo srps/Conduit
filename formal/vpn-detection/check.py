@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Model-check the VPN detection chain (VPNDetection.tla) and the 0049 resolver override
-(VPNDNSOverride.tla) with TLC.
+(VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0057).
 
     python3 formal/vpn-detection/check.py            # the checks CI runs
     python3 formal/vpn-detection/check.py --mutants  # also show each property catching its bug
@@ -9,22 +9,35 @@
     python3 formal/vpn-detection/check.py --full --mutants  # larger bounds, the `--full` checks and mutants
     python3 formal/vpn-detection/check.py --full=override --mutants  # the full tier for one spec only
     python3 formal/vpn-detection/check.py --spec detection --shard orchestrator --mutants  # one CI shard
+    python3 formal/vpn-detection/check.py --engine both --mutants  # tlx and TLC side by side, compared
     python3 formal/vpn-detection/check.py --matrix detection  # the CI shard matrix, as JSON
     python3 formal/vpn-detection/check.py --changed origin/main  # the covered files a branch changes
     python3 formal/vpn-detection/check.py --full-for origin/main # the specs those files belong to
 
-Fetches the pinned tla2tools.jar from the TLA+ GitHub releases into
-formal/.tools/, verifies its SHA-256, and needs Java 11 or later. TLC output
-lands in formal/vpn-detection/.out/<check>/tlc.out.
+`--engine auto` (the default) runs tlx where a pinned build exists (macOS arm64, Linux
+x86_64 and arm64 with glibc) and says so; elsewhere it says it falls back to TLC.
+`--engine tlx` or `--engine tlc` insists on one; `--engine both` runs each check and
+mutant with both and fails on any difference in verdict, or in generated and distinct
+states and depth for a completed search.
+
+tlx is fetched from its GitHub release into formal/.tools/ and checked against the pinned
+SHA-256 of the archive and of the binary; it runs in TLC-compatible mode (`-tlc`). TLC is
+the pinned tla2tools.jar, fetched the same way, and needs Java 11 or later. Output lands in
+formal/vpn-detection/.out/<check>/tlx.out or tlc.out; a tlx violation also writes
+trace.json there.
 """
 import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -36,6 +49,24 @@ OUT = HERE / ".out"
 TLA_VERSION = "1.7.4"
 TLA_URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{TLA_VERSION}/tla2tools.jar"
 TLA_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+# tlx v0.2.1, the release decision 0057 benchmarked. Each archive's digest is the one the
+# release's SHA256SUMS and GitHub's asset digest both give; the binary's is what that archive
+# holds, so a binary changed after extraction is fetched again.
+TLX_VERSION = "0.2.1"
+TLX_URL = f"https://github.com/tlaplus-x/tlx/releases/download/v{TLX_VERSION}/tlx-{{target}}-v{TLX_VERSION}.tar.gz"
+TLX_BUILDS = {  # (system, machine) -> (target, archive SHA-256, binary SHA-256)
+    ("Darwin", "aarch64"): ("aarch64-apple-darwin",
+                          "63dc9297a47bb00e691827dc1fcea13dfe8176778489d4d8ba11141df7430337",
+                          "09d642492672f8a1833b755095365e92aadc67cc6b68316b753e9f764e674d70"),
+    ("Linux", "aarch64"): ("aarch64-unknown-linux-gnu",
+                           "4c4df4011865f4b5e5839616704d610bbb2bb1c7fc2634d1d7012f2bf5a3de2d",
+                           "367f1fd629a92a2b3f97b010a9bf0d347204b29608d7244ee988290ad435308f"),
+    ("Linux", "x86_64"): ("x86_64-unknown-linux-gnu",
+                          "a9b9bed5fa82dd88e197c327d6ac5cf5aeff41eace1dbde646c45b32b4a9e7ce",
+                          "874bdab610df32ee947b62e16ce8d718dc12f2d6e4c57ed7f2eb5e51f07d3af9"),
+}
+ENGINES = ("auto", "tlx", "tlc", "both")
 
 # A change to any covered or model file needs that spec's full tier (`--full-for`); CI runs the full tiers nightly and on a tag.
 COVERED = [
@@ -82,12 +113,14 @@ OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detecti
 
 
 class Spec:
-    def __init__(self, name, module, covered, model, constants, shards=("all",)):
+    def __init__(self, name, module, covered, model, constants, shards=("all",), full_shards=()):
         self.name, self.module, self.covered, self.model = name, module, covered, model
         self.constants = constants
         # The CI shards: one job each. A check names its shard; a mutant runs in its check's,
-        # or in the first one. Every shard must select something in each tier (`validate`).
-        self.shards = list(shards)
+        # or in the first one. Every shard must select something in each tier it runs in, and a
+        # `full_shards` one nothing in the default tier (`validate`).
+        self.shards = list(shards) + list(full_shards)
+        self.full_shards = list(full_shards)
         # Open bugs as (old, new) edits: checks run with the fix; the spec's text runs as a `bug-` mutant that must fail.
         self.fixes = []
 
@@ -102,8 +135,9 @@ class Spec:
 
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
+# `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"},
-                 shards=("rest", "orchestrator"))
+                 shards=("rest", "orchestrator"), full_shards=("combined",))
 OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {})
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
@@ -131,13 +165,34 @@ SAFETY_BOUNDS = BASE
 LIVENESS_BOUNDS = BASE
 
 
+class Budget:
+    """What one tlx run may take: `maxmem` is tlx's internal budget (the process's resident size
+    runs about a third above it), `maxdisk` its spill files. A run that needs more stops with exit
+    255, which fails. `memory_gib` and `disk_gib`, when set, are what the machine must have before
+    the run starts, so a runner too small for it fails at once and says why."""
+
+    def __init__(self, maxmem="4G", maxdisk="8G", memory_gib=0, disk_gib=0):
+        self.maxmem, self.maxdisk, self.memory_gib, self.disk_gib = maxmem, maxdisk, memory_gib, disk_gib
+
+
+# The budget decision 0057 measured every check at: the default and full tiers complete within it.
+BUDGET = Budget()
+TLX_ONLY = ("tlx",)
+BOTH_ENGINES = ("tlx", "tlc")
+
+
 class Check:
-    def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None):
+    def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None,
+                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None):
         self.name, self.bounds = name, bounds  # None: a `--full` check only
         self.full = full or bounds  # the bounds `--full` runs
         self.invariants, self.properties = list(invariants), list(properties)
         self.spec = spec
         self.shard = shard or spec.shards[0]
+        self.budget = budget
+        # The engines that can finish it. TLC skips a tlx-only check and says why, so a run with
+        # TLC alone checks what it always did and a run with both compares what both can finish.
+        self.engines, self.why_tlx_only = engines, why_tlx_only
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this check."""
@@ -171,11 +226,19 @@ CHECKS = [
           properties=LIVENESS, full=dict(HELPER, MaxStarts=1)),
     # Two Starts with the helper outage and no store outage: after a Stop of the proxy alone the
     # monitor runs on, so a report landing while the next Start applies queues a correction,
-    # which can fail while the helper is down. `--full` only; with the store outage as well it
-    # ran past 70 minutes and 12 GB of TLC state on a 12-core laptop without finishing, before
-    # the proxy-alone Stop was in the model.
+    # which can fail while the helper is down. `--full` only; the next check adds the store outage.
     Check("liveness-restart-helper-outage", None, invariants=["TypeOK"], properties=LIVENESS,
           full=dict(HELPER, MaxStoreBreaks=0)),
+    # The same with the store outage as well: every fault budget of the full `safety-helper-outage`,
+    # whose graph it shares, under fair liveness. TLC ran past 70 minutes and 12 GB of state on a
+    # 12-core laptop without finishing it, before the proxy-alone Stop was in the model; tlx finished
+    # it. At 745a08a tlx did: 28.4M distinct states, depth 66, 275 s with 4 workers on an M5 Max,
+    # 7.97 GB resident at -maxmem 6G and 5.5 GiB of spill files (decision 0057). `--full` only,
+    # on tlx alone, in its own shard, with room to spare on a 16 GB runner.
+    Check("liveness-restart-helper-store-outage", None, invariants=["TypeOK"], properties=LIVENESS,
+          full=HELPER, shard="combined", engines=TLX_ONLY,
+          budget=Budget(maxmem="6G", maxdisk="24G", memory_gib=12, disk_gib=26),
+          why_tlx_only="TLC ran past 70 minutes and 12 GB without finishing"),
 ]
 
 # Each override safety check takes one class of trouble: all of them at once exhausts TLC's memory.
@@ -515,68 +578,272 @@ MUTANTS += [
 ]
 
 
+def fetch(url, dest, sha256, what):
+    """Download `url` to `dest` through a partial file, and keep it only if its SHA-256 is `sha256`."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + ".partial")
+    print(f"fetching {url}", flush=True)
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, open(partial, "wb") as out:
+            shutil.copyfileobj(response, out)
+    except OSError as error:
+        partial.unlink(missing_ok=True)
+        sys.exit(f"could not fetch {what} from {url}: {error}")
+    digest = sha256_of(partial)
+    if digest != sha256:
+        partial.unlink()
+        sys.exit(f"{what} checksum mismatch: got {digest}, pinned {sha256}")
+    partial.replace(dest)
+    return dest
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def tla_jar():
     jar = TOOLS / f"tla2tools-{TLA_VERSION}.jar"
-    if jar.exists() and hashlib.sha256(jar.read_bytes()).hexdigest() == TLA_SHA256:
+    if jar.exists() and sha256_of(jar) == TLA_SHA256:
         return jar
-    TOOLS.mkdir(parents=True, exist_ok=True)
-    partial = jar.with_suffix(".partial")
-    print(f"fetching {TLA_URL}", flush=True)
-    with urllib.request.urlopen(TLA_URL, timeout=120) as response:
-        partial.write_bytes(response.read())
-    digest = hashlib.sha256(partial.read_bytes()).hexdigest()
-    if digest != TLA_SHA256:
-        partial.unlink()
-        sys.exit(f"tla2tools.jar checksum mismatch: got {digest}, pinned {TLA_SHA256}")
-    partial.replace(jar)
-    return jar
+    return fetch(TLA_URL, jar, TLA_SHA256, "tla2tools.jar")
 
 
-def run_tlc(jar, name, module, spec_text, cfg_text):
+def tlx_build(system=None, machine=None, libc=None):
+    """The pinned tlx build for this machine as (target, archive SHA-256, binary SHA-256), or
+    None with the reason there is none. tlx v0.2.1 ships macOS arm64 and glibc Linux only."""
+    system = system or platform.system()
+    machine = (machine or platform.machine()).lower()
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    build = TLX_BUILDS.get((system, machine))
+    if build is None:
+        return None, f"tlx {TLX_VERSION} has no build for {system} {machine}"
+    if system == "Linux":
+        libc = libc if libc is not None else platform.libc_ver()[0]
+        if libc != "glibc":
+            return None, f"tlx {TLX_VERSION} has no build for Linux {machine} without glibc ({libc or 'unknown libc'})"
+    return build, None
+
+
+def tlx_binary():
+    """The verified tlx binary, fetched and unpacked on first use. An archive or a binary whose
+    digest is not the pinned one is never run."""
+    build, why = tlx_build()
+    if build is None:
+        sys.exit(f"--engine tlx: {why}; run with --engine tlc")
+    target, archive_sha, binary_sha = build
+    home = TOOLS / f"tlx-{TLX_VERSION}-{target}"
+    binary = home / "tlx"
+    if binary.is_file() and sha256_of(binary) == binary_sha:
+        return binary
+    archive = fetch(TLX_URL.format(target=target), TOOLS / f"tlx-{target}-v{TLX_VERSION}.tar.gz", archive_sha,
+                    f"the tlx {TLX_VERSION} archive for {target}")
+    member = f"tlx-{target}-v{TLX_VERSION}/tlx"
+    with tempfile.TemporaryDirectory(dir=TOOLS) as scratch, tarfile.open(archive) as tar:
+        try:
+            info = tar.getmember(member)
+        except KeyError:
+            sys.exit(f"{archive}: no {member} in the archive")
+        if not info.isfile():
+            sys.exit(f"{archive}: {member} is not a regular file")
+        unpacked = Path(scratch) / "tlx"
+        with tar.extractfile(info) as src, open(unpacked, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        if (digest := sha256_of(unpacked)) != binary_sha:
+            sys.exit(f"{archive}: the tlx binary's checksum is {digest}, pinned {binary_sha}")
+        unpacked.chmod(0o755)
+        home.mkdir(parents=True, exist_ok=True)
+        unpacked.replace(binary)
+    archive.unlink()
+    return binary
+
+
+def physical_memory_gib():
+    if sys.platform == "darwin":
+        return int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"])) / 2**30
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+
+
+def preflight(name, budget):
+    """Exit when this machine cannot give a tlx run the memory and disk its budget asks for."""
+    try:
+        memory = physical_memory_gib()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"{name}: unable to measure physical memory on {sys.platform}: {exc}. "
+                 "Restore the system memory query or rerun on a supported runner so tlx's "
+                 "resource budget can be checked before launch (decision 0057).")
+    OUT.mkdir(parents=True, exist_ok=True)
+    disk = shutil.disk_usage(OUT).free / 2**30
+    if memory < budget.memory_gib or disk < budget.disk_gib:
+        sys.exit(f"{name} needs {budget.memory_gib} GiB of memory and {budget.disk_gib} GiB of free disk "
+                 f"(tlx -maxmem {budget.maxmem} -maxdisk {budget.maxdisk}); this machine has {memory:.1f} GiB "
+                 f"and {disk:.1f} GiB free under {OUT}")
+
+
+class Run:
+    """One model-checker run: what it printed, how it ended and where its files are."""
+
+    def __init__(self, engine, output, code, elapsed, work, timed_out=False):
+        self.engine, self.output, self.code, self.elapsed, self.work = engine, output, code, elapsed, work
+        self.timed_out = timed_out
+        self.got = None if timed_out else outcome(output, code)
+
+    @property
+    def log(self):
+        return self.work / f"{self.engine}.out"
+
+    def counts(self):
+        """(generated, distinct, depth) of a completed search, from its final statistics."""
+        return final_counts(self.output)
+
+    def why_unfinished(self, timeout):
+        if self.timed_out:
+            return f"timed out after {timeout} s"
+        return unfinished(self.output, self.code)
+
+
+def prepare(name, module, spec_text, cfg_text):
     work = OUT / name
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     (work / f"{module}.tla").write_text(spec_text)
     (work / f"{module}.cfg").write_text(cfg_text)
-    cmd = ["java", "-XX:+UseParallelGC", "-Xss16m", "-cp", str(jar), "tlc2.TLC",
-           "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
-           "-metadir", str(work / "states"), "-config", f"{module}.cfg", f"{module}.tla"]
+    return work
+
+
+def run_engine(engine, tool, work, module, budget, timeout):
+    """Run one engine on the files `prepare` wrote. The output goes to <engine>.out as it comes, so
+    a long run can be followed and a killed one still leaves what it printed."""
+    states = work / f"states-{engine}"
+    if engine == "tlx":
+        cmd = [str(tool), "check", "-tlc", "-workers", os.environ.get("TLX_WORKERS", "auto"),
+               "-maxmem", budget.maxmem, "-maxdisk", budget.maxdisk, "-metadir", str(states),
+               "-dumpTrace", "json", "trace.json", "-config", f"{module}.cfg", f"{module}.tla"]
+        # The native-code cache sits beside the binary; tlx keeps it under 1 GiB (TLX_CACHE_MB).
+        env = dict(os.environ, TLX_CACHE=str(TOOLS / "tlx-cache"))
+    else:
+        cmd = ["java", "-XX:+UseParallelGC", "-Xss16m", "-cp", str(tool), "tlc2.TLC",
+               "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
+               "-metadir", str(states), "-config", f"{module}.cfg", f"{module}.tla"]
+        env = None
+    log = work / f"{engine}.out"
     started = time.monotonic()
-    result = subprocess.run(cmd, cwd=work, capture_output=True, text=True)
+    timed_out = False
+    with open(log, "w") as out:
+        process = subprocess.Popen(cmd, cwd=work, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                   start_new_session=True)
+        try:
+            code = process.wait(timeout=timeout or None)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
+            # The checker and its workers are in their own session and do not receive terminal Ctrl-C.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # The group already exited between wait() and killpg().
+            code = process.wait()
+            if isinstance(exc, KeyboardInterrupt):
+                shutil.rmtree(states, ignore_errors=True)
+                raise
+            timed_out = True
     elapsed = time.monotonic() - started
-    output = result.stdout + result.stderr
-    (work / "tlc.out").write_text(output)
-    shutil.rmtree(work / "states", ignore_errors=True)
-    return output, result.returncode, elapsed, work
+    shutil.rmtree(states, ignore_errors=True)
+    return Run(engine, log.read_text(errors="replace"), code, elapsed, work, timed_out)
+
+
+def final_counts(output):
+    """(generated, distinct, depth) from the statistics a completed search prints last; None
+    when they are missing. Progress lines have the same shape, so the last match is the one."""
+    states = re.findall(r"^(\d[\d,]*) states generated, (\d[\d,]*) distinct states found, (\d[\d,]*) states left on queue",
+                        output, re.MULTILINE)
+    depth = re.findall(r"The depth of the complete state graph search is (\d+)", output)
+    if not states or not depth:
+        return None
+    generated, distinct, left = (int(n.replace(",", "")) for n in states[-1])
+    return generated, distinct, int(depth[-1]), left
 
 
 def summary(output):
-    states = re.search(r"(\d[\d,]*) states generated, (\d[\d,]*) distinct states found", output)
-    depth = re.search(r"The depth of the complete state graph search is (\d+)", output)
-    parts = []
-    if states:
-        parts.append(f"{states.group(1)} generated, {states.group(2)} distinct")
-    if depth:
-        parts.append(f"depth {depth.group(1)}")
-    return ", ".join(parts)
+    counts = final_counts(output)
+    if counts is None:
+        return "no final statistics"
+    generated, distinct, depth, _ = counts
+    return f"{generated:,} generated, {distinct:,} distinct, depth {depth}"
 
 
-# TLC's exit statuses (tlc2.output.EC.ExitStatus in tla2tools 1.7.4).
+# The exit statuses TLC (tlc2.output.EC.ExitStatus in tla2tools 1.7.4) and tlx share.
 EXIT_SUCCESS, EXIT_DEADLOCK, EXIT_SAFETY, EXIT_LIVENESS = 0, 11, 12, 13
 
 
 def outcome(output, returncode):
-    """What TLC found: "pass", the invariant it reports violated, "temporal" or "deadlock".
-    None when its exit status and its output do not agree on one of those, which counts as
-    TLC not finishing: a crash, a parse error, or an evaluation error mid-run."""
-    if m := re.search(r"Invariant (\w+) is violated", output):
+    """What the checker found: "pass", the invariant it reports violated, the temporal properties
+    tlx names (comma-separated when one behaviour violates several), "temporal" for TLC's unnamed
+    temporal violation, or "deadlock". None when its exit status and its output do not agree
+    on one of those, which counts as not finishing: a crash, a parse error, a resource limit,
+    or an evaluation error mid-run. A pass needs the final
+    statistics with nothing left on the queue."""
+    if m := re.search(r"^Error: Invariant (\w+) is violated", output, re.MULTILINE):
         return m.group(1) if returncode == EXIT_SAFETY else None
-    if "Temporal properties were violated" in output:
+    if m := re.search(r"^Error: Temporal property (\w+) was violated", output, re.MULTILINE):
+        return m.group(1) if returncode == EXIT_LIVENESS else None
+    if m := re.search(r"^Error: Temporal properties (\w+(?:, \w+)* and \w+) were violated", output, re.MULTILINE):
+        return ", ".join(re.findall(r"\w+", m.group(1).replace(" and ", ", "))) if returncode == EXIT_LIVENESS else None
+    if re.search(r"^Error: Temporal properties were violated", output, re.MULTILINE):
         return "temporal" if returncode == EXIT_LIVENESS else None
-    if "Deadlock reached" in output:
+    if re.search(r"^Error: Deadlock reached", output, re.MULTILINE):
         return "deadlock" if returncode == EXIT_DEADLOCK else None
-    if "Model checking completed. No error has been found." in output and returncode == EXIT_SUCCESS:
+    counts = final_counts(output)
+    if ("Model checking completed. No error has been found." in output and returncode == EXIT_SUCCESS
+            and counts is not None and counts[3] == 0):
         return "pass"
+    return None
+
+
+def caught(got, expect):
+    """Whether a run's outcome is the violation of `expect`. TLC does not name the temporal
+    property it found violated; a mutant's configuration holds only the one it expects."""
+    if got == "temporal":
+        return expect in TEMPORAL
+    return got is not None and expect in got.split(", ")
+
+
+# What a run that did not finish ended with, by exit status (tlx's docs/usage.md section 10.3,
+# the same as TLC's).
+UNFINISHED = {2: "a command-line error", 10: "a false ASSUME", 14: "a failed Assert", 75: "an evaluation error",
+              76: "an invariant that failed to evaluate", 77: "a tautological temporal property",
+              150: "a parse or semantic error", 151: "a configuration error",
+              255: "a resource or system limit (memory, spill disk, fingerprint set)",
+              101: "an internal error of the checker"}
+
+
+def unfinished(output, code):
+    """Why a run gave no verdict, in a line: the kind of failure and the checker's own error."""
+    if code < 0:
+        kind = f"killed by signal {-code}"
+    elif "OutOfMemoryError" in output:
+        kind = "the Java heap ran out"
+    elif code in UNFINISHED:
+        kind = UNFINISHED[code]
+    elif code in (EXIT_SUCCESS, EXIT_DEADLOCK, EXIT_SAFETY, EXIT_LIVENESS):
+        kind = f"exit {code} without the matching verdict in its output"
+    else:
+        kind = f"exit {code}"
+    errors = [line.strip() for line in output.splitlines() if line.startswith("Error:")
+              and "behavior up to this point" not in line and "counter-example" not in line]
+    return kind + (f": {errors[0]}" if errors else "")
+
+
+def parity(tlx_run, tlc_run):
+    """None when the two runs agree, else what differs. Completed searches must agree on generated
+    and distinct states and depth (tlx's -tlc contract); a violation only on its name, because
+    with several workers TLC stops wherever its first worker finds one."""
+    named_temporal = tlx_run.got is not None and set(tlx_run.got.split(", ")) <= TEMPORAL
+    if tlx_run.got != tlc_run.got and not (tlc_run.got == "temporal" and named_temporal):
+        return f"verdicts differ: tlx {tlx_run.got}, TLC {tlc_run.got}"
+    if tlx_run.got == "pass" and tlx_run.counts()[:3] != tlc_run.counts()[:3]:
+        return f"counts differ: tlx {summary(tlx_run.output)}, TLC {summary(tlc_run.output)}"
     return None
 
 
@@ -631,26 +898,100 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
     return checks, chosen
 
 
+def selects(spec, shard, full):
+    """The checks and mutants one shard runs in one tier, or nothing (without exiting)."""
+    checks = [c for c in CHECKS if c.spec is spec and c.shard == shard
+              and c.bounds_for(full, None) is not None]
+    mutants = [m for m in MUTANTS if m.spec is spec and m.shard == shard and m.bounds_for(full, None) is not None]
+    return checks, mutants
+
+
 def validate():
-    """Every check and mutant belongs to a shard its spec declares, and every shard runs
-    something in each tier, so no shard job passes by running nothing."""
+    """Every check and mutant belongs to a shard its spec declares, every shard runs something
+    in each tier it is in, so no shard job passes by running nothing, and a full-only shard runs
+    nothing in the default tier, so no work hides in a shard the default matrix leaves out."""
     for item in CHECKS + MUTANTS:
         if item.shard not in item.spec.shards:
             sys.exit(f"{item.name}: shard {item.shard!r} is not one of {item.spec.name}'s {item.spec.shards}")
+    for check in CHECKS:
+        if not set(check.engines) <= set(BOTH_ENGINES) or "tlx" not in check.engines:
+            sys.exit(f"{check.name}: engines {check.engines} must include tlx and name only tlx and tlc")
+        if (check.engines == TLX_ONLY) != bool(check.why_tlx_only):
+            sys.exit(f"{check.name}: a tlx-only check says why TLC skips it, and only such a check does")
     for spec in SPECS.values():
         for shard in spec.shards:
-            for full in (frozenset(), frozenset({spec.name})):
-                checks, _ = select(spec=spec.name, shard=shard, full_specs=full, mutants=True)
-                if not checks:
+            for full in (False, True):
+                checks, mutants = selects(spec, shard, full)
+                if not full and shard in spec.full_shards:
+                    if checks or mutants:
+                        sys.exit(f"{spec.name} shard {shard} is full-only but runs "
+                                 f"{', '.join(i.name for i in checks + mutants)} in the default tier")
+                elif not checks:
                     sys.exit(f"{spec.name} shard {shard} runs no check{' with --full' if full else ''}")
 
 
-def matrix(specs):
-    """The CI matrix: one entry per shard of each named spec."""
+def matrix(specs, full=False, reference=False):
+    """The CI matrix: one entry per shard of each named spec that runs something in this tier.
+    With `reference`, only the shards with something TLC can finish, for the TLC reference jobs."""
     names = list(SPECS) if specs == "all" else [s for s in specs.split(",") if s]
     if not names or set(names) - set(SPECS):
         sys.exit(f"--matrix: unknown or no spec in {specs!r}; known: {', '.join(sorted(SPECS))}")
-    return {"include": [{"spec": name, "shard": shard} for name in names for shard in SPECS[name].shards]}
+    include = []
+    for name in names:
+        spec = SPECS[name]
+        for shard in spec.shards:
+            if not full and shard in spec.full_shards:
+                continue
+            checks, mutants = selects(spec, shard, full)
+            if reference and not mutants and all("tlc" not in c.engines for c in checks):
+                continue
+            include.append({"spec": name, "shard": shard})
+    return {"include": include}
+
+
+def engines_for(choice):
+    """The engines a run uses, in the order it runs them; `auto` says which it chose and why."""
+    if choice != "auto":
+        return ["tlx", "tlc"] if choice == "both" else [choice]
+    build, why = tlx_build()
+    if build is None:
+        print(f"engine: TLC {TLA_VERSION}, because {why} (pass --engine tlc to say so)")
+        return ["tlc"]
+    print(f"engine: tlx {TLX_VERSION} ({build[0]}) in TLC-compatible mode")
+    return ["tlx"]
+
+
+def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeout, failures):
+    """Run one check (`expect` "pass") or mutant (`expect` the property it must violate) on each
+    engine, print one line per engine, and add `name` to `failures` unless every engine gave the
+    expected verdict and, with two engines, they agree."""
+    work = prepare(name, module, text, cfg)
+    runs = []
+    for engine in engines:
+        if engine == "tlx" and (budget.memory_gib or budget.disk_gib):
+            preflight(label, budget)
+        run = run_engine(engine, tools[engine], work, module, budget, timeout)
+        runs.append(run)
+        took = f"{summary(run.output)}, {run.elapsed:.0f} s, {engine}"
+        if run.got is None:
+            print(f"FAIL {label}: {engine} did not finish: {run.why_unfinished(timeout)} ({took})")
+        elif expect == "pass":
+            print(f"{'ok  ' if run.got == 'pass' else 'FAIL'} {label}: "
+                  f"{'pass' if run.got == 'pass' else f'FAIL, {run.got} violated'} ({took})")
+        else:
+            ok = caught(run.got, expect)
+            print(f"{'ok  ' if ok else 'FAIL'} {label}: {expect} "
+                  f"{'caught' if ok else f'NOT caught ({run.got}, exit {run.code})'} ({took})")
+    good = all(r.got is not None and (r.got == "pass" if expect == "pass" else caught(r.got, expect)) for r in runs)
+    if good and len(runs) == 2 and (differs := parity(*runs)):
+        print(f"FAIL {label}: tlx and TLC disagree: {differs}")
+        good = False
+    if not good:
+        failures.append(name)
+        for run in runs:
+            print(f"     see {run.log}")
+        if (work / "trace.json").exists():
+            print(f"     tlx's counterexample as JSON: {work / 'trace.json'}")
 
 
 def main():
@@ -662,12 +1003,17 @@ def main():
     parser.add_argument("--full", nargs="?", const="all", metavar="SPECS",
                         help="run the checks at their larger bounds, the `--full` checks, and with --mutants their "
                              "mutants; `--full=override` (comma-separated spec names) does so for those specs only")
+    parser.add_argument("--engine", choices=ENGINES, default="auto",
+                        help="tlx, TLC, or both compared; auto: tlx where a pinned build exists, else TLC")
+    parser.add_argument("--timeout", type=int, default=0, metavar="SECONDS",
+                        help="stop and fail any one model-checker run that takes longer (default: no limit)")
     parser.add_argument("--changed", metavar="REF",
                         help="print the covered and model files changed since REF, and run nothing")
     parser.add_argument("--full-for", metavar="REF",
                         help="print the specs (comma-separated) whose covered or model files changed since REF")
     parser.add_argument("--matrix", nargs="?", const="all", metavar="SPECS",
-                        help="print the CI shard matrix of these specs (comma-separated, default all) as JSON")
+                        help="print the CI shard matrix of these specs (comma-separated, default all) as JSON; "
+                             "with --full the full tier's shards, with --engine tlc or both only shards TLC runs")
     args = parser.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
     validate()
@@ -678,29 +1024,30 @@ def main():
         print(",".join(spec.name for spec in SPECS.values() if changed(args.full_for, [spec])))
         return
     if args.matrix:
-        print(json.dumps(matrix(args.matrix), separators=(",", ":")))
+        reference = args.engine in ("tlc", "both")
+        print(json.dumps(matrix(args.matrix, full=args.full is not None, reference=reference),
+                         separators=(",", ":")))
         return
     full_specs = set(SPECS) if args.full == "all" else set((args.full or "").split(",")) - {""}
     checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
-    jar = tla_jar()
+    engines = engines_for(args.engine)
+    if not mutants and not any(e in check.engines for check, _ in checks for e in engines):
+        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
+                 + "; ".join(f"{c.name}: {c.why_tlx_only}" for c, _ in checks))
+    tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in engines}
     texts = {name: spec.text() for name, spec in SPECS.items()}
     failures = []
 
     for check, bounds in checks:
         cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
-        output, code, elapsed, work = run_tlc(jar, check.name, check.spec.module, texts[check.spec.name], cfg)
-        got = outcome(output, code)
-        if got is None:
-            failures.append(check.name)
-            print(f"FAIL {check.name}: TLC did not finish (exit {code}), see {work / 'tlc.out'}")
-            continue
-        ok = got == "pass"
-        verdict = "pass" if ok else f"FAIL, {got} violated"
-        print(f"{'ok  ' if ok else 'FAIL'} {check.name}: {verdict} ({summary(output)}, {elapsed:.0f} s)")
-        if not ok:
-            failures.append(check.name)
-            print(f"     see {work / 'tlc.out'}")
+        usable = [e for e in engines if e in check.engines]
+        for engine in engines:
+            if engine not in usable:
+                print(f"skip {check.name} on {engine}: {check.why_tlx_only}")
+        if usable:
+            verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
+                   check.budget, usable, tools, args.timeout, failures)
 
     for mutant, bounds in mutants:
         text = texts[mutant.spec.name]
@@ -711,16 +1058,10 @@ def main():
         live = mutant.expect in TEMPORAL
         cfg = Check(mutant.name, bounds, invariants=[] if live else [mutant.expect],
                     properties=[mutant.expect] if live else [], spec=mutant.spec).config()
-        output, code, elapsed, work = run_tlc(jar, f"mutant-{mutant.name}", mutant.spec.module, text, cfg)
-        got = outcome(output, code)
-        want = "temporal" if live else mutant.expect
-        ok = got == want
-        print(f"{'ok  ' if ok else 'FAIL'} mutant {mutant.name}: {mutant.expect} "
-              f"{'caught' if ok else f'NOT caught ({got}, exit {code})'} ({summary(output)}, {elapsed:.0f} s)")
+        budget = CHECK_NAMED[mutant.check].budget if mutant.check else BUDGET
+        verify(f"mutant-{mutant.name}", f"mutant {mutant.name}", mutant.spec.module, text, cfg,
+                      mutant.expect, budget, engines, tools, args.timeout, failures)
         print(f"     {mutant.swift}")
-        if not ok:
-            failures.append(mutant.name)
-            print(f"     see {work / 'tlc.out'}")
 
     if failures:
         sys.exit(f"failed: {', '.join(failures)}")

@@ -132,8 +132,8 @@ jobs:
             .build/share/appcast.xml
           if-no-files-found: error
 
-  # The shards of both TLA+ models, from check.py, so a shard added there
-  # runs here too.
+  # The full tier's shards of both TLA+ models, from check.py, so a shard
+  # added there runs here too.
   vpn-model-plan:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
@@ -144,12 +144,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check and shard selection fails closed
         run: python3 scripts/test-vpn-model-selection.py
+      - name: Engine install, verdicts and comparison fail closed
+        run: python3 scripts/test-vpn-model-engine.py
       - name: List every model's shards
         id: plan
-        run: echo "matrix=$(python3 formal/vpn-detection/check.py --matrix)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(python3 formal/vpn-detection/check.py --matrix --full)" >> "$GITHUB_OUTPUT"
 
   # The full tier of both TLA+ models, which pull requests skip for speed.
-  # The draft release needs every shard of it.
+  # The draft release needs every shard of it, checked by tlx and by TLC as
+  # the independent reference, with the same verdicts and, for each
+  # completed search, the same states and depth (decision 0057). A check
+  # only tlx finishes runs on tlx and says that TLC skipped it.
   vpn-model-full:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: vpn-model-plan
@@ -158,7 +163,8 @@ jobs:
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.matrix) }}
     name: vpn-model full (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # 80 to 130 minutes for detection as one job on a 4-core runner (see swift.yml).
+    # TLC sets the time: 80 to 130 minutes for detection as one job on a
+    # 4-core runner (see swift.yml).
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,11 +172,23 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-      - name: Model-check the full tier with TLC
+      - name: Make room for the combined check's spill files
+        if: matrix.shard == 'combined'
+        run: ./scripts/free-runner-disk.sh
+      - name: Model-check the full tier with tlx and TLC, and compare them
         env:
           SPEC: ${{ matrix.spec }}
           SHARD: ${{ matrix.shard }}
-        run: python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
+        run: python3 formal/vpn-detection/check.py --engine both --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
+      - name: Keep the model-checker output of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vpn-model-full-${{ matrix.spec }}-${{ matrix.shard }}
+          path: formal/vpn-detection/.out/
+          # .out is hidden, which upload-artifact leaves out by default.
+          include-hidden-files: true
+          retention-days: 30
 
   draft-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'

@@ -139,7 +139,9 @@ jobs:
   vpn-model-plan:
     # Which TLA+ model jobs run, at which tier, and the detection spec's
     # shards, all from formal/vpn-detection/check.py, so a shard added
-    # there runs here with no edit to this file.
+    # there runs here with no edit to this file. tlx gates every tier; the
+    # TLC reference jobs run beside it when a model's covered or model
+    # files change (decision 0057).
     name: vpn-model plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -152,22 +154,27 @@ jobs:
       detection: ${{ steps.plan.outputs.detection }}
       override: ${{ steps.plan.outputs.override }}
       detection-matrix: ${{ steps.plan.outputs.detection-matrix }}
+      reference-matrix: ${{ steps.plan.outputs.reference-matrix }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        # The nightly run diffs against the last green nightly run's commit.
+        # The nightly run diffs against the last green nightly run's commit,
+        # a pull request against its base, a push against what it replaced.
         fetch-depth: 0
     - name: Check and shard selection fails closed
       run: python3 scripts/test-vpn-model-selection.py
+    - name: Engine install, verdicts and comparison fail closed
+      run: python3 scripts/test-vpn-model-engine.py
     - name: Plan the model jobs
       id: plan
       env:
         GH_TOKEN: ${{ github.token }}
         EVENT: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
+        BEFORE: ${{ github.event.before }}
       run: |
         set -euo pipefail
-        matrix="$(python3 formal/vpn-detection/check.py --matrix detection)"
-        echo "detection-matrix=$matrix" >> "$GITHUB_OUTPUT"
+        check=formal/vpn-detection/check.py
         full=false
         run=detection,override
         if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
@@ -181,27 +188,62 @@ jobs:
           if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
             echo "No green nightly run to compare with; checking the full tiers"
           else
-            run="$(python3 formal/vpn-detection/check.py --full-for "$last")"
+            run="$(python3 "$check" --full-for "$last")"
             echo "Changed since the last green nightly run ($last), for: ${run:-nothing}"
-            python3 formal/vpn-detection/check.py --changed "$last"
+            python3 "$check" --changed "$last"
           fi
         fi
+        # The TLC reference: the specs whose covered or model files this
+        # pull request or push changes, every planned spec on the nightly
+        # and manual runs. Unknown history checks both.
+        reference="$run"
+        if [ "$EVENT" = pull_request ]; then
+          since="origin/$BASE_REF"
+        elif [ "$EVENT" = push ]; then
+          since="$BEFORE"
+        else
+          since=""
+        fi
+        if [ -n "$since" ]; then
+          if git cat-file -e "$since^{commit}" 2>/dev/null; then
+            reference="$(python3 "$check" --full-for "$since")"
+            echo "Model files changed since $since, for: ${reference:-nothing}"
+          else
+            echo "Cannot read $since; running the TLC reference for both specs"
+          fi
+        fi
+        tier=""
+        if [ "$full" = true ]; then tier=--full; fi
         echo "full=$full" >> "$GITHUB_OUTPUT"
+        echo "detection-matrix=$(python3 "$check" --matrix detection $tier)" >> "$GITHUB_OUTPUT"
+        planned=""
         for spec in detection override; do
           if printf '%s' "$run" | tr ',' '\n' | grep -qx "$spec"; then
             echo "$spec=true" >> "$GITHUB_OUTPUT"
+            if printf '%s' "$reference" | tr ',' '\n' | grep -qx "$spec"; then
+              planned="$planned${planned:+,}$spec"
+            fi
           else
             echo "Nothing $spec covers changed; skipping it"
             echo "$spec=false" >> "$GITHUB_OUTPUT"
           fi
         done
+        if [ -n "$planned" ]; then
+          echo "TLC reference for: $planned"
+          echo "reference-matrix=$(python3 "$check" --matrix "$planned" $tier --engine both)" >> "$GITHUB_OUTPUT"
+        else
+          echo "No TLC reference: no model's covered or model files changed"
+          echo "reference-matrix=" >> "$GITHUB_OUTPUT"
+        fi
 
   vpn-model-shard:
     # The TLA+ model of the VPN detection chain (formal/vpn-detection, skill
-    # vpn-detection-model), one job per shard: safety-orchestrator and its
-    # mutants beside the rest. `vpn-model (detection)` gathers them. Pull
-    # requests and pushes check the default tier; the nightly and manual
-    # runs, and the release workflow on a tag, check the full tier.
+    # vpn-detection-model), one job per shard, checked with tlx:
+    # safety-orchestrator and its mutants beside the rest, and in the full
+    # tier the combined-outage liveness check on its own. `vpn-model
+    # (detection)` gathers them. Pull requests and pushes check the default
+    # tier; the nightly and manual runs, and the release workflow on a tag,
+    # check the full tier.
     needs: vpn-model-plan
     if: needs.vpn-model-plan.outputs.detection == 'true'
     strategy:
@@ -209,9 +251,9 @@ jobs:
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.detection-matrix) }}
     name: vpn-model shard (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # Full tier on a 4-core runner: 80 to 130 minutes for detection as one
-    # job; the slower shard sets the time now.
-    timeout-minutes: 180
+    # tlx on a 4-core runner: a few minutes for the default tier; the full
+    # tier's combined shard is the slowest (see the skill's Bounds).
+    timeout-minutes: 120
     # A newer push to the same pull request cancels this shard of the older
     # run, and nothing else; pushes, nightly and manual runs are never cancelled.
     concurrency:
@@ -221,21 +263,27 @@ jobs:
       contents: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      with:
-        distribution: temurin
-        java-version: "25"
-    - name: Model-check with TLC, and show each historical bug caught
+    - name: Make room for the combined check's spill files
+      if: matrix.shard == 'combined'
+      run: ./scripts/free-runner-disk.sh
+    - name: Model-check with tlx, and show each historical bug caught
       env:
         SPEC: ${{ matrix.spec }}
         SHARD: ${{ matrix.shard }}
         FULL: ${{ needs.vpn-model-plan.outputs.full }}
       run: |
-        if [ "$FULL" = true ]; then
-          python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
-        else
-          python3 formal/vpn-detection/check.py --spec "$SPEC" --shard "$SHARD" --mutants
-        fi
+        tier=""
+        if [ "$FULL" = true ]; then tier="--full=$SPEC"; fi
+        python3 formal/vpn-detection/check.py --engine tlx --timeout 5400 --spec "$SPEC" --shard "$SHARD" $tier --mutants
+    - name: Keep the model-checker output of a failed run
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: vpn-model-${{ matrix.spec }}-${{ matrix.shard }}-tlx
+        path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
+        retention-days: 14
 
   vpn-model-detection:
     # The check name `vpn-model (detection)`: green only when the plan ran
@@ -270,14 +318,13 @@ jobs:
 
   vpn-model-override:
     # The TLA+ model of the 0049 resolver override (skill
-    # vpn-dns-override-model), in one job; same tiers as detection.
+    # vpn-dns-override-model), in one job with tlx; same tiers as detection.
     # It runs even when the plan failed, to fail rather than show as skipped.
     needs: vpn-model-plan
     if: always()
     name: vpn-model (override)
     runs-on: ubuntu-24.04
-    # Full tier on a 4-core runner: 15 to 55 minutes.
-    timeout-minutes: 180
+    timeout-minutes: 90
     concurrency:
       group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-override-all
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -295,18 +342,103 @@ jobs:
         if [ "$RUN" = false ]; then echo "Nothing the override spec covers changed; skipped on purpose"; fi
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       if: needs.vpn-model-plan.outputs.override == 'true'
-    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-      if: needs.vpn-model-plan.outputs.override == 'true'
-      with:
-        distribution: temurin
-        java-version: "25"
-    - name: Model-check with TLC, and show each historical bug caught
+    - name: Model-check with tlx, and show each historical bug caught
       if: needs.vpn-model-plan.outputs.override == 'true'
       env:
         FULL: ${{ needs.vpn-model-plan.outputs.full }}
       run: |
-        if [ "$FULL" = true ]; then
-          python3 formal/vpn-detection/check.py --spec override --full=override --mutants
-        else
-          python3 formal/vpn-detection/check.py --spec override --mutants
-        fi
+        tier=""
+        if [ "$FULL" = true ]; then tier="--full=override"; fi
+        python3 formal/vpn-detection/check.py --engine tlx --timeout 3600 --spec override $tier --mutants
+    - name: Keep the model-checker output of a failed run
+      if: failure() && needs.vpn-model-plan.outputs.override == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: vpn-model-override-tlx
+        path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
+        retention-days: 14
+
+  vpn-model-reference:
+    # The independent reference: TLC 1.7.4 beside tlx on the same tier and
+    # shard, failing on any difference in verdict, mutant caught, or states
+    # and depth of a completed search. It runs when a model's covered or
+    # model files change, on the nightly run beside the full tier and by
+    # hand; a check only tlx finishes is skipped here and says so. Pull
+    # requests that touch no model take tlx alone (decision 0057).
+    needs: vpn-model-plan
+    if: needs.vpn-model-plan.outputs.reference-matrix != ''
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.reference-matrix) }}
+    name: vpn-model reference (${{ matrix.spec }}, ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    # TLC sets the time: about 10 minutes for the default tier's slowest
+    # shard, 80 to 130 for the full tier's on a 4-core runner.
+    timeout-minutes: 180
+    concurrency:
+      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-reference-${{ matrix.spec }}-${{ matrix.shard }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      with:
+        distribution: temurin
+        java-version: "25"
+    - name: Model-check with tlx and TLC, and compare them
+      env:
+        SPEC: ${{ matrix.spec }}
+        SHARD: ${{ matrix.shard }}
+        FULL: ${{ needs.vpn-model-plan.outputs.full }}
+      run: |
+        tier=""
+        if [ "$FULL" = true ]; then tier="--full=$SPEC"; fi
+        python3 formal/vpn-detection/check.py --engine both --spec "$SPEC" --shard "$SHARD" $tier --mutants
+    - name: Keep the model-checker output of a failed run
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: vpn-model-${{ matrix.spec }}-${{ matrix.shard }}-reference
+        path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
+        retention-days: 14
+
+  vpn-model-platform:
+    # The other platforms tlx has a pinned build for, beside the x86_64
+    # Linux runners above: the override spec's default tier, compared with
+    # TLC, whenever the TLC reference runs.
+    needs: vpn-model-plan
+    if: needs.vpn-model-plan.outputs.reference-matrix != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04-arm]
+    name: vpn-model platform (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    concurrency:
+      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-platform-${{ matrix.os }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      with:
+        distribution: temurin
+        java-version: "25"
+    - name: Install tlx cold, model-check with tlx and TLC, and compare them
+      run: python3 formal/vpn-detection/check.py --engine both --spec override --mutants
+    - name: Keep the model-checker output of a failed run
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: vpn-model-platform-${{ matrix.os }}
+        path: formal/vpn-detection/.out/
+        # .out is hidden, which upload-artifact leaves out by default.
+        include-hidden-files: true
+        retention-days: 14

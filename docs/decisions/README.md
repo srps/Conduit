@@ -80,3 +80,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0054](0054-suppress-the-continuation-handoff-report.md) | Suppress the TSan continuation-handoff report in NIO's `get()` | accepted | implemented | none |
 | [0055](0055-upstream-channels-on-the-client-loop.md) | Dial each upstream channel on its client's event loop | accepted | implemented | none |
 | [0056](0056-loop-confined-channel-handlers.md) | Check that channel handlers stay on their event loop | accepted | partial | none |
+| [0057](0057-check-the-vpn-models-with-tlx.md) | Check the VPN models with tlx, and keep TLC as the independent reference | accepted | implemented | pending |
