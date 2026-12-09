@@ -662,12 +662,19 @@ def tlx_binary():
 
 
 def physical_memory_gib():
+    if sys.platform == "darwin":
+        return int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"])) / 2**30
     return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
 
 
 def preflight(name, budget):
     """Exit when this machine cannot give a tlx run the memory and disk its budget asks for."""
-    memory = physical_memory_gib()
+    try:
+        memory = physical_memory_gib()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"{name}: unable to measure physical memory on {sys.platform}: {exc}. "
+                 "Restore the system memory query or rerun on a supported runner so tlx's "
+                 "resource budget can be checked before launch (decision 0057).")
     OUT.mkdir(parents=True, exist_ok=True)
     disk = shutil.disk_usage(OUT).free / 2**30
     if memory < budget.memory_gib or disk < budget.disk_gib:

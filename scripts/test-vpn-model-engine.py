@@ -324,6 +324,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(failures, ["c"])
         self.assertIn("NOT caught (pass, exit 0)", out)
 
+    def test_darwin_reads_hw_memsize_in_bytes(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(
+                subprocess, "check_output", return_value=b"12884901888\n") as query:
+            self.assertEqual(check.physical_memory_gib(), 12)
+            query.assert_called_once_with(["/usr/sbin/sysctl", "-n", "hw.memsize"])
+
+    def test_unavailable_memory_query_fails_before_launch(self):
+        with mock.patch.object(check, "physical_memory_gib", side_effect=ValueError("invalid result")):
+            with self.assertRaisesRegex(SystemExit, "unable to measure physical memory.*decision 0057"):
+                check.preflight("combined", check.Budget(memory_gib=12))
+
     def test_budget_too_large_for_the_machine_stops_first(self):
         with self.assertRaises(SystemExit) as raised:
             self.verify(tlx=(PASS, 0), budget=check.Budget(memory_gib=10**6))
