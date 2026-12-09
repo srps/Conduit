@@ -1,7 +1,7 @@
 # 0056: Check that channel handlers stay on their event loop
 
 - Date: 2026-12-08
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-08, #363)
 - Implementation: partial
 - Validation: none
 - Supersedes: none
