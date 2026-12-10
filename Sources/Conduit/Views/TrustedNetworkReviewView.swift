@@ -57,7 +57,7 @@ struct TrustedNetworkReviewView: View {
             }
             HStack {
                 Button("Never for This Network") { appState.neverForReviewedNetwork() }
-                    .disabled(!review.canTrust)
+                    .disabled(!review.canTrust || !appState.controlsEnabled)
                     .accessibilityHint("Conduit stops asking about this network. Settings, DNS can forget it.")
                 Spacer()
                 Button("Not Now") { appState.dismissTrustReview() }
