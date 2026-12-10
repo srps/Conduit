@@ -551,6 +551,7 @@ enum DevLaunch {
                 networkLocationStoreFactory: { _ in location },
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
+                managedPreferences: FakeManagedPreferences(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

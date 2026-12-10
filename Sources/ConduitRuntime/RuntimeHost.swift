@@ -301,6 +301,8 @@ package final class RuntimeHost {
     /// what it decides.
     let splitDNSDetection = LiveSplitDNSDetection(limits: .standard)
     let pushedResolverObserver: any PushedResolverObserving
+    /// A configuration profile's forced preferences, read for its trusted networks (decision 0058).
+    let managedPreferences: any ManagedPreferencesReading
     /// One delivery to the owner for a burst of readings, and one more for those that land while it runs.
     private let pushedResolverUpdates = CoalescedObserverDelivery()
     /// Whether the observer is started. Written only by `reconcileSplitDNSDetection`.
@@ -455,6 +457,7 @@ package final class RuntimeHost {
         self.reapplyRetrySchedule = reapplyRetrySchedule
         self.networkPathObserver = effects.networkPath
         self.pushedResolverObserver = effects.pushedResolvers
+        self.managedPreferences = effects.managedPreferences
         self.networkPathSettle = networkPathSettle
         self.networkLocationObserver = effects.networkLocation
         self.systemWakeObserver = effects.wake

@@ -70,7 +70,8 @@ private func makeHostEffects(
     resolverDirectory: String,
     stateFiles: any StateFileAccessing = StateFileAccess.operatingSystem(),
     wake: any SystemWakeObserving = FakeSystemWakeObserver(),
-    pushedResolvers: any PushedResolverObserving = FakePushedResolverObserver()
+    pushedResolvers: any PushedResolverObserving = FakePushedResolverObserver(),
+    managedPreferences: any ManagedPreferencesReading = FakeManagedPreferences()
 ) -> RuntimeHostEffects {
     RuntimeHostEffects(
         privilege: privilege,
@@ -89,6 +90,7 @@ private func makeHostEffects(
         networkLocationStoreFactory: networkLocationStoreFactory,
         vpnStatusMonitor: vpnStatusMonitor,
         pushedResolvers: pushedResolvers,
+        managedPreferences: managedPreferences,
         wake: wake,
         homeDirectory: homeDirectory,
         resolverDirectory: resolverDirectory,

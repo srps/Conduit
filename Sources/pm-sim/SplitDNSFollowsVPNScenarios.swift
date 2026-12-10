@@ -362,6 +362,7 @@ enum SplitDNSFollowsVPNScenarios {
                 networkLocationStoreFactory: { _ in nil },
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: observer ?? pushed,
+                managedPreferences: FakeManagedPreferences(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

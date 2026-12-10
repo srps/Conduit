@@ -133,6 +133,7 @@ extension AppComposition {
                     VPNStatusMonitor(graceSecondsProvider: graceSeconds, minVisibleSecondsProvider: minVisibleSeconds)
                 },
                 pushedResolvers: PushedResolverMonitor(),
+                managedPreferences: SystemManagedPreferences(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
                 resolverDirectory: "/etc/resolver",

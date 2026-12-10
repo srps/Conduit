@@ -99,6 +99,7 @@ final class InteractiveHostHarness {
         var dnsHealthProbeInterval: Duration = .seconds(30)
         let vpn = FakeVPNStatusObserver()
         let pushedResolvers = FakePushedResolverObserver()
+        let managedPreferences = FakeManagedPreferences()
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
         var dnsForwarderTuning = DNSForwarderTuning()
         /// The PAC evaluator the orchestrator fetches through; a test that holds a Start before its bind names a `HeldPACFetch`.
@@ -177,6 +178,7 @@ final class InteractiveHostHarness {
                     networkLocationStoreFactory: { _ in locationStore },
                     vpnStatusMonitor: { _, _ in vpn },
                     pushedResolvers: pushedResolvers,
+                    managedPreferences: managedPreferences,
                     wake: FakeSystemWakeObserver(),
                     homeDirectory: directory.appendingPathComponent("home", isDirectory: true),
                     resolverDirectory: machine.resolverDirectory.path,

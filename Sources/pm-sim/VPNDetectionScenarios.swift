@@ -331,6 +331,7 @@ enum VPNDetectionScenarios {
                     )
                 },
                 pushedResolvers: FakePushedResolverObserver(),
+                managedPreferences: FakeManagedPreferences(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

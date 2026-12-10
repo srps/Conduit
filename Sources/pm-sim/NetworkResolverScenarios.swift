@@ -102,6 +102,7 @@ enum NetworkResolverScenarios {
                 networkLocationStoreFactory: { _ in nil },
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: pushed,
+                managedPreferences: FakeManagedPreferences(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

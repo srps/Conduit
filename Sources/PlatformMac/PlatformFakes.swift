@@ -2440,3 +2440,22 @@ package final class FakeStateFileAccess: StateFileAccessing, @unchecked Sendable
         }
     }
 }
+
+/// A configuration profile's forced values, set by a test or simulator. `@unchecked Sendable`: `values` holds
+/// property-list values and is read and written only under `lock`.
+package final class FakeManagedPreferences: ManagedPreferencesReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any]
+
+    package init(_ values: [String: Any] = [:]) {
+        self.values = values
+    }
+
+    package func set(_ values: [String: Any]) {
+        lock.withLock { self.values = values }
+    }
+
+    package func managedValue(forKey key: String) -> Any? {
+        lock.withLock { values[key] }
+    }
+}

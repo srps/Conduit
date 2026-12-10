@@ -19,6 +19,7 @@ extension RuntimeHost {
         guard wanted != splitDNSDetectionRunning else { return }
         splitDNSDetectionRunning = wanted
         if wanted {
+            applyManagedTrustedNetworks()
             splitDNSDetection.start()
             pushedResolverObserver.start()
         } else {
@@ -35,6 +36,7 @@ extension RuntimeHost {
     /// A set that needs a release first or lands mid-pass waits for the override pass, so the relay never lacks the tunnel.
     func applyPendingSplitDNSDetection() {
         defer { requestVPNDNSOverrideRun(pollStatus: false) }
+        applyManagedTrustedNetworks()
         applyNetworkResolver(splitDNSDetection.lastReading.network)
         guard let pending = splitDNSDetection.take() else { return }
         for change in pending.store {
@@ -60,6 +62,19 @@ extension RuntimeHost {
             return
         }
         applyDetectedSet(set)
+    }
+
+    /// Reads the configuration profile's trusted networks again (decision 0058), at the observer's start and with each
+    /// network reading, and reports a change with counts only.
+    func applyManagedTrustedNetworks() {
+        let managed = ManagedTrustedNetworksReader.read(managedPreferences)
+        guard orchestrator.applyManagedTrustedNetworks(managed) else { return }
+        let detail = "count=\(managed.entries.count) dropped=\(managed.dropped) "
+            + "user_entries=\(managed.allowsUserEntries ? "allowed" : "ignored")"
+        record(
+            RuntimeEvent(kind: .config, event: "config.managed_trusted_networks", detail: detail),
+            level: managed.dropped > 0 ? .warning : .notice
+        )
     }
 
     /// Reports counts only, never the addresses.

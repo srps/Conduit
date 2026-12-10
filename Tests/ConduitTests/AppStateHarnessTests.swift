@@ -137,6 +137,7 @@ final class AppStateHarness {
                 networkLocationStoreFactory: { _ in locationStore },
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
+                managedPreferences: FakeManagedPreferences(),
                 wake: wake,
                 homeDirectory: homeDirectory,
                 resolverDirectory: machine.resolverDirectory.path,
