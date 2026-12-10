@@ -37,6 +37,7 @@ final class AppStateHarness {
     let loginItems = FakeLoginItems()
     let helper = FakeHelperLifecycle()
     let secrets = InMemorySecretStore()
+    let notifications = FakeUserNotifications()
     /// The updater seam: never the real process.
     let updater = FakeUpdaterLauncher()
     var currentVersion = "0.5.0"
@@ -149,6 +150,7 @@ final class AppStateHarness {
             helperLifecycle: helper,
             credentialStore: secrets,
             loginItemManager: loginItems.manager,
+            notifications: notifications,
             pacEvaluator: pacEvaluator,
             updaterLauncher: updater,
             updateReports: FakeUpdateReports(),

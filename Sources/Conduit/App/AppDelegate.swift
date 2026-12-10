@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import AppKit
+import PlatformMac
 
 @MainActor
 final class ConduitAppDelegate: NSObject, NSApplicationDelegate {
@@ -9,9 +10,11 @@ final class ConduitAppDelegate: NSObject, NSApplicationDelegate {
     private var windowCloseObserver: NSObjectProtocol?
     private var hasFinishedLaunching = false
     private var devWindowsPresented = false
+    private var trustReviewPresenter: TrustReviewPresenter?
 
     func configure(with appState: AppState) {
         self.appState = appState
+        if trustReviewPresenter == nil { trustReviewPresenter = TrustReviewPresenter(appState: appState) }
         installShortcutMonitors()
         presentDevWindowsIfReady()
     }
@@ -29,6 +32,8 @@ final class ConduitAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Before launch finishes, so the click on a notification that launched the app reaches it.
+        NotificationManager.installResponseDelegate()
         // Menu-bar-first mode: keep the app resident without a Dock icon.
         // The app window flips the policy to regular when it appears (see
         // `AppWindowPresentation.track`) and back when it closes. Set this

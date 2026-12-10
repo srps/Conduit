@@ -66,8 +66,10 @@ final class AppState: ObservableObject {
     @Published private(set) var managedTrustedNetworks = ManagedTrustedNetworks.none
     /// Cisco Secure Client's trusted networks, read-only here (decision 0058 item 10). Read with the profile's.
     @Published private(set) var importedTrustedNetworks = ImportedTrustedNetworks.none
-    /// The network the trust prompt was answered Not now on. It stays hidden there until the network changes.
-    @Published private(set) var trustPromptDeferred: NetworkFingerprint?
+    /// The trust prompt's offer, Not now and the review window (decision 0058 item 11).
+    @Published private(set) var trustPromptState = TrustPrompt()
+    /// The last request to bring the app window forward on a section, for the presenter that holds the AppKit side.
+    @Published private(set) var appWindowRequest: AppWindowRequest?
 
     let runtime = RuntimePresentationAdapter()
     let logStore: AppLogStore
@@ -81,7 +83,7 @@ final class AppState: ObservableObject {
     private let stateSession: StateRootSession
     private let composition: AppComposition
     private let updateCoordinator: UpdateCoordinator
-    private let notificationManager = NotificationManager()
+    private let notificationManager: any UserNotifying
     /// The identity the credential controls name, from the editor's saved values.
     private let credentialIdentity: NIOLockedValueBox<CredentialManager.Identity>
     private var cancellables: Set<AnyCancellable> = []
@@ -128,7 +130,6 @@ final class AppState: ObservableObject {
     /// The DNS module's last observed error while it ran, for the degraded notification's transition.
     private var lastDNSError: String?
     private var lastSnapshotDeclinedSystemDNSRecovery = false
-    private var lastSnapshotSuggestedTrust = false
     /// One explicit reload at a time; a second request while one runs is refused with a message.
     private(set) var reloading = false
     /// The login item refused the last registration; the next verified Settings save or successful proxy Start tries again.
@@ -151,6 +152,7 @@ final class AppState: ObservableObject {
         self.stateSession = stateSession
         self.composition = composition
         self.helperLifecycle = composition.helperLifecycle
+        self.notificationManager = composition.notifications
         // Display-only until the first editor read: nothing is saved from these, and every control waits for `ready`.
         self.config = GenericDefaults.shared.makeConfig()
         self.platformConfig = PlatformIntegrationConfig()
@@ -181,6 +183,7 @@ final class AppState: ObservableObject {
             self.dnsTest = .idle
         }.store(in: &cancellables)
         notificationManager.requestAuthorization()
+        notificationManager.onTrustResponse { [weak self] in self?.handleTrustNotification($0) }
         opening = Task { @MainActor [weak self] in await self?.open() }
     }
 
@@ -906,39 +909,32 @@ final class AppState: ObservableObject {
 
     // MARK: - Trust prompt (decision 0058 item 11)
 
-    /// The network the trust prompt asks about now: the runtime raised it, and it was not answered Not now.
-    var trustPrompt: NetworkFingerprint? {
-        let trust = runtime.networkTrust
-        let network = NetworkFingerprint(servers: trust.servers, domains: trust.domains)
-        guard trust.suggested, trust.matchedID == nil, !network.servers.isEmpty, trustPromptDeferred != network else { return nil }
-        return network
-    }
+    /// The network the banner asks about now: the runtime offered it, and it was not answered Not now.
+    var trustPrompt: NetworkFingerprint? { trustPromptState.banner?.network }
 
     static let trustPromptTitle = "This network's DNS knows your proxies. Trust it?"
     static let trustPromptCiscoNote = "Cisco Secure Client marks this network as trusted."
     static let trustPromptBody = "Conduit refused to ask this network for your proxies' names, because a network that copies "
         + "these DNS servers would be trusted too. Trust it only if it is your organization's own network."
+    static let trustReviewRisk = "Without a certificate pin, a network that copies these settings would also be trusted."
+    static let trustReviewChanged = "This network changed. Conduit asks again if the new network's DNS knows your proxies."
 
-    /// Trust: a user entry from the live fingerprint, saved now.
+    /// Trust from the banner: a user entry from the live fingerprint, saved now.
     func trustPromptedNetwork() {
-        guard let network = trustPrompt, let entry = TrustedNetwork.trusting(network),
-              config.dnsTrustedNetworks.count < TrustedNetwork.maximumEntries else { return }
-        config.dnsTrustedNetworks.append(entry)
-        saveConfig()
+        guard let network = trustPrompt else { return }
+        trust(network)
     }
 
-    /// Not now: hidden until the network changes. Nothing is saved.
+    /// Not now from the banner: hidden until the network changes. Nothing is saved.
     func deferTrustPrompt() {
         guard let network = trustPrompt else { return }
-        trustPromptDeferred = network
-        record(RuntimeEvent(kind: .routing, event: "dns.trusted_network_suggested", detail: trustPromptDetail(network, outcome: "dismissed")))
+        deferTrust(network)
     }
 
-    /// Never for this network: saved in the dismissed list, which the runtime reads and Settings can clear.
+    /// Never for this network from the banner: saved in the dismissed list, which the runtime reads and Settings can clear.
     func neverPromptForNetwork() {
         guard let network = trustPrompt else { return }
-        config.dnsDismissedNetworks = TrustedNetworks.dismissing(network, in: config.dnsDismissedNetworks)
-        saveConfig()
+        never(network)
     }
 
     func forgetDismissedNetworks() {
@@ -947,23 +943,90 @@ final class AppState: ObservableObject {
         saveConfig()
     }
 
+    /// Review… on the banner: the review window, on the live offer.
+    func openTrustReview() {
+        _ = trustPromptState.openReview()
+    }
+
+    /// Trust in the review window. Refused once the reviewed offer is gone.
+    func trustReviewedNetwork() {
+        guard let network = trustPromptState.trustable else { return }
+        trustPromptState.closeReview()
+        trust(network)
+    }
+
+    /// Not Now in the review window, its Esc and its close button. A review whose offer is gone only closes.
+    func dismissTrustReview() {
+        guard let review = trustPromptState.review else { return }
+        trustPromptState.closeReview()
+        if review.canTrust, review.suggestion.id == trustPromptState.live?.id { deferTrust(review.suggestion.network) }
+    }
+
+    /// Never for This Network in the review window.
+    func neverForReviewedNetwork() {
+        guard let review = trustPromptState.review, review.canTrust else { return }
+        trustPromptState.closeReview()
+        never(review.suggestion.network)
+    }
+
+    /// Settings > DNS, where Trusted Networks takes a certificate pin.
+    func showTrustedNetworkSettings() {
+        showAppWindow(on: .dns)
+    }
+
+    /// The notification's Review…, Never for This Network or body click. None of them trusts. A response for an offer that is
+    /// gone opens Overview and nothing else.
+    func handleTrustNotification(_ response: TrustNotificationResponse) {
+        let route = trustPromptState.route(response)
+        let action = route == .stale ? "stale" : response.action.rawValue
+        record(RuntimeEvent(kind: .routing, event: "notification.trust_action", detail: "action=\(action)"))
+        switch route {
+        case .review:
+            break
+        case .never(let network):
+            never(network)
+        case .stale:
+            showAppWindow(on: .overview)
+        }
+    }
+
+    private func trust(_ network: NetworkFingerprint) {
+        guard let entry = TrustedNetwork.trusting(network), config.dnsTrustedNetworks.count < TrustedNetwork.maximumEntries else { return }
+        config.dnsTrustedNetworks.append(entry)
+        saveConfig()
+    }
+
+    private func deferTrust(_ network: NetworkFingerprint) {
+        trustPromptState.deferNetwork(network)
+        record(RuntimeEvent(kind: .routing, event: "dns.trusted_network_suggested", detail: trustPromptDetail(network, outcome: "dismissed")))
+    }
+
+    private func never(_ network: NetworkFingerprint) {
+        config.dnsDismissedNetworks = TrustedNetworks.dismissing(network, in: config.dnsDismissedNetworks)
+        saveConfig()
+    }
+
+    private func showAppWindow(on section: AppSection) {
+        selectedSection = section
+        appWindowRequest = AppWindowRequest(section: section)
+    }
+
     private func trustPromptDetail(_ network: NetworkFingerprint, outcome: String) -> String {
         "servers=\(network.servers.count) domains=\(network.domains.count) "
             + "cisco=\(runtime.networkTrust.ciscoMatched ? "matched" : "none") outcome=\(outcome)"
     }
 
-    private func observeTrustPrompt(_ snapshot: ControlRuntimeSnapshot) {
-        let trust = snapshot.networkTrust
-        if let deferred = trustPromptDeferred, deferred != NetworkFingerprint(servers: trust.servers, domains: trust.domains) {
-            trustPromptDeferred = nil
-        }
-        if trust.suggested, !lastSnapshotSuggestedTrust {
-            notificationManager.post(
-                title: Self.trustPromptTitle,
-                body: trust.ciscoMatched ? "\(Self.trustPromptCiscoNote) Open Conduit to answer." : "Open Conduit to answer."
-            )
-        }
-        lastSnapshotSuggestedTrust = trust.suggested
+    /// Each snapshot's trust state. Internal so a test can offer a network without a runtime that tests one.
+    func observeNetworkTrust(_ trust: ControlNetworkTrust) {
+        var state = trustPromptState
+        let raised = state.observe(trust) { UUID().uuidString }
+        if state != trustPromptState { trustPromptState = state }
+        guard let raised else { return }
+        notificationManager.postTrustSuggestion(
+            title: Self.trustPromptTitle,
+            body: raised.ciscoMatched ? "\(Self.trustPromptCiscoNote) Review it before you trust it." : "Review it before you trust it.",
+            suggestionID: raised.id
+        )
     }
 
     func testDNS() {
@@ -1236,7 +1299,7 @@ final class AppState: ObservableObject {
             notificationManager.post(title: Self.systemDNSRecoveryDeclinedTitle, body: Self.systemDNSRecoveryDeclinedBody)
         }
         lastSnapshotDeclinedSystemDNSRecovery = snapshot.systemDNSRecoveryDeclined
-        observeTrustPrompt(snapshot)
+        observeNetworkTrust(snapshot.networkTrust)
     }
 
     /// Typed recovery events classify the generic notifications; no event is paired with a snapshot.

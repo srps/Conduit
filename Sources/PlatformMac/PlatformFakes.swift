@@ -2536,3 +2536,41 @@ package final class FakeCiscoProfileDirectory: CiscoProfileDirectoryReading, @un
         }
     }
 }
+
+/// User notifications in memory, for a test or the harness. It records what was posted and delivers a response a test sends.
+@MainActor
+package final class FakeUserNotifications: UserNotifying {
+    package struct Posted: Equatable {
+        package let title: String
+        package let body: String
+        /// Set for a trust suggestion.
+        package let suggestionID: String?
+    }
+
+    package private(set) var posted: [Posted] = []
+    package private(set) var authorizationRequests = 0
+    private var handler: (@MainActor (TrustNotificationResponse) -> Void)?
+
+    package init() {}
+
+    package var trustSuggestions: [Posted] { posted.filter { $0.suggestionID != nil } }
+
+    package func requestAuthorization() { authorizationRequests += 1 }
+
+    package func post(title: String, body: String) {
+        posted.append(Posted(title: title, body: body, suggestionID: nil))
+    }
+
+    package func postTrustSuggestion(title: String, body: String, suggestionID: String) {
+        posted.append(Posted(title: title, body: body, suggestionID: suggestionID))
+    }
+
+    package func onTrustResponse(_ handler: @escaping @MainActor (TrustNotificationResponse) -> Void) {
+        self.handler = handler
+    }
+
+    /// What the system delivers when the user acts on a trust suggestion.
+    package func respond(_ action: TrustNotificationAction, to suggestionID: String?) {
+        handler?(TrustNotificationResponse(action: action, suggestionID: suggestionID))
+    }
+}

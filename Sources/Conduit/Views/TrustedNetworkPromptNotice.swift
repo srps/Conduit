@@ -28,6 +28,8 @@ struct TrustedNetworkPromptNotice: View {
                 }
             }
             HStack(spacing: 8) {
+                Button("Review…") { appState.openTrustReview() }
+                    .help("See this network's DNS servers and domains, and the risk, before you trust it.")
                 Button("Trust") { appState.trustPromptedNetwork() }
                     .help("Add this network's DNS servers and domains as a trusted network.")
                 Button("Not Now") { appState.deferTrustPrompt() }

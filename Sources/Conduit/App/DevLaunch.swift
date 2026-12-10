@@ -397,12 +397,9 @@ enum DevLaunch {
         return condition()
     }
 
-    /// The one path from AppKit into the SwiftUI window is the command SwiftUI
-    /// put in the main menu. It lands on Overview, so the section is set
-    /// after it runs.
     @MainActor
     private static func openAppWindow(on section: AppSection, appState: AppState) {
-        guard let mainMenu = NSApp.mainMenu, let (menu, index) = find(itemTitled: "Open Conduit", in: mainMenu) else {
+        guard AppWindowPresentation.openAppWindowFromMenu() else {
             appState.logStore.log(
                 .warning,
                 "Dev mode: the Open Conduit command is not in the main menu, so the app window was not opened.",
@@ -410,18 +407,8 @@ enum DevLaunch {
             )
             return
         }
-        menu.performActionForItem(at: index)
         appState.selectedSection = section
         appState.logStore.log(.notice, "Dev mode: app window opened on \(section.title).", category: .system)
-    }
-
-    @MainActor
-    private static func find(itemTitled title: String, in menu: NSMenu) -> (NSMenu, Int)? {
-        for (index, item) in menu.items.enumerated() {
-            if item.title == title { return (menu, index) }
-            if let submenu = item.submenu, let found = find(itemTitled: title, in: submenu) { return found }
-        }
-        return nil
     }
 
     static func fail(_ message: String) -> Never {
@@ -563,6 +550,7 @@ enum DevLaunch {
             helperLifecycle: helper,
             credentialStore: secrets,
             loginItemManager: loginItems.manager,
+            notifications: NotificationManager(),
             pacEvaluator: pac,
             // "Check for Updates…" would otherwise start the updater inside this dev bundle, and installing would replace it.
             updaterLauncher: FakeUpdaterLauncher(),
