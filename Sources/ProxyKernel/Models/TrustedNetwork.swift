@@ -71,7 +71,7 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         guard domains.count <= Self.maximumDomains else { return "it names more than \(Self.maximumDomains) domains" }
         for (index, domain) in domains.enumerated() {
             if !Self.isDomainPattern(domain) {
-                return "domain \(index + 1) is not a lowercase domain name, or *. and one, without a trailing dot"
+                return "domain \(index + 1) is not a lowercase domain name, or * and one, without a trailing dot"
             }
             if domains[..<index].contains(domain) { return "domain \(index + 1) is listed twice" }
         }
@@ -79,16 +79,22 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         return nil
     }
 
-    /// A lowercase domain name with no trailing dot, or `*.` and one: the suffix pattern Cisco Secure Client writes.
-    static func isDomainPattern(_ domain: String) -> Bool {
-        let name = domain.hasPrefix("*.") ? String(domain.dropFirst(2)) : domain
-        return name == name.lowercased() && !name.hasSuffix(".") && DomainNameSyntax.isValid(name)
+    /// A lowercase domain name with no trailing dot, or a leading `*` and one, as Cisco Secure Client writes its
+    /// trusted DNS domains: `*.corp.example` (a name under the suffix) or `*corp.example` (a name ending in the text).
+    package static func isDomainPattern(_ domain: String) -> Bool {
+        var name = Substring(domain)
+        if name.hasPrefix("*") {
+            name = name.dropFirst()
+            if name.hasPrefix(".") { name = name.dropFirst() }
+        }
+        return name == name.lowercased() && !name.hasSuffix(".") && DomainNameSyntax.isValid(String(name))
     }
 
-    /// Whether the network's `domain` is `pattern`, or, for a `*.suffix` pattern, a name under that suffix. The suffix
-    /// itself does not match `*.suffix`, as in DNS.
+    /// Whether the network's `domain` is `pattern`, or, for a pattern with a leading `*`, ends in the rest of it, as
+    /// Cisco Secure Client matches: `*.suffix` is a name under the suffix and never the suffix itself, as in DNS, while
+    /// `*text` is any name whose text ends in `text`, the text itself included.
     static func domain(_ domain: String, matches pattern: String) -> Bool {
-        pattern.hasPrefix("*.") ? domain.hasSuffix(pattern.dropFirst()) : domain == pattern
+        pattern.hasPrefix("*") ? domain.hasSuffix(pattern.dropFirst()) : domain == pattern
     }
 
     /// An entry that trusts `network` as it reads now, for Settings' Trust current network. Named for the network's
@@ -288,13 +294,22 @@ package struct ImportedTrustedNetworks: Hashable, Sendable {
     /// The profile files read.
     package var profiles: Int
     package var dropped: Int
+    /// Domains and DNS servers left out of entries that were kept, because the validator refuses them. One is left out
+    /// only while another of its kind remains, so it narrows what the entry matches and never widens it.
+    package var droppedValues: Int
+    /// Why the first profile or value was left out, by position only (`TrustedNetwork.problem`); never a value.
+    package var firstProblem: String?
 
     package static let none = ImportedTrustedNetworks(entries: [], profiles: 0, dropped: 0)
 
-    package init(entries: [TrustedNetwork], profiles: Int, dropped: Int) {
+    package init(
+        entries: [TrustedNetwork], profiles: Int, dropped: Int, droppedValues: Int = 0, firstProblem: String? = nil
+    ) {
         self.entries = entries
         self.profiles = profiles
         self.dropped = dropped
+        self.droppedValues = droppedValues
+        self.firstProblem = firstProblem
     }
 }
 

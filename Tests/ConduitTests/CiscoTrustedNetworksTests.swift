@@ -113,6 +113,47 @@ final class CiscoTrustedNetworksTests: XCTestCase {
         XCTAssertEqual(imported.dropped, 4)
     }
 
+    func testCiscosGlobDomainIsImportedAndMatchesLikeCisco() throws {
+        let directory = FakeCiscoProfileDirectory()
+        directory.set("corp-vpn.xml", contents: Self.profile(domains: "*.corp.example,*corp-lab.example", servers: nil))
+        let imported = CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory)
+        XCTAssertEqual(imported.dropped, 0)
+        XCTAssertEqual(imported.droppedValues, 0)
+        let entry = try XCTUnwrap(imported.entries.first)
+        XCTAssertEqual(entry.domains, ["*.corp.example", "*corp-lab.example"])
+        XCTAssertNil(entry.problem(as: .cisco))
+        XCTAssertTrue(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["eu.corp-lab.example"])))
+        XCTAssertTrue(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["mycorp-lab.example"])),
+                      "*text matches any name ending in the text, as Cisco matches")
+        XCTAssertTrue(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["corp-lab.example"])))
+        XCTAssertFalse(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["corp.example"])),
+                       "*.suffix never matches the suffix itself")
+        XCTAssertFalse(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["corp-lab.example.net"])))
+    }
+
+    func testOneInvalidValueIsLeftOutAndTheProfileKept() throws {
+        let directory = FakeCiscoProfileDirectory()
+        directory.set("corp-vpn.xml", contents: Self.profile(domains: "*.corp.example,not a domain", servers: "192.0.2.53,192.0.2.*"))
+        let imported = CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory)
+        XCTAssertEqual(imported.dropped, 0)
+        XCTAssertEqual(imported.droppedValues, 2)
+        XCTAssertEqual(imported.firstProblem, "domain 2 is not a domain name, or * and one")
+        let entry = try XCTUnwrap(imported.entries.first)
+        XCTAssertEqual(entry.domains, ["*.corp.example"])
+        XCTAssertEqual(entry.dnsServers, ["192.0.2.53"])
+    }
+
+    func testAProfileLeftWithNoneOfAKindIsDroppedRatherThanWidened() {
+        // Dropping the only server would leave a domain-only entry that matches any servers: wider than the profile.
+        let directory = FakeCiscoProfileDirectory()
+        directory.set("servers.xml", contents: Self.profile(domains: "*.corp.example", servers: "192.0.2.*"))
+        directory.set("domains.xml", contents: Self.profile(domains: "not a domain", servers: "192.0.2.53"))
+        let imported = CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory)
+        XCTAssertEqual(imported.entries, [])
+        XCTAssertEqual(imported.dropped, 2)
+        XCTAssertNotNil(imported.firstProblem)
+    }
+
     func testAtMostEightProfilesAreRead() {
         let directory = FakeCiscoProfileDirectory()
         for index in 0..<10 {

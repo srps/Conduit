@@ -49,8 +49,14 @@ final class TrustedNetworkDetectionModelTests: XCTestCase {
         XCTAssertTrue(entry.matches(office))
         XCTAssertFalse(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["corp.example"])))
         XCTAssertFalse(entry.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["evilcorp.example"])))
-        XCTAssertNotNil(TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["*corp.example"]).problem)
         XCTAssertNotNil(TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["*.*.corp.example"]).problem)
+        // `*text` is Cisco Secure Client's own wildcard and matches any name ending in the text, so it is as broad as
+        // whoever wrote it chose: `*corp.example` matches `evilcorp.example`, where `*.corp.example` does not.
+        let glob = TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["*corp.example"])
+        XCTAssertNil(glob.problem)
+        XCTAssertTrue(glob.matches(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["evilcorp.example"])))
+        XCTAssertNotNil(TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["*"]).problem)
+        XCTAssertNotNil(TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["**corp.example"]).problem)
     }
 
     func testAnEntryThatNamesDomainsAndServersNeedsBoth() {

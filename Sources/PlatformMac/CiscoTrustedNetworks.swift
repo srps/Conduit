@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitShared
 import Foundation
 import ProxyKernel
 
@@ -166,29 +167,47 @@ package struct CiscoTrustedNetworksImport: Sendable {
     package static func read(_ files: [CiscoProfileFile], from directory: any CiscoProfileDirectoryReading) -> ImportedTrustedNetworks {
         var entries: [TrustedNetwork] = []
         var dropped = max(0, files.count - maximumProfiles)
+        var droppedValues = 0
+        var firstProblem: String?
         let read = files.prefix(maximumProfiles)
         for file in read {
             guard file.size <= maximumProfileBytes,
                   let data = directory.contents(of: file, limit: maximumProfileBytes),
                   let settings = CiscoProfileParser.parse(data) else {
                 dropped += 1
+                firstProblem = firstProblem ?? "a profile is too large, unreadable or not XML"
                 continue
             }
             guard !settings.isEmpty else { continue }
-            let entry = entry(settings, file: file.name)
-            guard entry.problem(as: .cisco) == nil, entries.count < TrustedNetwork.maximumEntries else {
+            let (entry, refused, valueProblem) = entry(settings, file: file.name)
+            droppedValues += refused
+            firstProblem = firstProblem ?? valueProblem
+            if let problem = entry.problem(as: .cisco) {
+                dropped += 1
+                firstProblem = firstProblem ?? problem
+                continue
+            }
+            guard entries.count < TrustedNetwork.maximumEntries else {
                 dropped += 1
                 continue
             }
             entries.append(entry)
         }
-        return ImportedTrustedNetworks(entries: entries, profiles: read.count, dropped: dropped)
+        return ImportedTrustedNetworks(
+            entries: entries, profiles: read.count, dropped: dropped, droppedValues: droppedValues, firstProblem: firstProblem
+        )
     }
 
-    /// The entry a profile's settings make. Domains and pins are normalized as Settings normalizes them; servers and
-    /// the probe host are taken as written and left to the validator; each value is kept once. The probe is the first
-    /// `TrustedHttpsServer`, with the hashes of every server listed for that same address and port, at most four.
-    static func entry(_ settings: CiscoTrustedNetworkSettings, file: String) -> TrustedNetwork {
+    /// The entry a profile's settings make, with how many domains and servers were left out and why the first was.
+    /// Domains and pins are normalized as Settings normalizes them; each value is kept once. A domain or server the
+    /// validator refuses is left out rather than refusing the profile while another of its kind remains: a network must
+    /// report one of the entry's domains and only its servers, so one fewer narrows the match. A kind with none left
+    /// would widen it, so it is kept as written and the profile is refused. The probe host is left to the validator. The
+    /// probe is the first `TrustedHttpsServer`, with the hashes of every server listed for that same address and port,
+    /// at most four.
+    static func entry(
+        _ settings: CiscoTrustedNetworkSettings, file: String
+    ) -> (entry: TrustedNetwork, refused: Int, problem: String?) {
         let probe = settings.httpsServers.first.map { first in
             TrustedNetworkProbe(
                 host: TrustedNetwork.normalizedDomain(first.address),
@@ -198,10 +217,27 @@ package struct CiscoTrustedNetworksImport: Sendable {
                     .map { TrustedNetworkProbe.normalizedPin($0.certificateHash) }).prefix(TrustedNetworkProbe.maximumPins))
             )
         }
-        return TrustedNetwork(
-            id: stableID(file), name: file, dnsServers: unique(settings.servers),
-            domains: unique(settings.domains.map(TrustedNetwork.normalizedDomain)), httpsProbe: probe
+        let domains = unique(settings.domains.map(TrustedNetwork.normalizedDomain))
+        let servers = unique(settings.servers)
+        let keptDomains = domains.filter(TrustedNetwork.isDomainPattern)
+        let keptServers = servers.filter { IPAddressSyntax.isLiteral($0) && !VPNDNSOverrideValidation.isLoopback($0) }
+        let refused = domains.count - keptDomains.count + servers.count - keptServers.count
+        let problem: String? = if let index = domains.firstIndex(where: { !TrustedNetwork.isDomainPattern($0) }) {
+            "domain \(index + 1) is not a domain name, or * and one"
+        } else if let index = servers.firstIndex(where: { !keptServers.contains($0) }) {
+            "DNS server \(index + 1) is not an IP address other than loopback"
+        } else {
+            nil
+        }
+        // A kind left with nothing would stop constraining the match (no servers or no domains matches any), which
+        // widens it: keep that kind as written, so the validator refuses the whole profile instead.
+        let entry = TrustedNetwork(
+            id: stableID(file), name: file,
+            dnsServers: keptServers.isEmpty ? servers : keptServers,
+            domains: keptDomains.isEmpty ? domains : keptDomains,
+            httpsProbe: probe
         )
+        return (entry, refused, problem)
     }
 
     private static func unique(_ values: [String]) -> [String] {

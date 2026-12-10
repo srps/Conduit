@@ -81,11 +81,16 @@ extension RuntimeHost {
         let imports = managed.importsCisco ?? orchestrator.config.dns.importCiscoTrustedNetworks
         let imported = imports ? ciscoImport.refresh(from: ciscoProfiles) : .none
         if orchestrator.applyImportedTrustedNetworks(imported) {
-            let detail = "profiles=\(imported.profiles) entries=\(imported.entries.count) dropped=\(imported.dropped)"
+            let detail = "profiles=\(imported.profiles) entries=\(imported.entries.count) dropped=\(imported.dropped) "
+                + "dropped_values=\(imported.droppedValues)"
+            let lossy = imported.dropped > 0 || imported.droppedValues > 0
             record(
                 RuntimeEvent(kind: .config, event: "config.cisco_trusted_networks", detail: detail),
-                level: imported.dropped > 0 ? .warning : .notice
+                level: lossy ? .warning : .notice
             )
+            if lossy, let problem = imported.firstProblem {
+                logger.log(.warning, "Cisco Secure Client import left something out: \(problem).", category: .network)
+            }
         }
     }
 
