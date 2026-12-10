@@ -65,7 +65,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let logger: any LogSink
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
-    private let networkResolverProvider: (@Sendable () -> [String])?
+    private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
     private let doHRoute: @Sendable () -> DoHRoute
@@ -109,7 +109,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         configProvider: @escaping () -> ProxyConfig,
         // The split-DNS table each query consults. Nil reads the manual entries from `configProvider`.
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
-        networkResolverProvider: (@Sendable () -> [String])? = nil,
+        networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
         // Called at most once per path, from any thread.
         onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)? = nil,
@@ -595,7 +595,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let logger: any LogSink
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
-    private let networkResolverProvider: (@Sendable () -> [String])?
+    private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
     private let doHRoute: @Sendable () -> DoHRoute
@@ -621,6 +621,8 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let networkFallbackGate = RuntimeEventRepeatGate()
     /// One `dns.proxy_host_via_tunnel` per outcome per minute, as for the network fallback.
     private let proxyHostViaTunnelGate = RuntimeEventRepeatGate()
+    /// One `dns.proxy_host_via_trusted_network` per outcome per minute, as for the tunnel.
+    private let proxyHostViaTrustedNetworkGate = RuntimeEventRepeatGate()
     /// What circuit events and logs call a network server, never its address.
     static let networkResolverLabel = "network-resolver"
     private let serverHealth = InternalServerHealth()
@@ -705,7 +707,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         logger: any LogSink,
         configProvider: @escaping () -> ProxyConfig,
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
-        networkResolverProvider: (@Sendable () -> [String])? = nil,
+        networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
         onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)? = nil,
         doHRoute: @escaping @Sendable () -> DoHRoute,
@@ -1010,7 +1012,9 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// falls back to DoH on silence (decision 0043); any other name asks the
     /// first internal server whose circuit is closed, if there is one
     /// (#296), then DoH, except an upstream proxy's own name while pushed servers are in use, which asks every pushed
-    /// server as an internal name does and never DoH (decision 0051); a name the table has no server for then gets one network-server attempt unless pushed servers are in use (decision 0050). A
+    /// server as an internal name does and never DoH (decision 0051), and an upstream proxy's or the PAC file's name on a
+    /// trusted network with no pushed servers in use, which asks every server of that network first and never DoH
+    /// (decision 0058); a name the table has no server for then gets one network-server attempt unless pushed servers are in use (decision 0050). A
     /// cancelled attempt ends as soon as its current step returns, starts no
     /// further one and counts nothing.
     private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
@@ -1020,7 +1024,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         let rule = table.rule(matching: domain)
         let isMulticast = DNSWireFormat.isMulticastDNSName(domain)
         let isProxyHostViaTunnel = rule == nil && table.usesPushedServers && asksOnlyTheTunnel(domain, config: config)
-        let isInternal = rule != nil || isMulticast || isProxyHostViaTunnel
+        let trustedNetwork = rule == nil ? trustedNetworkRoute(for: domain, table: table, config: config) : nil
+        let isInternal = rule != nil || isMulticast || isProxyHostViaTunnel || trustedNetwork != nil
         let queryType = DNSWireFormat.extractQueryType(from: queryBytes)
         let cacheKey = DNSCacheKey(domain: domain.lowercased(), queryType: queryType)
 
@@ -1066,12 +1071,22 @@ final class DNSResolutionCore: @unchecked Sendable {
         if isInternal {
             // A `.local` name under no entry is asked of the first servers,
             // as it always was; it never falls back.
-            let servers = isProxyHostViaTunnel ? table.pushedServers : rule?.servers ?? table.firstServers
-            let attempt = await askInternalServers(servers, query: queryBytes, timeout: tuning.internalDomainTimeout)
+            let servers = trustedNetwork?.servers
+                ?? (isProxyHostViaTunnel ? table.pushedServers : rule?.servers ?? table.firstServers)
+            let attempt = await askInternalServers(
+                servers, query: queryBytes, timeout: tuning.internalDomainTimeout,
+                label: trustedNetwork == nil ? nil : Self.networkResolverLabel
+            )
             response = attempt.response
             answered = response != nil
             if isProxyHostViaTunnel, !Task.isCancelled {
                 reportProxyHostViaTunnel(name: domain, servers: servers.count, asked: attempt.asked.count, answered: answered)
+            }
+            if let trustedNetwork, !Task.isCancelled {
+                reportProxyHostViaTrustedNetwork(
+                    name: domain, network: trustedNetwork.name, servers: servers.count,
+                    asked: attempt.asked.count, answered: answered
+                )
             }
             // Off the VPN the internal server cannot be reached, and the VPN
             // gateway's own hostname is often under a split-DNS domain: asking
@@ -1268,7 +1283,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
     ) async -> [UInt8]? {
         guard !Task.isCancelled, !table.usesPushedServers, splitDNSProvider?().usesPushedServers != true,
-              let servers = networkResolverProvider?(), !servers.isEmpty else { return nil }
+              let servers = networkResolverProvider?().network.servers, !servers.isEmpty else { return nil }
         if isProtectedHost(name, config: config) {
             reportNetworkResolverFallback(name: name, servers: servers.count, outcome: "proxy_host")
             return nil
@@ -1285,6 +1300,17 @@ final class DNSResolutionCore: @unchecked Sendable {
         let outcome = attempt.response != nil ? "answered" : attempt.asked.isEmpty ? "not_asked" : "silent"
         reportNetworkResolverFallback(name: name, servers: servers.count, outcome: outcome)
         return attempt.response
+    }
+
+    /// The matched trusted network's name and servers, when `name` is a credential host to ask them for (decision 0058):
+    /// a trusted network matches, no pushed servers are in use, and the name is one `isProtectedHost` keeps from an
+    /// untrusted network's server. The caller asks only for a name under no split-DNS rule.
+    private func trustedNetworkRoute(
+        for name: String, table: SplitDNSTable, config: ProxyConfig
+    ) -> (name: String, servers: [String])? {
+        guard !table.usesPushedServers, let state = networkResolverProvider?(), let match = state.match,
+              !state.network.servers.isEmpty, isProtectedHost(name, config: config) else { return nil }
+        return (match.network.eventName, state.network.servers)
     }
 
     /// A proxy host, or a search-expanded form of a proxy, PAC or upstream host. A name configured exactly keeps its
@@ -1305,7 +1331,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         let what = switch outcome {
         case "answered": "the network's DNS server answered"
         case "silent": "the network's DNS server did not answer either"
-        case "proxy_host": "the network's DNS server was not asked: the name is an upstream proxy's or the PAC file's host"
+        case "proxy_host": "the network's DNS server was not asked: the name is an upstream proxy's or the PAC file's host. "
+            + "If this is your organization's own network, trust it under Settings > DNS > Trusted networks (Trust current network)"
         default: "the network's DNS server was not asked (its circuit is open, or no attempt fits the relay window)"
         }
         guard let suppressed = networkFallbackGate.admit(host: Self.networkResolverLabel, reason: outcome) else {
@@ -1345,6 +1372,30 @@ final class DNSResolutionCore: @unchecked Sendable {
         logger.log(
             answered ? .info : .warning,
             "DNS: upstream proxy host \(name) resolved through the tunnel's servers only; \(what).\(held)",
+            category: .network
+        )
+    }
+
+    private func reportProxyHostViaTrustedNetwork(name: String, network: String, servers: Int, asked: Int, answered: Bool) {
+        let outcome = answered ? "answered" : asked == 0 ? "not_asked" : "silent"
+        guard let suppressed = proxyHostViaTrustedNetworkGate.admit(host: "trusted-network", reason: outcome) else {
+            logger.log(.debug, "DNS: proxy host \(name) asked of trusted network '\(network)' only; \(outcome).", category: .network)
+            return
+        }
+        eventSink?(RuntimeEvent(
+            kind: .routing,
+            event: "dns.proxy_host_via_trusted_network",
+            detail: "name=\(name) network=\(network) servers=\(servers) outcome=\(outcome) suppressed=\(suppressed)"
+        ))
+        let what = switch outcome {
+        case "answered": "its DNS server answered"
+        case "silent": "none of its DNS servers answered, and DoH is not asked for a proxy's own name here"
+        default: "none of its DNS servers could be asked (every circuit is open or the budget is spent)"
+        }
+        let held = suppressed > 0 ? " \(suppressed) more with this outcome were not logged since the last line." : ""
+        logger.log(
+            answered ? .info : .warning,
+            "DNS: upstream proxy or PAC host \(name) resolved through trusted network '\(network)' only; \(what).\(held)",
             category: .network
         )
     }
