@@ -455,7 +455,7 @@ The one surviving match is the orchestrator's internal box. `VPNStatusMonitor`'s
 - **DNS**: forwarder port, DoH providers, manage system DNS
 - **DNS intercept**: `dnsInterceptRules` (pattern, interceptIP, enabled), `transparentProxyEnabled`, `transparentProxyIP`, `transparentProxyPort`
 - **Split DNS from the VPN**: `dnsFollowVPNResolvers` (default on; decision 0044)
-- **Trusted networks**: `dnsTrustedNetworks` (name, enabled, `dnsServers`, `domains`; at most 16; decision 0058). A configuration profile's entries come first at runtime and are never stored here
+- **Trusted networks**: `dnsTrustedNetworks` (name, enabled, `dnsServers`, `domains`, optional `httpsProbe`; at most 16; decision 0058), `dnsImportCiscoTrustedNetworks` (default on), `dnsDismissedNetworks` (fingerprints the trust prompt never offers again; at most 16). A configuration profile's entries and Cisco Secure Client's imported entries come first at runtime and are never stored here
 - **Tunnels**: `tunnelDefinitions` (local port, remote host/port, proxied flag, preset, label), `maxTunnelSessions`, `maxSessionsPerTunnel`
 - **Limits**: max connections, stalled timeout, body buffer limit, connection thresholds
 - **Behavior**: gateway mode, strict mode, auto VPN enable/disable, verbose logging
