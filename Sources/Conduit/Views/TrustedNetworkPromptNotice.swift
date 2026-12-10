@@ -17,6 +17,7 @@ struct TrustedNetworkPromptNotice: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AppState.trustPromptTitle)
                         .font(.callout.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                     if runtime.networkTrust.ciscoMatched {
                         Text(AppState.trustPromptCiscoNote)
                             .font(.callout)
@@ -27,15 +28,16 @@ struct TrustedNetworkPromptNotice: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack(spacing: 8) {
-                Button("Review…") { appState.openTrustReview() }
-                    .help("See this network's DNS servers and domains, and the risk, before you trust it.")
-                Button("Trust") { appState.trustPromptedNetwork() }
-                    .help("Add this network's DNS servers and domains as a trusted network.")
-                Button("Not Now") { appState.deferTrustPrompt() }
-                    .help("Ask again after the network changes.")
-                Button("Never for This Network") { appState.neverPromptForNetwork() }
-                    .help("Do not ask about this network again. Settings > DNS can forget it.")
+            // The popover is too narrow for four buttons in one row, so Never takes a second row there.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    answers
+                    never
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { answers }
+                    never
+                }
             }
             .controlSize(.small)
             .disabled(!appState.controlsEnabled)
@@ -44,5 +46,19 @@ struct TrustedNetworkPromptNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var answers: some View {
+        Button("Review…") { appState.openTrustReview() }
+            .help("See this network's DNS servers and domains, and the risk, before you trust it.")
+        Button("Trust") { appState.trustPromptedNetwork() }
+            .help("Add this network's DNS servers and domains as a trusted network.")
+        Button("Not Now") { appState.deferTrustPrompt() }
+            .help("Ask again after the network changes.")
+    }
+
+    private var never: some View {
+        Button("Never for This Network") { appState.neverPromptForNetwork() }
+            .help("Do not ask about this network again. Settings > DNS can forget it.")
     }
 }
