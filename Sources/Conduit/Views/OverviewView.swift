@@ -19,6 +19,9 @@ struct OverviewView: View {
                 if runtime.systemDNSRecoveryDeclined {
                     SystemDNSRecoveryNotice()
                 }
+                if appState.trustPrompt != nil {
+                    TrustedNetworkPromptNotice()
+                }
                 modules
                 routeCard
                 if showsTelemetry {

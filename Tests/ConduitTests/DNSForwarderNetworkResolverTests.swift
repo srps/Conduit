@@ -282,6 +282,94 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         XCTAssertEqual(events(named: "dns.proxy_host_via_trusted_network").count, 0)
     }
 
+    // MARK: - Trust prompt (decision 0058 item 11)
+
+    private func promptHooks(
+        _ eligibility: TrustSuggestionEligibility, reports: NIOLockedValueBox<[TrustSuggestionTestResult]>
+    ) -> (TrustSuggestionHooks, NIOLockedValueBox<TrustSuggestionGate>) {
+        let gate = NIOLockedValueBox(TrustSuggestionGate(generation: 7))
+        gate.withLockedValue { $0.eligibility = eligibility }
+        let hooks = TrustSuggestionHooks(
+            claim: { gate.withLockedValue { $0.claim() } },
+            report: { generation, result in
+                XCTAssertEqual(generation, 7)
+                reports.withLockedValue { $0.append(result) }
+            }
+        )
+        return (hooks, gate)
+    }
+
+    private func settle(_ reports: NIOLockedValueBox<[TrustSuggestionTestResult]>, count: Int) async throws {
+        for _ in 0..<300 where reports.withLockedValue({ $0.count }) < count {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testARefusedProxyHostSendsOneTestQueryAndItsAnswerReachesNoClientAndNoCache() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let (hooks, _) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
+
+        let first = try await rawReply("proxy.corp.example", port: port)
+        try await settle(reports, count: 1)
+        XCTAssertEqual(first.map(DNSWireFormat.extractRCode), 2, "the client is refused, as decision 0050 item 8 says")
+        XCTAssertNil(first.flatMap(DNSWireFormat.firstIPv4Answer), "the test's answer never reaches the client")
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.knows])
+        XCTAssertEqual(network.queryCount("proxy.corp.example"), 1, "one test query to the network's server")
+
+        for txID: UInt16 in [0x5D30, 0x5D31] {
+            let again = try await rawReply("proxy.corp.example", port: port, txID: txID)
+            XCTAssertEqual(again.map(DNSWireFormat.extractRCode), 2, "still refused: the test answer was not cached")
+            XCTAssertNil(again.flatMap(DNSWireFormat.firstIPv4Answer))
+        }
+        let pac = try await rawReply("pac.corp.example", port: port)
+        XCTAssertEqual(pac.map(DNSWireFormat.extractRCode), 2)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(network.totalQueries, 1, "never a second test in the same network change")
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.knows])
+    }
+
+    func testAServerThatDoesNotAnswerReportsNoAnswer() async throws {
+        let silent = try await silentServer()
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let (hooks, _) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: silent.port, trustSuggestion: hooks, configure: corpConfig)
+
+        _ = try await rawReply("proxy.corp.example", port: port)
+        try await settle(reports, count: 1)
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.noAnswer])
+        XCTAssertEqual(silent.received, 1)
+    }
+
+    func testASuppressedNetworkIsNeverAskedAndIsReportedOnce() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let (hooks, _) = promptHooks(.suppressed, reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
+
+        _ = try await rawReply("proxy.corp.example", port: port)
+        _ = try await rawReply("proxy.corp.example", port: port, txID: 0x5D40)
+        try await settle(reports, count: 1)
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.suppressed])
+        XCTAssertEqual(network.totalQueries, 0)
+    }
+
+    func testAPublicNameNeverTriggersATest() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let (hooks, gate) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
+
+        _ = try await SplitDNSProbe.resolve("www.example.com", port: port)
+        XCTAssertFalse(gate.withLockedValue { $0.claimed }, "only a refused credential host claims the test")
+        XCTAssertEqual(reports.withLockedValue { $0 }, [])
+    }
+
     func testPushedServersInUseKeepDecision0051OnATrustedNetwork() async throws {
         trustedMatch.withLockedValue { $0 = Self.office }
         let network = try await networkDNS(answering: true)
@@ -471,6 +559,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         networkResolverTimeout: TimeAmount = .milliseconds(300),
         lookupWindow: TimeAmount? = nil,
         proxyHosts: (@Sendable () -> ProxyHostNames)? = nil,
+        trustSuggestion: TrustSuggestionHooks? = nil,
         configure: (inout ProxyConfig) -> Void = { _ in }
     ) async throws -> Int {
         var config = ProxyConfig.testFixture()
@@ -505,6 +594,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
                     match: trusted.withLockedValue { $0 }
                 )
             },
+            trustSuggestion: trustSuggestion,
             proxyHostsProvider: proxyHosts,
             onResolutionRecovered: { recovery in recoveries.withLockedValue { $0.append(recovery) } },
             tuning: tuning,

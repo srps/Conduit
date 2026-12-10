@@ -297,6 +297,7 @@ package struct ControlDetectedSplitDNS: Sendable, Equatable {
 
 package enum ControlTrustedNetworkSource: String, Codable, Sendable, Equatable, CaseIterable {
     case managed
+    case cisco
     case user
 }
 
@@ -312,12 +313,21 @@ package struct ControlNetworkTrust: Sendable, Equatable {
     package var domains: [String]
     package var matchedID: UUID?
     package var matchedSource: ControlTrustedNetworkSource?
+    /// The trust prompt is up: this network's DNS server knows a proxy's name (decision 0058 item 11).
+    package var suggested: Bool
+    /// An imported Cisco Secure Client entry without a pin matches this network.
+    package var ciscoMatched: Bool
 
-    package init(servers: [String], domains: [String], matchedID: UUID?, matchedSource: ControlTrustedNetworkSource?) {
+    package init(
+        servers: [String], domains: [String], matchedID: UUID?, matchedSource: ControlTrustedNetworkSource?,
+        suggested: Bool = false, ciscoMatched: Bool = false
+    ) {
         self.servers = servers
         self.domains = domains
         self.matchedID = matchedID
         self.matchedSource = matchedSource
+        self.suggested = suggested
+        self.ciscoMatched = ciscoMatched
     }
 
     package var isWithinCaps: Bool {

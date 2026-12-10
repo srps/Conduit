@@ -250,7 +250,16 @@ struct DNSSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(managed.entries) { entry in
-                trustedNetworkSummary(entry, matched: trust.matchedSource == .managed && trust.matchedID == entry.id)
+                trustedNetworkSummary(
+                    entry, source: "Managed by your organization",
+                    matched: trust.matchedSource == .managed && trust.matchedID == entry.id
+                )
+            }
+            ForEach(appState.importedTrustedNetworks.entries) { entry in
+                trustedNetworkSummary(
+                    entry, source: "From Cisco Secure Client (\(entry.name))",
+                    matched: trust.matchedSource == .cisco && trust.matchedID == entry.id
+                )
             }
             ForEach($appState.config.dnsTrustedNetworks) { $entry in
                 trustedNetworkRow(
@@ -283,26 +292,52 @@ struct DNSSettingsView: View {
             if managed.dropped > 0 {
                 SettingsNote("Your organization's configuration profile has \(managed.dropped) trusted network(s) Conduit cannot use.")
             }
+            Toggle("Import Cisco Secure Client trusted networks", isOn: $appState.config.dnsImportCiscoTrustedNetworks)
+                .disabled(managed.importsCisco != nil)
+                .help("Read the trusted network detection settings from Cisco Secure Client's VPN profiles. An imported network "
+                    + "is trusted only when its profile pins an HTTPS server's certificate and that server presents it.")
+            if let forced = managed.importsCisco {
+                SettingsNote("Your organization's configuration profile turns this import \(forced ? "on" : "off").")
+            }
+            if appState.importedTrustedNetworks.dropped > 0 {
+                SettingsNote("Cisco Secure Client has \(appState.importedTrustedNetworks.dropped) profile(s) Conduit cannot use.")
+            }
+            HStack {
+                Button("Forget Dismissed Networks") { appState.forgetDismissedNetworks() }
+                    .disabled(appState.config.dnsDismissedNetworks.isEmpty)
+                    .help("Ask again about the networks you answered Never for This Network.")
+                if !appState.config.dnsDismissedNetworks.isEmpty {
+                    Text("\(appState.config.dnsDismissedNetworks.count) dismissed").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
         } header: {
             Text("Trusted Networks")
         } footer: {
-            SettingsNote("On a trusted network, with no VPN connected, the upstream proxies' and the PAC file's names are asked of the network's own DNS servers instead of being refused. Trust only your organization's own network: a network that copies its DNS servers and domains would be trusted too. A network matches when every DNS server it reports is listed and, if domains are listed, it reports one of them.")
+            SettingsNote("On a trusted network, with no VPN connected, the upstream proxies' and the PAC file's names are asked of the network's own DNS servers instead of being refused. Trust only your organization's own network: a network that copies its DNS servers and domains would be trusted too, unless the entry has an HTTPS probe. A network matches when every DNS server it reports is listed and, if domains are listed, it reports one of them; *.corp.example matches any name under corp.example. With an HTTPS probe, the network is trusted only once that server, reached directly, presents a certificate with one of the listed SHA-256 hashes.")
         }
         .onAppear { appState.refreshManagedTrustedNetworks() }
     }
 
-    private func trustedNetworkSummary(_ entry: TrustedNetwork, matched: Bool) -> some View {
+    private func trustedNetworkSummary(_ entry: TrustedNetwork, source: String, matched: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(entry.name).font(.body.weight(.medium))
                 if matched { Text("This network").font(.caption).foregroundStyle(.green) }
                 if !entry.enabled { Text("Disabled").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Text("Managed by your organization").font(.caption).foregroundStyle(.secondary)
+                Text(source).font(.caption).foregroundStyle(.secondary)
             }
             Text((entry.dnsServers + entry.domains).joined(separator: ", "))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
+            if let probe = entry.httpsProbe {
+                Text("HTTPS probe: \(probe.host):\(probe.port), \(probe.certificateSHA256.count) pinned certificate(s)")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if source.hasPrefix("From Cisco") {
+                Text("No pinned HTTPS server: never trusted on its own, only mentioned when Conduit asks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(10)
         .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -346,12 +381,48 @@ struct DNSSettingsView: View {
                     .labelsHidden()
                     .accessibilityLabel("Trusted network domains")
             }
+            LabeledContent("HTTPS Probe") {
+                HStack {
+                    TextField("Host", text: probeBinding(entry, \.host), prompt: Text("Optional, e.g. tnd.corp.example"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .accessibilityLabel("Trusted network HTTPS probe host")
+                    TextField("Port", value: probeBinding(entry, \.port), format: .number.grouping(.never))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 64)
+                        .accessibilityLabel("Trusted network HTTPS probe port")
+                }
+            }
+            if entry.wrappedValue.httpsProbe != nil {
+                LabeledContent("Certificate SHA-256") {
+                    TextField("Certificate SHA-256", text: listBinding(probeBinding(entry, \.certificateSHA256),
+                                                                       normalize: TrustedNetworkProbe.normalizedPin),
+                              prompt: Text("The leaf certificate's SHA-256, up to 4, comma-separated"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .accessibilityLabel("Trusted network HTTPS probe certificate hashes")
+                }
+            }
             if let problem {
                 FieldProblem(message: "This trusted network cannot be used: \(problem).")
             }
         }
         .padding(10)
         .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// One field of the entry's probe. Editing it adds a probe; a probe whose host and pins are cleared is removed.
+    private func probeBinding<Value>(_ entry: Binding<TrustedNetwork>, _ field: WritableKeyPath<TrustedNetworkProbe, Value>) -> Binding<Value> {
+        Binding(
+            get: { (entry.wrappedValue.httpsProbe ?? TrustedNetworkProbe(host: "", certificateSHA256: []))[keyPath: field] },
+            set: { value in
+                var probe = entry.wrappedValue.httpsProbe ?? TrustedNetworkProbe(host: "", certificateSHA256: [])
+                probe[keyPath: field] = value
+                probe.host = TrustedNetwork.normalizedDomain(probe.host)
+                entry.wrappedValue.httpsProbe = probe.host.isEmpty && probe.certificateSHA256.isEmpty ? nil : probe
+            }
+        )
     }
 
     private func listBinding(_ list: Binding<[String]>, normalize: @escaping (String) -> String = { $0 }) -> Binding<String> {

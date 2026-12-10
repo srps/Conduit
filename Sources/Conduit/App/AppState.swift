@@ -64,6 +64,10 @@ final class AppState: ObservableObject {
     @Published private(set) var dnsTest: DNSTest = .idle
     /// A configuration profile's trusted networks, read-only here (decision 0058). Read again each time DNS settings appear.
     @Published private(set) var managedTrustedNetworks = ManagedTrustedNetworks.none
+    /// Cisco Secure Client's trusted networks, read-only here (decision 0058 item 10). Read with the profile's.
+    @Published private(set) var importedTrustedNetworks = ImportedTrustedNetworks.none
+    /// The network the trust prompt was answered Not now on. It stays hidden there until the network changes.
+    @Published private(set) var trustPromptDeferred: NetworkFingerprint?
 
     let runtime = RuntimePresentationAdapter()
     let logStore: AppLogStore
@@ -124,6 +128,7 @@ final class AppState: ObservableObject {
     /// The DNS module's last observed error while it ran, for the degraded notification's transition.
     private var lastDNSError: String?
     private var lastSnapshotDeclinedSystemDNSRecovery = false
+    private var lastSnapshotSuggestedTrust = false
     /// One explicit reload at a time; a second request while one runs is refused with a message.
     private(set) var reloading = false
     /// The login item refused the last registration; the next verified Settings save or successful proxy Start tries again.
@@ -888,6 +893,77 @@ final class AppState: ObservableObject {
     func refreshManagedTrustedNetworks() {
         let managed = ManagedTrustedNetworksReader.read(composition.effects.managedPreferences)
         if managed != managedTrustedNetworks { managedTrustedNetworks = managed }
+        let directory = composition.effects.ciscoProfiles
+        let imported = importsCiscoTrustedNetworks
+            ? CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory) : .none
+        if imported != importedTrustedNetworks { importedTrustedNetworks = imported }
+    }
+
+    /// The profile's `ImportCiscoTrustedNetworks` wins over the setting, as the runtime decides it.
+    var importsCiscoTrustedNetworks: Bool {
+        managedTrustedNetworks.importsCisco ?? config.dns.importCiscoTrustedNetworks
+    }
+
+    // MARK: - Trust prompt (decision 0058 item 11)
+
+    /// The network the trust prompt asks about now: the runtime raised it, and it was not answered Not now.
+    var trustPrompt: NetworkFingerprint? {
+        let trust = runtime.networkTrust
+        let network = NetworkFingerprint(servers: trust.servers, domains: trust.domains)
+        guard trust.suggested, trust.matchedID == nil, !network.servers.isEmpty, trustPromptDeferred != network else { return nil }
+        return network
+    }
+
+    static let trustPromptTitle = "This network's DNS knows your proxies. Trust it?"
+    static let trustPromptCiscoNote = "Cisco Secure Client marks this network as trusted."
+    static let trustPromptBody = "Conduit refused to ask this network for your proxies' names, because a network that copies "
+        + "these DNS servers would be trusted too. Trust it only if it is your organization's own network."
+
+    /// Trust: a user entry from the live fingerprint, saved now.
+    func trustPromptedNetwork() {
+        guard let network = trustPrompt, let entry = TrustedNetwork.trusting(network),
+              config.dnsTrustedNetworks.count < TrustedNetwork.maximumEntries else { return }
+        config.dnsTrustedNetworks.append(entry)
+        saveConfig()
+    }
+
+    /// Not now: hidden until the network changes. Nothing is saved.
+    func deferTrustPrompt() {
+        guard let network = trustPrompt else { return }
+        trustPromptDeferred = network
+        record(RuntimeEvent(kind: .routing, event: "dns.trusted_network_suggested", detail: trustPromptDetail(network, outcome: "dismissed")))
+    }
+
+    /// Never for this network: saved in the dismissed list, which the runtime reads and Settings can clear.
+    func neverPromptForNetwork() {
+        guard let network = trustPrompt else { return }
+        config.dnsDismissedNetworks = TrustedNetworks.dismissing(network, in: config.dnsDismissedNetworks)
+        saveConfig()
+    }
+
+    func forgetDismissedNetworks() {
+        guard !config.dnsDismissedNetworks.isEmpty else { return }
+        config.dnsDismissedNetworks = []
+        saveConfig()
+    }
+
+    private func trustPromptDetail(_ network: NetworkFingerprint, outcome: String) -> String {
+        "servers=\(network.servers.count) domains=\(network.domains.count) "
+            + "cisco=\(runtime.networkTrust.ciscoMatched ? "matched" : "none") outcome=\(outcome)"
+    }
+
+    private func observeTrustPrompt(_ snapshot: ControlRuntimeSnapshot) {
+        let trust = snapshot.networkTrust
+        if let deferred = trustPromptDeferred, deferred != NetworkFingerprint(servers: trust.servers, domains: trust.domains) {
+            trustPromptDeferred = nil
+        }
+        if trust.suggested, !lastSnapshotSuggestedTrust {
+            notificationManager.post(
+                title: Self.trustPromptTitle,
+                body: trust.ciscoMatched ? "\(Self.trustPromptCiscoNote) Open Conduit to answer." : "Open Conduit to answer."
+            )
+        }
+        lastSnapshotSuggestedTrust = trust.suggested
     }
 
     func testDNS() {
@@ -1160,6 +1236,7 @@ final class AppState: ObservableObject {
             notificationManager.post(title: Self.systemDNSRecoveryDeclinedTitle, body: Self.systemDNSRecoveryDeclinedBody)
         }
         lastSnapshotDeclinedSystemDNSRecovery = snapshot.systemDNSRecoveryDeclined
+        observeTrustPrompt(snapshot)
     }
 
     /// Typed recovery events classify the generic notifications; no event is paired with a snapshot.

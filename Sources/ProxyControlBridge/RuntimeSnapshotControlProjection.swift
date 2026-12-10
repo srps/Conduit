@@ -91,7 +91,14 @@ package enum RuntimeSnapshotControlProjection {
     static func networkTrust(_ display: NetworkTrustDisplay) -> ControlNetworkTrust {
         ControlNetworkTrust(
             servers: display.network.servers, domains: display.network.domains, matchedID: display.matchedID,
-            matchedSource: display.matchedSource.map { $0 == .managed ? .managed : .user }
+            matchedSource: display.matchedSource.map { source -> ControlTrustedNetworkSource in
+                switch source {
+                case .managed: .managed
+                case .cisco: .cisco
+                case .user: .user
+                }
+            },
+            suggested: display.suggested, ciscoMatched: display.importedUnpinnedMatch
         )
     }
 

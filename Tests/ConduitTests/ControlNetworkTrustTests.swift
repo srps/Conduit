@@ -42,6 +42,38 @@ final class ControlNetworkTrustTests: XCTestCase {
         XCTAssertLessThan(encoded.count - (try RuntimeWireSize.bytes(of: empty)), RuntimeServiceProfile.latestSnapshotBytes / 16)
     }
 
+    @RuntimeActor func testThePromptAndTheCiscoMatchRoundTripAndAreAbsentWhenFalse() async throws {
+        let stamp = ControlRuntimeStamp(
+            incarnation: RuntimeServiceFixtures.incarnation(1),
+            presentationRevision: try XCTUnwrap(ControlPresentationRevision(rawValue: 9)),
+            configRevision: try XCTUnwrap(ControlConfigRevision(rawValue: 2)),
+            lifecycleRevision: try XCTUnwrap(ControlLifecycleRevision(rawValue: 5))
+        )
+        var kernel = ProxyOrchestratorSnapshot(tunnelDNSOverrideStatus: .notNeeded)
+        let id = UUID()
+        kernel.networkTrust = NetworkTrustDisplay(
+            network: NetworkFingerprint(servers: ["192.0.2.53"], domains: ["corp.example"]), matchedID: id, matchedSource: .cisco
+        )
+        let plain = try RuntimeSnapshotControlProjection.snapshot(
+            kernel, stamp: stamp, profileName: "Work", collectionRevisions: ControlCollectionRevisions()
+        )
+        XCTAssertEqual(plain.networkTrust.matchedSource, .cisco)
+        let plainText = String(decoding: try RuntimeWireSize.encode(plain), as: UTF8.self)
+        XCTAssertFalse(plainText.contains("suggested") || plainText.contains("ciscoMatched"), "false is absent")
+
+        kernel.networkTrust.matchedID = nil
+        kernel.networkTrust.matchedSource = nil
+        kernel.networkTrust.suggested = true
+        kernel.networkTrust.importedUnpinnedMatch = true
+        let prompt = try RuntimeSnapshotControlProjection.snapshot(
+            kernel, stamp: stamp, profileName: "Work", collectionRevisions: ControlCollectionRevisions()
+        )
+        XCTAssertEqual(prompt.networkTrust.suggested, true)
+        XCTAssertEqual(prompt.networkTrust.ciscoMatched, true)
+        let encoded = try RuntimeWireSize.encode(prompt)
+        XCTAssertEqual(try ControlRuntimeCodec.makeDecoder().decode(ControlRuntimeSnapshot.self, from: encoded), prompt)
+    }
+
     func testAFingerprintPastItsCapsIsRefused() {
         let over = ControlNetworkTrust(servers: (0..<5).map { "10.0.0.\($0)" }, domains: [], matchedID: nil, matchedSource: nil)
         XCTAssertThrowsError(try JSONEncoder().encode(over))

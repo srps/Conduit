@@ -66,6 +66,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
     private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
+    private let trustSuggestion: TrustSuggestionHooks?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
     private let doHRoute: @Sendable () -> DoHRoute
@@ -110,6 +111,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         // The split-DNS table each query consults. Nil reads the manual entries from `configProvider`.
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
         networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
+        // The trust prompt's test query when decision 0050 item 8 refuses a credential host (decision 0058 item 11).
+        trustSuggestion: TrustSuggestionHooks? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
         // Called at most once per path, from any thread.
         onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)? = nil,
@@ -131,6 +134,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         self.configProvider = configProvider
         self.splitDNSProvider = splitDNSProvider
         self.networkResolverProvider = networkResolverProvider
+        self.trustSuggestion = trustSuggestion
         self.proxyHostsProvider = proxyHostsProvider
         self.onResolutionRecovered = onResolutionRecovered
         self.doHRoute = doHRoute
@@ -205,6 +209,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             configProvider: configProvider,
             splitDNSProvider: splitDNSProvider,
             networkResolverProvider: networkResolverProvider,
+            trustSuggestion: trustSuggestion,
             proxyHostsProvider: proxyHostsProvider,
             onResolutionRecovered: onResolutionRecovered,
             doHRoute: doHRoute,
@@ -596,6 +601,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
     private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
+    private let trustSuggestion: TrustSuggestionHooks?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
     private let doHRoute: @Sendable () -> DoHRoute
@@ -708,6 +714,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         configProvider: @escaping () -> ProxyConfig,
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
         networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
+        // The trust prompt's test query when decision 0050 item 8 refuses a credential host (decision 0058 item 11).
+        trustSuggestion: TrustSuggestionHooks? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
         onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)? = nil,
         doHRoute: @escaping @Sendable () -> DoHRoute,
@@ -724,6 +732,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         self.configProvider = configProvider
         self.splitDNSProvider = splitDNSProvider
         self.networkResolverProvider = networkResolverProvider
+        self.trustSuggestion = trustSuggestion
         self.proxyHostsProvider = proxyHostsProvider
         self.onResolutionRecovered = onResolutionRecovered
         self.doHRoute = doHRoute
@@ -1286,6 +1295,7 @@ final class DNSResolutionCore: @unchecked Sendable {
               let servers = networkResolverProvider?().network.servers, !servers.isEmpty else { return nil }
         if isProtectedHost(name, config: config) {
             reportNetworkResolverFallback(name: name, servers: servers.count, outcome: "proxy_host")
+            testWhetherTheNetworkKnows(name)
             return nil
         }
         let remaining = tuning.lookupWindow - (NIODeadline.now() - began)
@@ -1300,6 +1310,32 @@ final class DNSResolutionCore: @unchecked Sendable {
         let outcome = attempt.response != nil ? "answered" : attempt.asked.isEmpty ? "not_asked" : "silent"
         reportNetworkResolverFallback(name: name, servers: servers.count, outcome: outcome)
         return attempt.response
+    }
+
+    /// The trust prompt's test query (decision 0058 item 11): when this network change's one claim is free, asks the
+    /// network's first server once whether it knows `name`, off the refused lookup, and reports only whether the answer
+    /// was NOERROR with an address. The answer is discarded: it is never cached and never reaches a client, which has
+    /// already been refused.
+    private func testWhetherTheNetworkKnows(_ name: String) {
+        guard let hooks = trustSuggestion else { return }
+        switch hooks.claim() {
+        case .none:
+            return
+        case .suppressed(let generation):
+            hooks.report(generation, .suppressed)
+        case .test(let generation, let servers):
+            let query = DNSWireFormat.buildQuery(domain: name, txID: UInt16.random(in: 1 ... .max))
+            Task.detached { [self] in
+                let attempt = await askInternalServers(
+                    servers, query: query, timeout: tuning.networkResolverTimeout, askingAtMost: 1,
+                    label: Self.networkResolverLabel
+                )
+                let knows = attempt.response.map {
+                    DNSWireFormat.extractRCode(from: $0) == 0 && DNSWireFormat.firstIPv4Answer(in: $0) != nil
+                } ?? false
+                hooks.report(generation, knows ? .knows : .noAnswer)
+            }
+        }
     }
 
     /// The matched trusted network's name and servers, when `name` is a credential host to ask them for (decision 0058):

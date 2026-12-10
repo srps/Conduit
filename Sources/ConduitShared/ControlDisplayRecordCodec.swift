@@ -115,7 +115,7 @@ extension ControlRuntimeSnapshot {
 /// Refuses a value past its caps on encode and on decode. The reader that builds it never exceeds them.
 extension ControlNetworkTrust: Codable {
     private enum CodingKeys: String, CodingKey {
-        case servers, domains, matchedID, matchedSource
+        case servers, domains, matchedID, matchedSource, suggested, ciscoMatched
     }
 
     package init(from decoder: any Decoder) throws {
@@ -124,6 +124,8 @@ extension ControlNetworkTrust: Codable {
         domains = try container.decode([String].self, forKey: .domains)
         matchedID = try container.decodeIfPresent(UUID.self, forKey: .matchedID)
         matchedSource = try container.decodeIfPresent(ControlTrustedNetworkSource.self, forKey: .matchedSource)
+        suggested = try container.decodeIfPresent(Bool.self, forKey: .suggested) ?? false
+        ciscoMatched = try container.decodeIfPresent(Bool.self, forKey: .ciscoMatched) ?? false
         guard isWithinCaps else {
             throw DecodingError.dataCorruptedError(
                 forKey: .servers, in: container, debugDescription: "a network fingerprint past its caps"
@@ -142,6 +144,8 @@ extension ControlNetworkTrust: Codable {
         try container.encode(domains, forKey: .domains)
         try container.encodeIfPresent(matchedID, forKey: .matchedID)
         try container.encodeIfPresent(matchedSource, forKey: .matchedSource)
+        if suggested { try container.encode(true, forKey: .suggested) }
+        if ciscoMatched { try container.encode(true, forKey: .ciscoMatched) }
     }
 }
 
