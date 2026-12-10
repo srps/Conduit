@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>PayloadContent</key>
+    <array>
+        <dict>
+            <key>PayloadType</key>
+            <string>io.github.srps.Conduit</string>
+            <key>PayloadIdentifier</key>
+            <string>io.github.srps.Conduit.trusted-networks</string>
+            <key>PayloadUUID</key>
+            <string>00000000-0000-4000-8000-000000000001</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+            <key>PayloadDisplayName</key>
+            <string>Conduit trusted networks</string>
+            <key>TrustedNetworks</key>
+            <array>
+                <dict>
+                    <key>Name</key>
+                    <string>Office</string>
+                    <key>DNSServers</key>
+                    <array>
+                        <string>10.0.0.53</string>
+                        <string>10.0.1.53</string>
+                    </array>
+                    <key>Domains</key>
+                    <array>
+                        <string>corp.example</string>
+                    </array>
+                    <key>Enabled</key>
+                    <true/>
+                </dict>
+            </array>
+            <key>AllowUserTrustedNetworks</key>
+            <true/>
+        </dict>
+    </array>
+    <key>PayloadType</key>
+    <string>Configuration</string>
+    <key>PayloadIdentifier</key>
+    <string>io.github.srps.Conduit.profile</string>
+    <key>PayloadUUID</key>
+    <string>00000000-0000-4000-8000-000000000002</string>
+    <key>PayloadVersion</key>
+    <integer>1</integer>
+    <key>PayloadDisplayName</key>
+    <string>Conduit</string>
+    <key>PayloadScope</key>
+    <string>System</string>
+</dict>
+</plist>

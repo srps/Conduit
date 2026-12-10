@@ -1,0 +1,51 @@
+{
+  "title": "Conduit (io.github.srps.Conduit)",
+  "description": "Trusted networks whose own DNS servers Conduit may ask for the proxies' and the PAC file's names without the VPN (decision 0058).",
+  "properties": {
+    "TrustedNetworks": {
+      "title": "Trusted networks",
+      "description": "At most 16. They come before the user's own entries and are read-only in Settings.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "title": "Trusted network",
+        "properties": {
+          "Name": {
+            "title": "Name",
+            "description": "Shown in Settings and in events.",
+            "type": "string",
+            "minLength": 1
+          },
+          "DNSServers": {
+            "title": "DNS servers",
+            "description": "IP addresses. Every DNS server the network reports must be listed.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": { "type": "string" }
+          },
+          "Domains": {
+            "title": "Domains",
+            "description": "Optional. When set, the network must report one of these as its domain or a search domain.",
+            "type": "array",
+            "maxItems": 8,
+            "items": { "type": "string" }
+          },
+          "Enabled": {
+            "title": "Enabled",
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": ["Name", "DNSServers"]
+      }
+    },
+    "AllowUserTrustedNetworks": {
+      "title": "Allow users' own trusted networks",
+      "description": "When off, the user's own entries are ignored and Settings cannot add them.",
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

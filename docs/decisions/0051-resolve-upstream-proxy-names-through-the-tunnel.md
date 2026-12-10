@@ -68,3 +68,4 @@ Does not prove: behaviour on a real full-tunnel VPN through a real flap, that `g
 
 - Whether a proxy host under a split-DNS rule should also skip the 0043 DoH fallback while pushed servers are in use. Its rule already asks every server, so only the DoH timeout after total silence is at stake.
 - Whether the PAC host, which Conduit also resolves itself, belongs in the set.
+- Off the tunnel, see decision [0058](0058-trust-a-named-network-for-the-proxies-names.md): the same names asked of a trusted network's servers.
