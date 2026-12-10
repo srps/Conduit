@@ -142,7 +142,9 @@ final class ProxyOrchestratorNetworkTrustTests: XCTestCase {
         XCTAssertTrue(orchestrator.applyNetworkFingerprint(office))
         XCTAssertFalse(orchestrator.applyNetworkFingerprint(office), "the same reading changes nothing")
         XCTAssertEqual(orchestrator.networkTrust.match?.network.name, "Office LAN")
-        XCTAssertEqual(orchestrator.snapshot.networkTrust, NetworkTrustDisplay(network: office, matchedName: "Office LAN", matchedSource: .user))
+        XCTAssertEqual(orchestrator.snapshot.networkTrust, NetworkTrustDisplay(
+            network: office, matchedID: orchestrator.config.dns.trustedNetworks[0].id, matchedSource: .user
+        ))
 
         orchestrator.applyManagedTrustedNetworks(ManagedTrustedNetworks(
             entries: [TrustedNetwork(name: "Corp", dnsServers: ["10.0.0.53"])], dropped: 1, allowsUserEntries: true

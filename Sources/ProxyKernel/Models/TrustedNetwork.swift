@@ -58,6 +58,17 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         return nil
     }
 
+    /// An entry that trusts `network` as it reads now, for Settings' Trust current network. Named for the network's
+    /// first domain, else its first server; nil when the network reports no server.
+    package static func trusting(_ network: NetworkFingerprint) -> TrustedNetwork? {
+        guard let first = network.servers.first else { return nil }
+        return TrustedNetwork(
+            name: network.domains.first ?? "Network \(first)",
+            dnsServers: Array(network.servers.prefix(maximumServers)),
+            domains: Array(network.domains.prefix(maximumDomains))
+        )
+    }
+
     /// The name as an event field carries it: one token, so a `key=value` reader splitting on spaces keeps it whole.
     /// Whitespace and `=` become `_`, and it is cut to 64 characters.
     package var eventName: String {
@@ -160,18 +171,19 @@ package struct NetworkTrustState: Hashable, Sendable {
 /// the field existed.
 package struct NetworkTrustDisplay: Hashable, Sendable, Codable {
     package var network: NetworkFingerprint
-    package var matchedName: String?
+    /// The matched entry's identity, which Settings looks up in its own lists; never its name, which is display text.
+    package var matchedID: UUID?
     package var matchedSource: TrustedNetworkSource?
 
-    package static let none = NetworkTrustDisplay(network: .none, matchedName: nil, matchedSource: nil)
+    package static let none = NetworkTrustDisplay(network: .none, matchedID: nil, matchedSource: nil)
 
-    package init(network: NetworkFingerprint, matchedName: String?, matchedSource: TrustedNetworkSource?) {
+    package init(network: NetworkFingerprint, matchedID: UUID?, matchedSource: TrustedNetworkSource?) {
         self.network = network
-        self.matchedName = matchedName
+        self.matchedID = matchedID
         self.matchedSource = matchedSource
     }
 
     package init(_ state: NetworkTrustState) {
-        self.init(network: state.network, matchedName: state.match?.network.name, matchedSource: state.match?.source)
+        self.init(network: state.network, matchedID: state.match?.network.id, matchedSource: state.match?.source)
     }
 }

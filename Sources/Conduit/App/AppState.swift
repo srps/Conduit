@@ -62,6 +62,8 @@ final class AppState: ObservableObject {
     /// and Quit stay available. Cleared when the configuration draft is saved.
     @Published private(set) var activationHeld: String?
     @Published private(set) var dnsTest: DNSTest = .idle
+    /// A configuration profile's trusted networks, read-only here (decision 0058). Read again each time DNS settings appear.
+    @Published private(set) var managedTrustedNetworks = ManagedTrustedNetworks.none
 
     let runtime = RuntimePresentationAdapter()
     let logStore: AppLogStore
@@ -882,6 +884,11 @@ final class AppState: ObservableObject {
     }
 
     var canTestDNS: Bool { controlsEnabled && DNSTest.probes(in: runtime.dnsRunState) && !dnsTest.isTesting }
+
+    func refreshManagedTrustedNetworks() {
+        let managed = ManagedTrustedNetworksReader.read(composition.effects.managedPreferences)
+        if managed != managedTrustedNetworks { managedTrustedNetworks = managed }
+    }
 
     func testDNS() {
         guard canTestDNS else { return }

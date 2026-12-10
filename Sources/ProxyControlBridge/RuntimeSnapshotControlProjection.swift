@@ -66,6 +66,7 @@ package enum RuntimeSnapshotControlProjection {
             collections: try collections(snapshot, revisions: collectionRevisions),
             appliedState: .unavailable(.pendingAppliedStateSlice),
             detectedSplitDNS: detectedSplitDNS(snapshot.detectedSplitDNS),
+            networkTrust: networkTrust(snapshot.networkTrust),
             displayNotices: notices.canonicalNotices
         )
     }
@@ -83,6 +84,14 @@ package enum RuntimeSnapshotControlProjection {
             rows: display.rows.map {
                 ControlDetectedSplitDNSRow(interface: $0.interface, domains: $0.domains, servers: $0.servers)
             }
+        )
+    }
+
+    /// The network's fingerprint as the platform boundary validated it, and the matched entry by identity.
+    static func networkTrust(_ display: NetworkTrustDisplay) -> ControlNetworkTrust {
+        ControlNetworkTrust(
+            servers: display.network.servers, domains: display.network.domains, matchedID: display.matchedID,
+            matchedSource: display.matchedSource.map { $0 == .managed ? .managed : .user }
         )
     }
 

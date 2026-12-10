@@ -73,6 +73,8 @@ struct DNSSettingsView: View {
                 Text("Split DNS")
             }
 
+            trustedNetworksSection
+
             Section {
                 Toggle(isOn: $appState.platformConfig.manageSystemDNS) {
                     HStack(spacing: 4) {
@@ -227,6 +229,138 @@ struct DNSSettingsView: View {
                 entry.wrappedValue.servers = value
                     .split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+        )
+    }
+
+    // MARK: - Trusted networks (decision 0058)
+
+    private var trustedNetworksSection: some View {
+        let managed = appState.managedTrustedNetworks
+        let trust = runtime.networkTrust
+        let network = NetworkFingerprint(servers: trust.servers, domains: trust.domains)
+        return Section {
+            LabeledContent("This network") {
+                Text(network.servers.isEmpty
+                    ? "No DNS servers reported"
+                    : (network.servers + network.domains).joined(separator: ", "))
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(managed.entries) { entry in
+                trustedNetworkSummary(entry, matched: trust.matchedSource == .managed && trust.matchedID == entry.id)
+            }
+            ForEach($appState.config.dnsTrustedNetworks) { $entry in
+                trustedNetworkRow(
+                    $entry,
+                    matched: trust.matchedSource == .user && trust.matchedID == entry.id,
+                    duplicate: managed.entries.contains {
+                        Set($0.dnsServers) == Set(entry.dnsServers) && Set($0.domains) == Set(entry.domains)
+                    },
+                    ignored: !managed.allowsUserEntries
+                )
+            }
+            HStack(spacing: 8) {
+                Button("Trust Current Network") {
+                    if let entry = TrustedNetwork.trusting(network) {
+                        appState.config.dnsTrustedNetworks.append(entry)
+                    }
+                }
+                .disabled(!managed.allowsUserEntries || network.servers.isEmpty
+                    || appState.config.dnsTrustedNetworks.count >= TrustedNetwork.maximumEntries)
+                .help("Add an entry for the DNS servers and domains this network reports now.")
+                Button("Add Trusted Network") {
+                    appState.config.dnsTrustedNetworks.append(TrustedNetwork(name: "", dnsServers: []))
+                }
+                .disabled(!managed.allowsUserEntries || appState.config.dnsTrustedNetworks.count >= TrustedNetwork.maximumEntries)
+                Spacer()
+            }
+            if !managed.allowsUserEntries {
+                SettingsNote("Your organization's configuration profile does not allow your own trusted networks. Only its entries are used.")
+            }
+            if managed.dropped > 0 {
+                SettingsNote("Your organization's configuration profile has \(managed.dropped) trusted network(s) Conduit cannot use.")
+            }
+        } header: {
+            Text("Trusted Networks")
+        } footer: {
+            SettingsNote("On a trusted network, with no VPN connected, the upstream proxies' and the PAC file's names are asked of the network's own DNS servers instead of being refused. Trust only your organization's own network: a network that copies its DNS servers and domains would be trusted too. A network matches when every DNS server it reports is listed and, if domains are listed, it reports one of them.")
+        }
+        .onAppear { appState.refreshManagedTrustedNetworks() }
+    }
+
+    private func trustedNetworkSummary(_ entry: TrustedNetwork, matched: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(entry.name).font(.body.weight(.medium))
+                if matched { Text("This network").font(.caption).foregroundStyle(.green) }
+                if !entry.enabled { Text("Disabled").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                Text("Managed by your organization").font(.caption).foregroundStyle(.secondary)
+            }
+            Text((entry.dnsServers + entry.domains).joined(separator: ", "))
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func trustedNetworkRow(_ entry: Binding<TrustedNetwork>, matched: Bool, duplicate: Bool, ignored: Bool) -> some View {
+        let problem = entry.wrappedValue.name.isEmpty && entry.wrappedValue.dnsServers.isEmpty ? nil : entry.wrappedValue.problem
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Toggle("Enabled", isOn: entry.enabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .accessibilityLabel("Enable trusted network")
+                TextField("Name", text: entry.name, prompt: Text("Office"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .accessibilityLabel("Trusted network name")
+                if matched { Text("This network").font(.caption).foregroundStyle(.green) }
+                if ignored { Text("Ignored by profile").font(.caption).foregroundStyle(.secondary) }
+                if duplicate { Text("Also managed").font(.caption).foregroundStyle(.secondary) }
+                Button(role: .destructive) {
+                    let id = entry.wrappedValue.id
+                    appState.config.dnsTrustedNetworks.removeAll { $0.id == id }
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove trusted network")
+            }
+            LabeledContent("DNS Servers") {
+                TextField("DNS Servers", text: listBinding(entry.dnsServers), prompt: Text("10.0.0.53, 10.0.1.53"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .accessibilityLabel("Trusted network DNS servers")
+            }
+            LabeledContent("Domains") {
+                TextField("Domains", text: listBinding(entry.domains, normalize: TrustedNetwork.normalizedDomain),
+                          prompt: Text("Optional, e.g. corp.example"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .accessibilityLabel("Trusted network domains")
+            }
+            if let problem {
+                FieldProblem(message: "This trusted network cannot be used: \(problem).")
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func listBinding(_ list: Binding<[String]>, normalize: @escaping (String) -> String = { $0 }) -> Binding<String> {
+        Binding(
+            get: { list.wrappedValue.joined(separator: ", ") },
+            set: { value in
+                list.wrappedValue = value
+                    .split(separator: ",")
+                    .map { normalize($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
                     .filter { !$0.isEmpty }
             }
         )
