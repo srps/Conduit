@@ -161,8 +161,11 @@ enum NetworkResolverScenarios {
             check("the recovery re-probes and refetches the PAC", probes.withLockedValue { $0 } > probesBefore && pac.attempts > attemptsBefore)
             check("routing stays direct: credentials never follow that answer", try await snapshot().directModeCause == .vpnDisconnected)
             check("the PAC, whose host only the network's server knows, does not load", pac.loaded == 0)
-            check("the network's server was never asked for the upstream's or the PAC's host",
-                  stub.counts[upstreamName] == nil && stub.counts[pacName] == nil)
+            // Decision 0058 item 11: the first refusal on a network sends one test query for the refused name, whose
+            // answer reaches no client. Beyond that one, the network's server is never asked for a credential host.
+            let credentialQueries = (stub.counts[upstreamName] ?? 0) + (stub.counts[pacName] ?? 0)
+            check("the network's server was asked for the upstream's or the PAC's host once at most, the prompt's test",
+                  credentialQueries <= 1)
             notes.append("PAC fetches \(pac.attempts) (loaded \(pac.loaded)), probes \(probes.withLockedValue { $0 }), stub saw \(stub.counts)")
         } catch {
             notes.append("failed: \(error)")
