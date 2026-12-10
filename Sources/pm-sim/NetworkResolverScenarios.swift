@@ -177,7 +177,7 @@ enum NetworkResolverScenarios {
             let details = { (event: String) in events.filter { $0.event == event }.compactMap(\.detail) }
             let changed = details("dns.network_resolver_changed")
             notes.append("dns.network_resolver_changed: \(changed)")
-            check("the host gave the forwarder one network server, Conduit's loopback skipped", changed.first == "interface=en0 servers=1 skipped=1")
+            check("the host gave the forwarder one network server, Conduit's loopback skipped", changed.first == "interface=en0 servers=1 domains=0 skipped=1")
             let fallbacks = details("dns.network_resolver_fallback")
             notes.append("dns.network_resolver_fallback: \(fallbacks)")
             check(

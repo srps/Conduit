@@ -64,10 +64,10 @@ extension RuntimeHost {
 
     /// Reports counts only, never the addresses.
     private func applyNetworkResolver(_ network: NetworkResolver?) {
-        let servers = network?.servers ?? []
-        guard orchestrator.applyNetworkResolverServers(servers) else { return }
-        let detail = network.map { "interface=\($0.interface) servers=\($0.servers.count) skipped=\($0.skipped)" }
-            ?? "interface=none servers=0 skipped=0"
+        guard orchestrator.applyNetworkFingerprint(network?.fingerprint ?? .none) else { return }
+        let detail = network.map {
+            "interface=\($0.interface) servers=\($0.servers.count) domains=\($0.domains.count) skipped=\($0.skipped)"
+        } ?? "interface=none servers=0 domains=0 skipped=0"
         record(RuntimeEvent(kind: .health, event: "dns.network_resolver_changed", detail: detail), level: .notice)
     }
 

@@ -58,6 +58,12 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         return nil
     }
 
+    /// The name as an event field carries it: one token, so a `key=value` reader splitting on spaces keeps it whole.
+    /// Whitespace and `=` become `_`, and it is cut to 64 characters.
+    package var eventName: String {
+        String(name.map { $0.isWhitespace || $0 == "=" ? "_" : $0 }.prefix(64))
+    }
+
     /// A domain as an entry stores it: lowercased, with no trailing dot.
     package static func normalizedDomain(_ raw: String) -> String {
         var domain = raw.trimmingCharacters(in: .whitespaces).lowercased()
@@ -134,5 +140,38 @@ package enum TrustedNetworks {
     /// The first entry, in list order, that trusts `network`.
     package static func firstMatch(_ entries: [SourcedTrustedNetwork], network: NetworkFingerprint) -> SourcedTrustedNetwork? {
         entries.first { $0.network.matches(network) }
+    }
+}
+
+/// What the forwarder reads on each lookup: the network it is on, and the trusted-network entry that network matches.
+package struct NetworkTrustState: Hashable, Sendable {
+    package var network: NetworkFingerprint
+    package var match: SourcedTrustedNetwork?
+
+    package static let none = NetworkTrustState(network: .none, match: nil)
+
+    package init(network: NetworkFingerprint, match: SourcedTrustedNetwork?) {
+        self.network = network
+        self.match = match
+    }
+}
+
+/// The network's fingerprint and the entry it matches, as Settings shows them. `.none` in a snapshot written before
+/// the field existed.
+package struct NetworkTrustDisplay: Hashable, Sendable, Codable {
+    package var network: NetworkFingerprint
+    package var matchedName: String?
+    package var matchedSource: TrustedNetworkSource?
+
+    package static let none = NetworkTrustDisplay(network: .none, matchedName: nil, matchedSource: nil)
+
+    package init(network: NetworkFingerprint, matchedName: String?, matchedSource: TrustedNetworkSource?) {
+        self.network = network
+        self.matchedName = matchedName
+        self.matchedSource = matchedSource
+    }
+
+    package init(_ state: NetworkTrustState) {
+        self.init(network: state.network, matchedName: state.match?.network.name, matchedSource: state.match?.source)
     }
 }

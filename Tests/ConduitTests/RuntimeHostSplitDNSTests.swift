@@ -456,7 +456,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         await running.push(PushedResolverReading(network: lan(["192.0.2.1"], skipped: 1)))
 
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"], "off the VPN, the gate withholds nothing here")
-        XCTAssertEqual(running.events("dns.network_resolver_changed"), ["interface=en0 servers=1 skipped=1"], "counts, never addresses")
+        XCTAssertEqual(running.events("dns.network_resolver_changed"), ["interface=en0 servers=1 domains=0 skipped=1"], "counts, never addresses")
         XCTAssertEqual(running.events("dns.split_table_changed"), [], "the split-DNS table is not touched")
 
         await running.push(PushedResolverReading(network: lan(["192.0.2.1"], skipped: 1)))
@@ -464,7 +464,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
 
         await running.push(PushedResolverReading(failure: .storeRead))
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, [], "a failed reading vouches for nothing")
-        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 skipped=0")
+        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 domains=0 skipped=0")
     }
 
     @RuntimeActor func testStoppingDetectionClearsTheNetworkServers() async throws {

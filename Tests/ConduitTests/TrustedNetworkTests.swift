@@ -124,3 +124,53 @@ final class TrustedNetworkTests: XCTestCase {
         XCTAssertEqual(config.resourceViolation(), DomainResourceViolation(.trustedNetworks, 16))
     }
 }
+
+/// The orchestrator's trust evaluation: the effective list against the network, swapped into the forwarder's box, with
+/// one `dns.trusted_network_changed` per change of the matched entry.
+final class ProxyOrchestratorNetworkTrustTests: XCTestCase {
+    private let office = NetworkFingerprint(servers: ["10.0.0.53"], domains: ["corp.example"])
+
+    @RuntimeActor private func changes(_ orchestrator: ProxyOrchestrator) -> [String] {
+        orchestrator.eventLog.events.filter { $0.event == "dns.trusted_network_changed" }.map { $0.detail ?? "" }
+    }
+
+    @RuntimeActor func testTheMatchFollowsTheNetworkTheConfigAndTheProfile() async {
+        var config = ProxyConfig.testFixture()
+        config.dns.trustedNetworks = [TrustedNetwork(name: "Office LAN", dnsServers: ["10.0.0.53"], domains: ["corp.example"])]
+        let orchestrator = ProxyOrchestrator(config: config)
+
+        XCTAssertTrue(orchestrator.applyNetworkFingerprint(office))
+        XCTAssertFalse(orchestrator.applyNetworkFingerprint(office), "the same reading changes nothing")
+        XCTAssertEqual(orchestrator.networkTrust.match?.network.name, "Office LAN")
+        XCTAssertEqual(orchestrator.snapshot.networkTrust, NetworkTrustDisplay(network: office, matchedName: "Office LAN", matchedSource: .user))
+
+        orchestrator.applyManagedTrustedNetworks(ManagedTrustedNetworks(
+            entries: [TrustedNetwork(name: "Corp", dnsServers: ["10.0.0.53"])], dropped: 1, allowsUserEntries: true
+        ))
+        XCTAssertEqual(orchestrator.networkTrust.match?.source, .managed, "a profile's entry comes first")
+
+        orchestrator.applyManagedTrustedNetworks(ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: false))
+        XCTAssertNil(orchestrator.networkTrust.match, "a profile that forbids user entries leaves none")
+
+        orchestrator.applyManagedTrustedNetworks(.none)
+        orchestrator.applyNetworkFingerprint(NetworkFingerprint(servers: ["192.0.2.1"], domains: []))
+        XCTAssertNil(orchestrator.networkTrust.match, "a café is not the office")
+        XCTAssertEqual(orchestrator.networkResolverServers, ["192.0.2.1"])
+
+        orchestrator.applyNetworkFingerprint(office)
+        var edited = orchestrator.config
+        edited.dns.trustedNetworks[0].enabled = false
+        orchestrator.config = edited
+        XCTAssertNil(orchestrator.networkTrust.match, "a disabled entry matches nothing")
+
+        XCTAssertEqual(changes(orchestrator), [
+            "network=Office_LAN source=user servers=1 domains=1",
+            "network=Corp source=managed servers=1 domains=1",
+            "network=none source=none servers=1 domains=1",
+            "network=Office_LAN source=user servers=1 domains=1",
+            "network=none source=none servers=1 domains=0",
+            "network=Office_LAN source=user servers=1 domains=1",
+            "network=none source=none servers=1 domains=1",
+        ], "one event per change of the match, counts and the entry's name only")
+    }
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
+import ProxyKernel
 import Foundation
 
 /// A resolver a tunnel pushed, as the dynamic store holds it: one per service
@@ -43,14 +44,24 @@ package struct NetworkResolver: Hashable, Sendable {
     package let serviceID: String
     package let interface: String
     package let servers: [String]
+    /// The primary service's `DomainName`, then its `SearchDomains`: lowercased, no trailing dot, valid under
+    /// `DomainNameSyntax`, each once, at most `PushedResolverReading.networkDomainLimit` (decision 0058).
+    package let domains: [String]
     package let skipped: Int
 
-    package init(serviceID: String, interface: String, servers: [String], skipped: Int = 0) {
+    package init(serviceID: String, interface: String, servers: [String], domains: [String] = [], skipped: Int = 0) {
         assert(servers.count <= PushedResolverReading.networkServerLimit, "network servers arrive capped")
+        assert(domains.count <= PushedResolverReading.networkDomainLimit, "network domains arrive capped")
         self.serviceID = serviceID
         self.interface = interface
         self.servers = servers
+        self.domains = domains
         self.skipped = skipped
+    }
+
+    /// What a trusted-network entry is matched against.
+    package var fingerprint: NetworkFingerprint {
+        NetworkFingerprint(servers: servers, domains: domains)
     }
 }
 
@@ -135,6 +146,8 @@ extension PushedResolverReading {
     package static let globalIPv4Key = "State:/Network/Global/IPv4"
     /// The forwarder asks one per lookup; the rest serve when its circuit opens.
     package static let networkServerLimit = 4
+    /// As many domains as a trusted-network entry can name (decision 0058).
+    package static let networkDomainLimit = TrustedNetwork.maximumDomains
 
     private static let servicePrefix = "State:/Network/Service/"
 
@@ -191,8 +204,29 @@ extension PushedResolverReading {
             servers.append(server)
         }
         return NetworkResolver(
-            serviceID: serviceID, interface: interface, servers: servers, skipped: listed.count - servers.count
+            serviceID: serviceID, interface: interface, servers: servers, domains: networkDomains(dns),
+            skipped: listed.count - servers.count
         )
+    }
+
+    /// `DomainName`, then `SearchDomains`. A value that is not a valid domain name is skipped; the reading is a
+    /// trusted local source replaced whole (decision 0046), so it is validated, not reported.
+    static func networkDomains(_ dns: [String: Any]) -> [String] {
+        func listed(_ field: String) -> [Any] {
+            switch dns[field] {
+            case let list as [Any]: list
+            case let single?: [single]
+            case nil: []
+            }
+        }
+        var domains: [String] = []
+        for case let raw as String in listed("DomainName") + listed("SearchDomains") where domains.count < networkDomainLimit {
+            let domain = TrustedNetwork.normalizedDomain(raw)
+            if DomainNameSyntax.isValid(domain), !domains.contains(domain) {
+                domains.append(domain)
+            }
+        }
+        return domains
     }
 
     package static func isTunnelInterface(_ name: String) -> Bool {
