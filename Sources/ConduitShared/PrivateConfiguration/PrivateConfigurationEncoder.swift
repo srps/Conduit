@@ -524,6 +524,15 @@ extension PrivateJSONEmitter {
             try member("transparentProxyPort") { try writeInt(value.transparentProxyPort) }
             try member("followVPNResolvers") { try writeBool(value.followVPNResolvers) }
             try member("trustedNetworks") { try array(value.trustedNetworks) { try writeTrustedNetwork($0) } }
+            try member("importCiscoTrustedNetworks") { try writeBool(value.importCiscoTrustedNetworks) }
+            try member("dismissedNetworks") { try array(value.dismissedNetworks) { try writeDismissedNetwork($0) } }
+        }
+    }
+
+    private func writeDismissedNetwork(_ value: PrivateDismissedNetworkSettings) throws {
+        try object {
+            try member("servers") { try array(value.servers) { try writeString($0) } }
+            try member("domains") { try array(value.domains) { try writeString($0) } }
         }
     }
 
@@ -534,6 +543,17 @@ extension PrivateJSONEmitter {
             try member("enabled") { try writeBool(value.enabled) }
             try member("dnsServers") { try array(value.dnsServers) { try writeString($0) } }
             try member("domains") { try array(value.domains) { try writeString($0) } }
+            try member("httpsProbe") {
+                if let probe = value.httpsProbe {
+                    try object {
+                        try member("host") { try writeString(probe.host) }
+                        try member("port") { try writeInt(probe.port) }
+                        try member("certificateSHA256") { try array(probe.certificateSHA256) { try writeString($0) } }
+                    }
+                } else {
+                    try keyword("null")
+                }
+            }
         }
     }
 

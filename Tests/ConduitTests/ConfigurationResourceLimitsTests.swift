@@ -49,6 +49,9 @@ final class ConfigurationResourceLimitsTests: XCTestCase {
         .token: 64, .noProxyList: 8_192,
         .trustedNetworks: 16, .trustedNetworkServers: 4, .trustedNetworkDomains: 8, .trustedNetworkName: 1_024,
         .trustedNetworkServer: 253, .trustedNetworkDomain: 253,
+        .trustedNetworkProbePins: 4, .trustedNetworkProbeHost: 253, .trustedNetworkProbePin: 253,
+        .dismissedNetworks: 16, .dismissedNetworkServers: 4, .dismissedNetworkDomains: 8,
+        .dismissedNetworkServer: 253, .dismissedNetworkDomain: 253,
     ]
 
     // MARK: - Policy

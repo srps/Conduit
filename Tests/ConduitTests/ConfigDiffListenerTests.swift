@@ -77,6 +77,10 @@ final class ConfigDiffListenerTests: XCTestCase {
         "dns.trustedNetworks": Row(replacesListeners: true) {
             $0.dns.trustedNetworks.append(TrustedNetwork(name: "Office", dnsServers: ["10.0.0.53"]))
         },
+        "dns.importCiscoTrustedNetworks": Row(replacesListeners: true) { $0.dns.importCiscoTrustedNetworks.toggle() },
+        "dns.dismissedNetworks": Row(replacesListeners: true) {
+            $0.dns.dismissedNetworks.append(NetworkFingerprint(servers: ["192.0.2.53"], domains: []))
+        },
 
         "tunnels.maxSessions": Row(replacesListeners: false) { $0.tunnels.maxSessions += 1 },
         "tunnels.maxSessionsPerTunnel": Row(replacesListeners: false) { $0.tunnels.maxSessionsPerTunnel += 1 },

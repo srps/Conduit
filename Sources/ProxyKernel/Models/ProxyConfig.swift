@@ -231,6 +231,16 @@ package struct ProxyConfig: Codable, Equatable {
         set { dns.trustedNetworks = newValue }
     }
 
+    package var dnsImportCiscoTrustedNetworks: Bool {
+        get { dns.importCiscoTrustedNetworks }
+        set { dns.importCiscoTrustedNetworks = newValue }
+    }
+
+    package var dnsDismissedNetworks: [NetworkFingerprint] {
+        get { dns.dismissedNetworks }
+        set { dns.dismissedNetworks = newValue }
+    }
+
     package var transparentProxyEnabled: Bool {
         get { dns.transparentProxyEnabled }
         set { dns.transparentProxyEnabled = newValue }
@@ -444,6 +454,7 @@ package struct ProxyConfig: Codable, Equatable {
         case transparentProxyEnabled, transparentProxyIP, transparentProxyPort
         case dnsFollowVPNResolvers
         case dnsTrustedNetworks
+        case dnsImportCiscoTrustedNetworks, dnsDismissedNetworks
     }
 
     package init(from decoder: Decoder) throws {
@@ -502,7 +513,10 @@ package struct ProxyConfig: Codable, Equatable {
             transparentProxyIP: try c.decodeIfPresent(String.self, forKey: .transparentProxyIP) ?? g.dns.transparentProxyIP,
             transparentProxyPort: try c.decodeIfPresent(Int.self, forKey: .transparentProxyPort) ?? g.dns.transparentProxyPort,
             followVPNResolvers: try c.decodeIfPresent(Bool.self, forKey: .dnsFollowVPNResolvers) ?? g.dns.followVPNResolvers,
-            trustedNetworks: try c.decodeIfPresent([TrustedNetwork].self, forKey: .dnsTrustedNetworks) ?? g.dns.trustedNetworks
+            trustedNetworks: try c.decodeIfPresent([TrustedNetwork].self, forKey: .dnsTrustedNetworks) ?? g.dns.trustedNetworks,
+            importCiscoTrustedNetworks: try c.decodeIfPresent(Bool.self, forKey: .dnsImportCiscoTrustedNetworks)
+                ?? g.dns.importCiscoTrustedNetworks,
+            dismissedNetworks: try c.decodeIfPresent([NetworkFingerprint].self, forKey: .dnsDismissedNetworks) ?? g.dns.dismissedNetworks
         )
 
         let rawDefs = try c.decodeIfPresent([TunnelDefinition].self, forKey: .tunnelDefinitions) ?? g.tunnels.definitions
@@ -589,6 +603,8 @@ package struct ProxyConfig: Codable, Equatable {
         try c.encode(dns.transparentProxyPort, forKey: .transparentProxyPort)
         try c.encode(dns.followVPNResolvers, forKey: .dnsFollowVPNResolvers)
         try c.encode(dns.trustedNetworks, forKey: .dnsTrustedNetworks)
+        try c.encode(dns.importCiscoTrustedNetworks, forKey: .dnsImportCiscoTrustedNetworks)
+        try c.encode(dns.dismissedNetworks, forKey: .dnsDismissedNetworks)
 
         // tunnels
         try c.encode(tunnels.definitions, forKey: .tunnelDefinitions)

@@ -73,7 +73,7 @@ final class TrustedNetworkTests: XCTestCase {
         let profile = ManagedTrustedNetworks(entries: [managed], dropped: 0, allowsUserEntries: true)
         let effective = TrustedNetworks.effective(managed: profile, user: [user])
         XCTAssertEqual(effective.map(\.source), [.managed, .user])
-        let match = TrustedNetworks.firstMatch(effective, network: .init(servers: ["10.0.0.53"], domains: []))
+        let match = TrustedNetworks.evaluate(effective, network: .init(servers: ["10.0.0.53"], domains: []), probes: [:]).match
         XCTAssertEqual(match?.network.name, "Corp")
         XCTAssertEqual(match?.source, .managed)
     }
@@ -82,9 +82,9 @@ final class TrustedNetworkTests: XCTestCase {
         let user = TrustedNetwork(name: "Mine", dnsServers: ["10.0.0.53"])
         let profile = ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: false)
         XCTAssertTrue(TrustedNetworks.effective(managed: profile, user: [user]).isEmpty)
-        XCTAssertNil(TrustedNetworks.firstMatch(
-            TrustedNetworks.effective(managed: profile, user: [user]), network: .init(servers: ["10.0.0.53"], domains: [])
-        ))
+        XCTAssertNil(TrustedNetworks.evaluate(
+            TrustedNetworks.effective(managed: profile, user: [user]), network: .init(servers: ["10.0.0.53"], domains: []), probes: [:]
+        ).match)
     }
 
     func testAnUnusableEntryNeverMatches() {

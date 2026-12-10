@@ -16,6 +16,7 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
         assertCountRefusal({ $0.dnsEntries = $1 }, field: .dnsEntries, limit: 256)
         assertCountRefusal({ $0.interceptRules = $1 }, field: .interceptRules, limit: 256)
         assertCountRefusal({ $0.trustedNetworks = $1 }, field: .trustedNetworks, limit: 16)
+        assertCountRefusal({ $0.dismissedNetworks = $1 }, field: .dismissedNetworks, limit: 16)
         assertCountRefusal({ $0.tunnelDefinitions = $1 }, field: .tunnelDefinitions, limit: 128)
     }
 
@@ -128,6 +129,7 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
         typealias DNSEntry = SpyRecord
         typealias InterceptRule = SpyRecord
         typealias TrustedNetwork = SpyRecord
+        typealias DismissedNetwork = SpyRecord
         typealias Tunnel = SpyRecord
 
         var profileName = "profile"
@@ -145,6 +147,7 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
         var interceptRules: [SpyRecord] = []
         var transparentProxyIP = ""
         var trustedNetworks: [SpyRecord] = []
+        var dismissedNetworks: [SpyRecord] = []
         var tunnelDefinitions: [SpyRecord] = []
         var checkURLByteCount = 0
         var auditLogPath: String?
@@ -196,6 +199,26 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
 
         static func trustedNetworkDomains(_ record: SpyRecord) -> [String] {
             record.log.record("trustedNetworkDomains")
+            return [record.text]
+        }
+
+        static func trustedNetworkProbeHost(_ record: SpyRecord) -> String? {
+            record.log.record("trustedNetworkProbeHost")
+            return record.text
+        }
+
+        static func trustedNetworkProbePins(_ record: SpyRecord) -> [String] {
+            record.log.record("trustedNetworkProbePins")
+            return [record.text]
+        }
+
+        static func dismissedNetworkServers(_ record: SpyRecord) -> [String] {
+            record.log.record("dismissedNetworkServers")
+            return [record.text]
+        }
+
+        static func dismissedNetworkDomains(_ record: SpyRecord) -> [String] {
+            record.log.record("dismissedNetworkDomains")
             return [record.text]
         }
 

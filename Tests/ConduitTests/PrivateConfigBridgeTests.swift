@@ -42,6 +42,8 @@ final class PrivateConfigBridgeTests: XCTestCase {
         "transparentProxyEnabled": "runtime.dns.transparentProxyEnabled",
         "transparentProxyIP": "runtime.dns.transparentProxyIP", "transparentProxyPort": "runtime.dns.transparentProxyPort",
         "dnsFollowVPNResolvers": "runtime.dns.followVPNResolvers", "dnsTrustedNetworks": "runtime.dns.trustedNetworks",
+        "dnsImportCiscoTrustedNetworks": "runtime.dns.importCiscoTrustedNetworks",
+        "dnsDismissedNetworks": "runtime.dns.dismissedNetworks",
         "tunnelDefinitions": "runtime.tunnels.definitions", "maxTunnelSessions": "runtime.tunnels.maxSessions",
         "maxSessionsPerTunnel": "runtime.tunnels.maxSessionsPerTunnel",
         "healthCheckURL": "runtime.health.checkURL", "healthCheckIntervalSeconds": "runtime.health.checkIntervalSeconds",
@@ -76,8 +78,8 @@ final class PrivateConfigBridgeTests: XCTestCase {
         // `Codable` omits a nil optional. `richConfig` sets `auditLogPath`, so the key is present here.
         // A config with no audit path would encode without the key, and the inventory would not see it.
         XCTAssertNotNil(object["auditLogPath"])
-        // 57 stored keys, plus `schemaVersion`, which the encoder also writes and the DTO omits.
-        XCTAssertEqual(Self.legacyKeyPaths.count, 57)
+        // 59 stored keys, plus `schemaVersion`, which the encoder also writes and the DTO omits.
+        XCTAssertEqual(Self.legacyKeyPaths.count, 59)
     }
 
     func testEnumMirrorsMatchTheKernelRawValues() {
@@ -542,7 +544,12 @@ final class PrivateConfigBridgeTests: XCTestCase {
             interceptRules: [DNSInterceptRule(id: uuid(51), pattern: "*.intercept.example.test", interceptIP: "127.44.3.9", enabled: false)],
             transparentProxyEnabled: true, transparentProxyIP: "127.44.3.1", transparentProxyPort: 10_444,
             followVPNResolvers: false,
-            trustedNetworks: [TrustedNetwork(id: uuid(55), name: "Office", enabled: false, dnsServers: ["10.0.0.53"], domains: ["corp.example"])]
+            trustedNetworks: [TrustedNetwork(
+                id: uuid(55), name: "Office", enabled: false, dnsServers: ["10.0.0.53"], domains: ["*.corp.example"],
+                httpsProbe: TrustedNetworkProbe(host: "tnd.corp.example", port: 8443, certificateSHA256: [String(repeating: "a1", count: 32)])
+            )],
+            importCiscoTrustedNetworks: false,
+            dismissedNetworks: [NetworkFingerprint(servers: ["198.51.100.53"], domains: ["cafe.example"])]
         )
         config.tunnels = TunnelSection(
             definitions: [

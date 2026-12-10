@@ -134,6 +134,23 @@ enum PrivateEditorMaximumFixture {
                         },
                         domains: (0..<DomainResourceField.trustedNetworkDomains.limit).map { _ in
                             texts.next(.trustedNetworkDomain)
+                        },
+                        httpsProbe: PrivateTrustedNetworkProbeSettings(
+                            host: texts.next(.trustedNetworkProbeHost), port: widestInt,
+                            certificateSHA256: (0..<DomainResourceField.trustedNetworkProbePins.limit).map { _ in
+                                texts.next(.trustedNetworkProbePin)
+                            }
+                        )
+                    )
+                },
+                importCiscoTrustedNetworks: false,
+                dismissedNetworks: (0..<DomainResourceField.dismissedNetworks.limit).map { _ in
+                    PrivateDismissedNetworkSettings(
+                        servers: (0..<DomainResourceField.dismissedNetworkServers.limit).map { _ in
+                            texts.next(.dismissedNetworkServer)
+                        },
+                        domains: (0..<DomainResourceField.dismissedNetworkDomains.limit).map { _ in
+                            texts.next(.dismissedNetworkDomain)
                         }
                     )
                 }

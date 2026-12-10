@@ -177,6 +177,12 @@ package struct DNSSection: Codable, Equatable, Sendable {
     /// Networks whose own DNS servers may answer the upstream proxies' and the PAC file's names (decision 0058).
     /// A configuration profile's entries come first at runtime and are never stored here.
     package var trustedNetworks: [TrustedNetwork]
+    /// Whether Cisco Secure Client's trusted-network settings are imported as read-only entries (decision 0058 item 10).
+    /// A configuration profile's `ImportCiscoTrustedNetworks` overrides it. On when `config.json` names no value.
+    package var importCiscoTrustedNetworks: Bool
+    /// Networks the trust prompt never asks about again, oldest first, at most `DomainResourceLimits.dismissedNetworks`
+    /// (decision 0058 item 11).
+    package var dismissedNetworks: [NetworkFingerprint]
 
     package init(
         forwarderEnabled: Bool = false,
@@ -188,7 +194,9 @@ package struct DNSSection: Codable, Equatable, Sendable {
         transparentProxyIP: String = "127.44.3.0",
         transparentProxyPort: Int = 10443,
         followVPNResolvers: Bool = true,
-        trustedNetworks: [TrustedNetwork] = []
+        trustedNetworks: [TrustedNetwork] = [],
+        importCiscoTrustedNetworks: Bool = true,
+        dismissedNetworks: [NetworkFingerprint] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
         self.forwarderPort = forwarderPort
@@ -200,6 +208,8 @@ package struct DNSSection: Codable, Equatable, Sendable {
         self.transparentProxyPort = transparentProxyPort
         self.followVPNResolvers = followVPNResolvers
         self.trustedNetworks = trustedNetworks
+        self.importCiscoTrustedNetworks = importCiscoTrustedNetworks
+        self.dismissedNetworks = dismissedNetworks
     }
 }
 

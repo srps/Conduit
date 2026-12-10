@@ -797,9 +797,14 @@ enum PrivateConfigSamples {
                 trustedNetworks: [
                     PrivateTrustedNetworkSettings(
                         id: PrivateTrustedNetworkID(rawValue: uuid(45)), name: "Office", enabled: true,
-                        dnsServers: ["10.0.0.53"], domains: ["corp.example"]
+                        dnsServers: ["10.0.0.53"], domains: ["corp.example"],
+                        httpsProbe: PrivateTrustedNetworkProbeSettings(
+                            host: "tnd.corp.example", port: 443, certificateSHA256: [String(repeating: "b2", count: 32)]
+                        )
                     ),
-                ]
+                ],
+                importCiscoTrustedNetworks: false,
+                dismissedNetworks: [PrivateDismissedNetworkSettings(servers: ["198.51.100.53"], domains: ["cafe.example"])]
             ),
             tunnels: PrivateTunnelSettings(
                 definitions: [

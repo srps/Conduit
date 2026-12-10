@@ -19,6 +19,7 @@ package protocol ConfigurationResourceSource {
     associatedtype DNSEntry
     associatedtype InterceptRule
     associatedtype TrustedNetwork
+    associatedtype DismissedNetwork
     associatedtype Tunnel
 
     var profileName: String { get }
@@ -37,6 +38,7 @@ package protocol ConfigurationResourceSource {
     var interceptRules: [InterceptRule] { get }
     var transparentProxyIP: String { get }
     var trustedNetworks: [TrustedNetwork] { get }
+    var dismissedNetworks: [DismissedNetwork] { get }
     var tunnelDefinitions: [Tunnel] { get }
     /// The UTF-8 byte count of the health check URL.
     var checkURLByteCount: Int { get }
@@ -52,6 +54,12 @@ package protocol ConfigurationResourceSource {
     static func trustedNetworkName(_ network: TrustedNetwork) -> String
     static func trustedNetworkServers(_ network: TrustedNetwork) -> [String]
     static func trustedNetworkDomains(_ network: TrustedNetwork) -> [String]
+    /// The HTTPS probe's host, nil when the entry has no probe.
+    static func trustedNetworkProbeHost(_ network: TrustedNetwork) -> String?
+    /// The HTTPS probe's pins, empty when the entry has no probe.
+    static func trustedNetworkProbePins(_ network: TrustedNetwork) -> [String]
+    static func dismissedNetworkServers(_ network: DismissedNetwork) -> [String]
+    static func dismissedNetworkDomains(_ network: DismissedNetwork) -> [String]
     static func tunnelRemoteHost(_ tunnel: Tunnel) -> String
     static func tunnelLabel(_ tunnel: Tunnel) -> String
 }
@@ -121,6 +129,20 @@ extension DomainResourceCheck {
                 })
                 ?? items(Source.trustedNetworkDomains(network), count: .trustedNetworkDomains, each: {
                     text($0, .trustedNetworkDomain)
+                })
+                ?? Source.trustedNetworkProbeHost(network).flatMap { text($0, .trustedNetworkProbeHost) }
+                ?? items(Source.trustedNetworkProbePins(network), count: .trustedNetworkProbePins, each: {
+                    text($0, .trustedNetworkProbePin)
+                })
+        }) {
+            return violation
+        }
+        if let violation = items(source.dismissedNetworks, count: .dismissedNetworks, each: { network in
+            items(Source.dismissedNetworkServers(network), count: .dismissedNetworkServers, each: {
+                text($0, .dismissedNetworkServer)
+            })
+                ?? items(Source.dismissedNetworkDomains(network), count: .dismissedNetworkDomains, each: {
+                    text($0, .dismissedNetworkDomain)
                 })
         }) {
             return violation

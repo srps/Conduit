@@ -240,6 +240,8 @@ struct ConfigurationFileFilter {
             try retainStringArray(count: count, item: item)
         case .objectArray(let count, let members):
             try retainObjectArray(count: count, members: members, depth: depth)
+        case .object(let members):
+            try retainObject(members, depth: depth + 1)
         }
     }
 
