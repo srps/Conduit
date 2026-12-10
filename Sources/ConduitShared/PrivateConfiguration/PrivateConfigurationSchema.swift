@@ -248,6 +248,15 @@ enum PrivateConfigurationSchema {
         ("transparentProxyIP", .string(.transparentProxyIP)),
         ("transparentProxyPort", numberValue),
         ("followVPNResolvers", boolValue),
+        ("trustedNetworks", .array(.trustedNetworks, .object(trustedNetwork))),
+    ])
+
+    static let trustedNetwork = PrivateObjectShape([
+        ("id", tokenValue),
+        ("name", .string(.trustedNetworkName)),
+        ("enabled", boolValue),
+        ("dnsServers", .array(.trustedNetworkServers, .string(.trustedNetworkServer))),
+        ("domains", .array(.trustedNetworkDomains, .string(.trustedNetworkDomain))),
     ])
 
     static let dnsEntry = PrivateObjectShape([

@@ -793,7 +793,13 @@ enum PrivateConfigSamples {
                     ),
                 ],
                 transparentProxyEnabled: false, transparentProxyIP: "127.44.3.0", transparentProxyPort: 10_443,
-                followVPNResolvers: true
+                followVPNResolvers: true,
+                trustedNetworks: [
+                    PrivateTrustedNetworkSettings(
+                        id: PrivateTrustedNetworkID(rawValue: uuid(45)), name: "Office", enabled: true,
+                        dnsServers: ["10.0.0.53"], domains: ["corp.example"]
+                    ),
+                ]
             ),
             tunnels: PrivateTunnelSettings(
                 definitions: [

@@ -25,6 +25,10 @@ package enum DomainResourceLimits {
     package static let dnsEntries = 256
     package static let dnsServers = 8
     package static let interceptRules = 256
+    /// Trusted networks (decision 0058): the entries, and each one's servers and domains.
+    package static let trustedNetworks = 16
+    package static let trustedNetworkServers = 4
+    package static let trustedNetworkDomains = 8
     package static let allowedClients = 256
     package static let forceProxyHosts = 256
     package static let noProxyHosts = ProxyBypassSyntax.maximumEntries
@@ -61,11 +65,13 @@ package enum DomainResourceLimits {
 /// number can serve two places without their errors merging.
 package enum DomainResourceField: CaseIterable, Sendable, Equatable {
     case upstreams, tunnelDefinitions, dnsEntries, dnsServers, interceptRules
+    case trustedNetworks, trustedNetworkServers, trustedNetworkDomains
     case allowedClients, forceProxyHosts, noProxyHosts, dohProviders
-    case profileName, upstreamName, tunnelLabel
+    case profileName, upstreamName, tunnelLabel, trustedNetworkName
     case authUsername, authDomain, authWorkstation
     case auditLogPath
     case proxyHost, upstreamHost, tunnelRemoteHost, dnsDomain, dnsServer, interceptAddress
+    case trustedNetworkServer, trustedNetworkDomain
     case transparentProxyIP, allowedClient, forceProxyPattern, noProxyPattern, interceptPattern
     case pacURL, checkURL, dohProvider, browserTestURL
     case token
@@ -80,14 +86,18 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
         case .dnsEntries: DomainResourceLimits.dnsEntries
         case .dnsServers: DomainResourceLimits.dnsServers
         case .interceptRules: DomainResourceLimits.interceptRules
+        case .trustedNetworks: DomainResourceLimits.trustedNetworks
+        case .trustedNetworkServers: DomainResourceLimits.trustedNetworkServers
+        case .trustedNetworkDomains: DomainResourceLimits.trustedNetworkDomains
         case .allowedClients: DomainResourceLimits.allowedClients
         case .forceProxyHosts: DomainResourceLimits.forceProxyHosts
         case .noProxyHosts: DomainResourceLimits.noProxyHosts
         case .dohProviders: DomainResourceLimits.dohProviders
-        case .profileName, .upstreamName, .tunnelLabel: DomainResourceLimits.displayText
+        case .profileName, .upstreamName, .tunnelLabel, .trustedNetworkName: DomainResourceLimits.displayText
         case .authUsername, .authDomain, .authWorkstation: DomainResourceLimits.identity
         case .auditLogPath: DomainResourceLimits.auditLogPath
         case .proxyHost, .upstreamHost, .tunnelRemoteHost, .dnsDomain, .dnsServer, .interceptAddress,
+             .trustedNetworkServer, .trustedNetworkDomain,
              .transparentProxyIP, .allowedClient, .forceProxyPattern, .noProxyPattern, .interceptPattern:
             DomainResourceLimits.hostText
         case .pacURL, .checkURL, .dohProvider, .browserTestURL: DomainResourceLimits.urlText
@@ -99,10 +109,12 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
     package var measure: DomainResourceMeasure {
         switch self {
         case .upstreams, .tunnelDefinitions, .dnsEntries, .dnsServers, .interceptRules, .allowedClients,
-             .forceProxyHosts, .noProxyHosts, .dohProviders:
+             .forceProxyHosts, .noProxyHosts, .dohProviders,
+             .trustedNetworks, .trustedNetworkServers, .trustedNetworkDomains:
             .entries
-        case .profileName, .upstreamName, .tunnelLabel, .authUsername, .authDomain, .authWorkstation,
+        case .profileName, .upstreamName, .tunnelLabel, .trustedNetworkName, .authUsername, .authDomain, .authWorkstation,
              .auditLogPath, .proxyHost, .upstreamHost, .tunnelRemoteHost, .dnsDomain, .dnsServer,
+             .trustedNetworkServer, .trustedNetworkDomain,
              .interceptAddress, .transparentProxyIP, .allowedClient, .forceProxyPattern, .noProxyPattern,
              .interceptPattern, .pacURL, .checkURL, .dohProvider, .browserTestURL, .token:
             .utf8Bytes

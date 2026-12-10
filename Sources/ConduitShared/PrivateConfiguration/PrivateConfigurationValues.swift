@@ -17,10 +17,12 @@ import Foundation
 package enum PrivateConfigIntentDomain: ControlIdentityDomain {}
 package enum PrivateDNSEntryDomain: ControlIdentityDomain {}
 package enum PrivateInterceptRuleDomain: ControlIdentityDomain {}
+package enum PrivateTrustedNetworkDomain: ControlIdentityDomain {}
 
 package typealias PrivateConfigExpectedGeneration = ControlOrdinal<PrivateConfigIntentDomain>
 package typealias PrivateDNSEntryID = ControlIdentifier<PrivateDNSEntryDomain>
 package typealias PrivateInterceptRuleID = ControlIdentifier<PrivateInterceptRuleDomain>
+package typealias PrivateTrustedNetworkID = ControlIdentifier<PrivateTrustedNetworkDomain>
 
 /// A URL that may carry a token. The plaintext lives only in `SecretBytes`, and
 /// every reflection path returns the redacted form. No `Codable` conformance:
@@ -225,6 +227,23 @@ package struct PrivateInterceptRuleSettings: Sendable, Equatable {
     }
 }
 
+/// One `TrustedNetwork` (decision 0058).
+package struct PrivateTrustedNetworkSettings: Sendable, Equatable {
+    package var id: PrivateTrustedNetworkID
+    package var name: String
+    package var enabled: Bool
+    package var dnsServers: [String]
+    package var domains: [String]
+
+    package init(id: PrivateTrustedNetworkID, name: String, enabled: Bool, dnsServers: [String], domains: [String]) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.dnsServers = dnsServers
+        self.domains = domains
+    }
+}
+
 /// `ProxyConfig.dns`. `dohProviders` may carry tokens.
 package struct PrivateDNSSettings: Sendable, Equatable {
     package var forwarderEnabled: Bool
@@ -236,12 +255,13 @@ package struct PrivateDNSSettings: Sendable, Equatable {
     package var transparentProxyIP: String
     package var transparentProxyPort: Int
     package var followVPNResolvers: Bool
+    package var trustedNetworks: [PrivateTrustedNetworkSettings]
 
     package init(
         forwarderEnabled: Bool, forwarderPort: Int, dohProviders: [PrivateURLValue],
         entries: [PrivateDNSEntrySettings], interceptRules: [PrivateInterceptRuleSettings],
         transparentProxyEnabled: Bool, transparentProxyIP: String, transparentProxyPort: Int,
-        followVPNResolvers: Bool
+        followVPNResolvers: Bool, trustedNetworks: [PrivateTrustedNetworkSettings] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
         self.forwarderPort = forwarderPort
@@ -252,6 +272,7 @@ package struct PrivateDNSSettings: Sendable, Equatable {
         self.transparentProxyIP = transparentProxyIP
         self.transparentProxyPort = transparentProxyPort
         self.followVPNResolvers = followVPNResolvers
+        self.trustedNetworks = trustedNetworks
     }
 }
 

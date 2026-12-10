@@ -34,6 +34,7 @@ private struct KernelResourceView: ConfigurationResourceSource {
     var dnsEntries: [DomainDNSEntry] { config.dns.entries }
     var interceptRules: [DNSInterceptRule] { config.dns.interceptRules }
     var transparentProxyIP: String { config.dns.transparentProxyIP }
+    var trustedNetworks: [TrustedNetwork] { config.dns.trustedNetworks }
     var tunnelDefinitions: [TunnelDefinition] { config.tunnels.definitions }
     var checkURLByteCount: Int { config.health.checkURL.utf8.count }
     var auditLogPath: String? { config.logging.auditLogPath }
@@ -45,6 +46,9 @@ private struct KernelResourceView: ConfigurationResourceSource {
     static func entryServers(_ entry: DomainDNSEntry) -> [String] { entry.servers }
     static func interceptPattern(_ rule: DNSInterceptRule) -> String { rule.pattern }
     static func interceptAddress(_ rule: DNSInterceptRule) -> String { rule.interceptIP }
+    static func trustedNetworkName(_ network: TrustedNetwork) -> String { network.name }
+    static func trustedNetworkServers(_ network: TrustedNetwork) -> [String] { network.dnsServers }
+    static func trustedNetworkDomains(_ network: TrustedNetwork) -> [String] { network.domains }
     static func tunnelRemoteHost(_ tunnel: TunnelDefinition) -> String { tunnel.remoteHost }
     static func tunnelLabel(_ tunnel: TunnelDefinition) -> String { tunnel.label }
 }

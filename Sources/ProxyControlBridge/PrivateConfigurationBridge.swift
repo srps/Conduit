@@ -236,7 +236,13 @@ package enum PrivateConfigurationBridge {
                 transparentProxyEnabled: dns.transparentProxyEnabled,
                 transparentProxyIP: dns.transparentProxyIP,
                 transparentProxyPort: dns.transparentProxyPort,
-                followVPNResolvers: dns.followVPNResolvers
+                followVPNResolvers: dns.followVPNResolvers,
+                trustedNetworks: dns.trustedNetworks.map { network in
+                    PrivateTrustedNetworkSettings(
+                        id: PrivateTrustedNetworkID(rawValue: network.id), name: network.name, enabled: network.enabled,
+                        dnsServers: network.dnsServers, domains: network.domains
+                    )
+                }
             ),
             tunnels: PrivateTunnelSettings(
                 definitions: tunnels.definitions.map { definition in
@@ -348,7 +354,13 @@ package enum PrivateConfigurationBridge {
                 transparentProxyEnabled: dns.transparentProxyEnabled,
                 transparentProxyIP: dns.transparentProxyIP,
                 transparentProxyPort: dns.transparentProxyPort,
-                followVPNResolvers: dns.followVPNResolvers
+                followVPNResolvers: dns.followVPNResolvers,
+                trustedNetworks: dns.trustedNetworks.map { network in
+                    TrustedNetwork(
+                        id: network.id.rawValue, name: network.name, enabled: network.enabled,
+                        dnsServers: network.dnsServers, domains: network.domains
+                    )
+                }
             ),
             tunnels: TunnelSection(
                 definitions: tunnels.definitions.map { definition in

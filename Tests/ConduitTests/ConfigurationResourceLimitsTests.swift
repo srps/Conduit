@@ -47,6 +47,8 @@ final class ConfigurationResourceLimitsTests: XCTestCase {
         .noProxyPattern: 253, .interceptPattern: 253,
         .pacURL: 16_384, .checkURL: 16_384, .dohProvider: 16_384, .browserTestURL: 16_384,
         .token: 64, .noProxyList: 8_192,
+        .trustedNetworks: 16, .trustedNetworkServers: 4, .trustedNetworkDomains: 8, .trustedNetworkName: 1_024,
+        .trustedNetworkServer: 253, .trustedNetworkDomain: 253,
     ]
 
     // MARK: - Policy

@@ -185,6 +185,10 @@ package enum ConfigurationFileSchema {
         ConfigurationMember(name: key.stringValue, component: .runtime, shape: interceptRuleShape(key))
     })
 
+    private static let trustedNetworkTable = ConfigurationObjectSchema(TrustedNetwork.CodingKeys.allCases.map { key in
+        ConfigurationMember(name: key.stringValue, component: .runtime, shape: trustedNetworkShape(key))
+    })
+
     private static let tunnelTable = ConfigurationObjectSchema(TunnelDefinition.CodingKeys.allCases.map { key in
         ConfigurationMember(name: key.stringValue, component: .runtime, shape: tunnelShape(key))
     })
@@ -219,6 +223,7 @@ package enum ConfigurationFileSchema {
         case .upstreams: .objectArray(count: .upstreams, members: upstreamTable)
         case .dnsEntries: .objectArray(count: .dnsEntries, members: dnsEntryTable)
         case .dnsInterceptRules: .objectArray(count: .interceptRules, members: interceptRuleTable)
+        case .dnsTrustedNetworks: .objectArray(count: .trustedNetworks, members: trustedNetworkTable)
         case .tunnelDefinitions: .objectArray(count: .tunnelDefinitions, members: tunnelTable)
         case .noProxyHosts: .stringArray(count: .noProxyHosts, item: .noProxyPattern)
         case .forceProxyHosts: .stringArray(count: .forceProxyHosts, item: .forceProxyPattern)
@@ -252,6 +257,16 @@ package enum ConfigurationFileSchema {
         case .pattern: .string(.interceptPattern)
         case .interceptIP: .string(.interceptAddress)
         case .enabled: .bool
+        }
+    }
+
+    private static func trustedNetworkShape(_ key: TrustedNetwork.CodingKeys) -> ConfigurationValueShape {
+        switch key {
+        case .id: .decodedString
+        case .name: .string(.trustedNetworkName)
+        case .enabled: .bool
+        case .dnsServers: .stringArray(count: .trustedNetworkServers, item: .trustedNetworkServer)
+        case .domains: .stringArray(count: .trustedNetworkDomains, item: .trustedNetworkDomain)
         }
     }
 

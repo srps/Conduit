@@ -523,6 +523,17 @@ extension PrivateJSONEmitter {
             try member("transparentProxyIP") { try writeString(value.transparentProxyIP) }
             try member("transparentProxyPort") { try writeInt(value.transparentProxyPort) }
             try member("followVPNResolvers") { try writeBool(value.followVPNResolvers) }
+            try member("trustedNetworks") { try array(value.trustedNetworks) { try writeTrustedNetwork($0) } }
+        }
+    }
+
+    private func writeTrustedNetwork(_ value: PrivateTrustedNetworkSettings) throws {
+        try object {
+            try member("id") { try writeUUID(value.id.rawValue) }
+            try member("name") { try writeString(value.name) }
+            try member("enabled") { try writeBool(value.enabled) }
+            try member("dnsServers") { try array(value.dnsServers) { try writeString($0) } }
+            try member("domains") { try array(value.domains) { try writeString($0) } }
         }
     }
 

@@ -74,6 +74,9 @@ final class ConfigDiffListenerTests: XCTestCase {
         "dns.transparentProxyIP": Row(replacesListeners: true) { $0.dns.transparentProxyIP = "127.44.3.9" },
         "dns.transparentProxyPort": Row(replacesListeners: true) { $0.dns.transparentProxyPort += 1 },
         "dns.followVPNResolvers": Row(replacesListeners: true) { $0.dns.followVPNResolvers.toggle() },
+        "dns.trustedNetworks": Row(replacesListeners: true) {
+            $0.dns.trustedNetworks.append(TrustedNetwork(name: "Office", dnsServers: ["10.0.0.53"]))
+        },
 
         "tunnels.maxSessions": Row(replacesListeners: false) { $0.tunnels.maxSessions += 1 },
         "tunnels.maxSessionsPerTunnel": Row(replacesListeners: false) { $0.tunnels.maxSessionsPerTunnel += 1 },

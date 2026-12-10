@@ -558,7 +558,7 @@ private struct WireDNS: Decodable {
 
     private enum Keys: String, CodingKey {
         case forwarderEnabled, forwarderPort, dohProviders, entries, interceptRules
-        case transparentProxyEnabled, transparentProxyIP, transparentProxyPort, followVPNResolvers
+        case transparentProxyEnabled, transparentProxyIP, transparentProxyPort, followVPNResolvers, trustedNetworks
     }
 
     init(from decoder: any Decoder) throws {
@@ -572,7 +572,27 @@ private struct WireDNS: Decodable {
             transparentProxyEnabled: try c.decode(Bool.self, forKey: .transparentProxyEnabled),
             transparentProxyIP: try c.decode(String.self, forKey: .transparentProxyIP),
             transparentProxyPort: try c.decode(Int.self, forKey: .transparentProxyPort),
-            followVPNResolvers: try c.decode(Bool.self, forKey: .followVPNResolvers)
+            followVPNResolvers: try c.decode(Bool.self, forKey: .followVPNResolvers),
+            trustedNetworks: try c.decode([WireTrustedNetwork].self, forKey: .trustedNetworks).map(\.value)
+        )
+    }
+}
+
+private struct WireTrustedNetwork: Decodable {
+    let value: PrivateTrustedNetworkSettings
+
+    private enum Keys: String, CodingKey {
+        case id, name, enabled, dnsServers, domains
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.strictContainer(Keys.self)
+        value = PrivateTrustedNetworkSettings(
+            id: PrivateTrustedNetworkID(rawValue: try WireValue.uuid(c.decode(String.self, forKey: .id))),
+            name: try c.decode(String.self, forKey: .name),
+            enabled: try c.decode(Bool.self, forKey: .enabled),
+            dnsServers: try c.decode([String].self, forKey: .dnsServers),
+            domains: try c.decode([String].self, forKey: .domains)
         )
     }
 }
