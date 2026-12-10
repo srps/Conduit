@@ -14,11 +14,15 @@ enum TrustedNetworkScenarios {
     private static let otherServer = "192.0.2.53"
     private static let proxyName = "proxy.corp.example"
     private static let answer = "127.0.0.1"
+    private static let probeHost = "tnd.corp.example"
+    private static let pin = String(repeating: "5e", count: 32)
 
     /// No VPN, DoH never answers, and the network's own server knows the upstream's name (decision 0058). Untrusted,
     /// the name is refused as decision 0050 refuses it. Trusted by the user's entry, then by a configuration profile's,
     /// it resolves through the network's server and the answered address reaches the upstream. Another network,
-    /// with different servers, stays refused.
+    /// with different servers, stays refused. The first refusal on each network sends one test query to its server;
+    /// the answer reaches no client, and the snapshot offers the network for trust until the user says Never. A
+    /// profile's entry with an HTTPS probe trusts the network only once the probe passed (decision 0058 items 9, 11).
     @RuntimeActor
     static func proxyNamesViaTrustedNetwork() async throws -> ScenarioResult {
         let name = "dns-proxy-names-via-trusted-network"
@@ -68,6 +72,8 @@ enum TrustedNetworkScenarios {
         let vpn = FakeVPNStatusObserver()
         let pushed = FakePushedResolverObserver()
         let managed = FakeManagedPreferences()
+        let probe = FakeTrustedNetworkProbe()
+        let cisco = FakeCiscoProfileDirectory()
         var tuning = DNSForwarderTuning()
         let endpoints = [officeServer: office.port, otherServer: other.port]
         tuning.internalServerEndpoint = { server in ("127.0.0.1", endpoints[server] ?? 9) }
@@ -97,6 +103,8 @@ enum TrustedNetworkScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: pushed,
                 managedPreferences: managed,
+                trustProbe: probe,
+                ciscoProfiles: cisco,
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,
@@ -163,7 +171,11 @@ enum TrustedNetworkScenarios {
                     && $0.networkTrust.matchedID == nil
             })
             check("untrusted, the proxy's name is refused", try await resolve(proxyName) == nil)
-            check("untrusted, the network's server is not asked for it", office.count(proxyName) == 0)
+            check("the refusal sends one test query and the snapshot offers the network", try await settles {
+                $0.networkTrust.suggested
+            } && office.count(proxyName) == 1)
+            check("the test's answer never reaches the client", try await resolve(proxyName) == nil)
+            check("never a second test in the same network change", office.count(proxyName) == 1)
 
             let entry = TrustedNetwork(name: "Office", dnsServers: [officeServer], domains: ["corp.example"])
             try await reload { $0.dnsTrustedNetworks = [entry] }
@@ -172,7 +184,8 @@ enum TrustedNetworkScenarios {
             })
             let dohBefore = doh.accepted
             let resolved = try await resolve(proxyName)
-            check("trusted, the proxy's name resolves through the network's server", resolved == answer && office.count(proxyName) == 1)
+            check("trusted, the prompt is gone", try await !snapshot().networkTrust.suggested)
+            check("trusted, the proxy's name resolves through the network's server", resolved == answer && office.count(proxyName) == 2)
             check("DoH is not asked for the proxy's name", doh.accepted == dohBefore)
             check("the answered address reaches the upstream proxy", await reachesTheUpstream(at: resolved ?? "0.0.0.0"))
 
@@ -180,7 +193,20 @@ enum TrustedNetworkScenarios {
             check("on another network the entry no longer matches", try await settles {
                 $0.networkTrust.servers == [otherServer] && $0.networkTrust.matchedID == nil
             })
-            check("on another network the proxy's name is refused", try await resolve(proxyName) == nil && other.count(proxyName) == 0)
+            check("on another network the proxy's name is refused", try await resolve(proxyName) == nil)
+            check("the other network is tested once and offered", try await settles { $0.networkTrust.suggested } && other.count(proxyName) == 1)
+            try await reload {
+                $0.dnsDismissedNetworks = TrustedNetworks.dismissing(
+                    NetworkFingerprint(servers: [otherServer], domains: ["corp.example"]), in: $0.dnsDismissedNetworks
+                )
+            }
+            check("Never takes the prompt down", try await settles { !$0.networkTrust.suggested })
+            joins([officeServer])
+            check("away to the office", try await settles { $0.networkTrust.servers == [officeServer] })
+            joins([otherServer])
+            check("back on the dismissed network", try await settles { $0.networkTrust.servers == [otherServer] })
+            check("a dismissed network is refused and never tested again", try await resolve(proxyName) == nil && other.count(proxyName) == 1)
+            check("a dismissed network is not offered", try await !snapshot().networkTrust.suggested)
 
             try await reload { $0.dnsTrustedNetworks = [] }
             managed.set([ManagedTrustedNetworksReader.trustedNetworksKey: [
@@ -188,7 +214,32 @@ enum TrustedNetworkScenarios {
             ]])
             joins([officeServer])
             check("the profile's entry matches the network", try await settles { $0.networkTrust.matchedSource == .managed })
-            check("trusted by the profile, the proxy's name resolves", try await resolve(proxyName) == answer && office.count(proxyName) == 2)
+            check("trusted by the profile, the proxy's name resolves", try await resolve(proxyName) == answer && office.count(proxyName) == 3)
+
+            probe.set(.pinMismatch, for: probeHost)
+            managed.set([ManagedTrustedNetworksReader.trustedNetworksKey: [
+                ["Name": "Office (pinned)", "DNSServers": [officeServer], "Domains": ["corp.example"],
+                 "HTTPSProbe": ["Host": probeHost, "CertificateSHA256": [pin]]],
+            ]])
+            joins([otherServer])
+            check("away to the other network", try await settles { $0.networkTrust.servers == [otherServer] })
+            // The profile is read with the reading that leaves the office, so its new entry already probed the office
+            // once there, and that outcome was dropped with the network change.
+            let probesBefore = probe.recorded.count
+            joins([officeServer])
+            check("a pinned entry's probe runs on the network change", try await settles { _ in probe.recorded.count == probesBefore + 1 })
+            check("a pin mismatch leaves the network untrusted", try await settles {
+                $0.networkTrust.servers == [officeServer] && $0.networkTrust.matchedID == nil
+            })
+            check("the probe resolves its host through the network's server", probe.recorded.last?.resolvers == [officeServer])
+            probe.set(.passed, for: probeHost)
+            joins([otherServer])
+            check("away again", try await settles { $0.networkTrust.servers == [otherServer] })
+            joins([officeServer])
+            check("a passing probe trusts the network", try await settles {
+                $0.networkTrust.matchedSource == .managed && $0.networkTrust.servers == [officeServer]
+            })
+            check("trusted by the pinned entry, the proxy's name resolves", try await resolve(proxyName) == answer)
             notes.append("office server saw \(office.total), other server saw \(other.total), DoH accepted \(doh.accepted)")
         } catch {
             notes.append("failed: \(error)")
@@ -213,8 +264,18 @@ enum TrustedNetworkScenarios {
             notes.append("dns.proxy_host_via_trusted_network: \(via)")
             check("the trusted lookup is reported answered", via.first == "name=\(proxyName) network=Office servers=1 outcome=answered suppressed=0")
             check("the profile is reported with counts", details("config.managed_trusted_networks").last == "count=1 dropped=0 user_entries=allowed")
-            check("no event carries a network server's address", !events.contains {
-                ($0.detail ?? "").contains(officeServer) || ($0.detail ?? "").contains(otherServer)
+            let probes = details("network.trust_probe")
+            notes.append("network.trust_probe: \(probes)")
+            check("each probe is reported with its outcome", probes.contains("network=Office_(pinned) outcome=pin_mismatch")
+                && probes.contains("network=Office_(pinned) outcome=passed"))
+            let suggested = details("dns.trusted_network_suggested")
+            notes.append("dns.trusted_network_suggested: \(suggested)")
+            check("the prompt is reported shown, dismissed and suppressed", suggested.filter { $0.hasSuffix("outcome=shown") }.count == 2
+                && suggested.contains("servers=1 domains=1 cisco=none outcome=dismissed")
+                && suggested.contains("servers=1 domains=1 cisco=none outcome=suppressed"))
+            check("no event carries a network server's address or a pin", !events.contains {
+                let detail = $0.detail ?? ""
+                return detail.contains(officeServer) || detail.contains(otherServer) || detail.contains(pin.prefix(8))
             })
         } catch {
             notes.append("events unreadable: \(error)")
