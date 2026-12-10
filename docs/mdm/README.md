@@ -42,7 +42,7 @@ Conduit reads the profile when its network observer starts and with each network
 
 ## The trust prompt
 
-When the user entries are allowed and no entry trusts the current network, Conduit refuses the proxies' names there. The first refusal on a network sends one test query for that name to the network's DNS server. The answer is discarded. If the server knows the name, the menu bar popover and a notification ask "This network's DNS knows your proxies. Trust it?" with Trust, Not now and Never for this network. Never is kept in a list of at most 16 networks, which Settings > DNS can forget. Set `AllowUserTrustedNetworks` to `false` to turn the prompt off.
+When the user entries are allowed and no entry trusts the current network, Conduit refuses the proxies' names there. The first refusal on a network sends one test query for that name to the network's DNS server. The answer is discarded. If the server knows the name, the menu bar popover and Overview ask "This network's DNS knows your proxies. Trust it?" with Review…, Trust, Not now and Never for this network. A notification asks the same with Review… and Never for this network. It cannot trust: Review… and a click on the notification open a review window that shows the network's DNS servers and domains and the risk of trusting it without a certificate pin, and only its Trust button trusts. Never is kept in a list of at most 16 networks, which Settings > DNS can forget. Set `AllowUserTrustedNetworks` to `false` to turn the prompt off.
 
 ## Risk
 
