@@ -30,31 +30,34 @@ package struct SystemManagedPreferences: ManagedPreferencesReading {
 package enum ManagedTrustedNetworksReader {
     package static let trustedNetworksKey = "TrustedNetworks"
     package static let allowUserTrustedNetworksKey = "AllowUserTrustedNetworks"
+    package static let importCiscoTrustedNetworksKey = "ImportCiscoTrustedNetworks"
 
     package static func read(_ preferences: any ManagedPreferencesReading) -> ManagedTrustedNetworks {
         let allowsUser = (preferences.managedValue(forKey: allowUserTrustedNetworksKey) as? Bool) ?? true
+        let importsCisco = preferences.managedValue(forKey: importCiscoTrustedNetworksKey) as? Bool
         guard let raw = preferences.managedValue(forKey: trustedNetworksKey) else {
-            return ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: allowsUser)
+            return ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: allowsUser, importsCisco: importsCisco)
         }
         guard let list = raw as? [Any] else {
-            return ManagedTrustedNetworks(entries: [], dropped: 1, allowsUserEntries: allowsUser)
+            return ManagedTrustedNetworks(entries: [], dropped: 1, allowsUserEntries: allowsUser, importsCisco: importsCisco)
         }
         var entries: [TrustedNetwork] = []
         var dropped = 0
         for (index, element) in list.enumerated() {
             guard entries.count < TrustedNetwork.maximumEntries,
                   let dictionary = element as? [String: Any],
-                  let entry = entry(dictionary, index: index), entry.problem == nil else {
+                  let entry = entry(dictionary, index: index), entry.problem(as: .managed) == nil else {
                 dropped += 1
                 continue
             }
             entries.append(entry)
         }
-        return ManagedTrustedNetworks(entries: entries, dropped: dropped, allowsUserEntries: allowsUser)
+        return ManagedTrustedNetworks(entries: entries, dropped: dropped, allowsUserEntries: allowsUser, importsCisco: importsCisco)
     }
 
-    /// One profile dictionary: `Name`, `DNSServers`, optional `Domains` and `Enabled` (default true). Domains are
-    /// normalized as Settings normalizes them; everything else is taken as written and left to the validator.
+    /// One profile dictionary: `Name`, `DNSServers`, optional `Domains`, `Enabled` (default true) and `HTTPSProbe`.
+    /// Domains and pins are normalized as Settings normalizes them; everything else is taken as written and left to
+    /// the validator.
     static func entry(_ dictionary: [String: Any], index: Int) -> TrustedNetwork? {
         guard let name = dictionary["Name"] as? String,
               let servers = strings(dictionary["DNSServers"]) else { return nil }
@@ -66,10 +69,33 @@ package enum ManagedTrustedNetworksReader {
         case let value as Bool: enabled = value
         default: return nil
         }
+        let probe: TrustedNetworkProbe?
+        switch dictionary["HTTPSProbe"] {
+        case nil: probe = nil
+        case let value as [String: Any]:
+            guard let parsed = self.probe(value) else { return nil }
+            probe = parsed
+        default: return nil
+        }
         return TrustedNetwork(
             id: stableID(index), name: name, enabled: enabled,
             dnsServers: servers.map { $0.trimmingCharacters(in: .whitespaces) },
-            domains: domains.map(TrustedNetwork.normalizedDomain)
+            domains: domains.map(TrustedNetwork.normalizedDomain),
+            httpsProbe: probe
+        )
+    }
+
+    /// `Host`, optional `Port` (default 443) and `CertificateSHA256`, one hash or a list.
+    static func probe(_ dictionary: [String: Any]) -> TrustedNetworkProbe? {
+        guard let host = dictionary["Host"] as? String, let pins = strings(dictionary["CertificateSHA256"]) else { return nil }
+        let port: Int
+        switch dictionary["Port"] {
+        case nil: port = TrustedNetworkProbe.defaultPort
+        case let value as Int: port = value
+        default: return nil
+        }
+        return TrustedNetworkProbe(
+            host: TrustedNetwork.normalizedDomain(host), port: port, certificateSHA256: pins.map(TrustedNetworkProbe.normalizedPin)
         )
     }
 
