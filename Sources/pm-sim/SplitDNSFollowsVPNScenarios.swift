@@ -363,6 +363,8 @@ enum SplitDNSFollowsVPNScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: observer ?? pushed,
                 managedPreferences: FakeManagedPreferences(),
+                trustProbe: FakeTrustedNetworkProbe(),
+                ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

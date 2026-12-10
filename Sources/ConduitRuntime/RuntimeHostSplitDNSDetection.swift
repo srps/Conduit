@@ -19,7 +19,7 @@ extension RuntimeHost {
         guard wanted != splitDNSDetectionRunning else { return }
         splitDNSDetectionRunning = wanted
         if wanted {
-            applyManagedTrustedNetworks()
+            applyTrustedNetworkSources()
             splitDNSDetection.start()
             pushedResolverObserver.start()
         } else {
@@ -36,7 +36,7 @@ extension RuntimeHost {
     /// A set that needs a release first or lands mid-pass waits for the override pass, so the relay never lacks the tunnel.
     func applyPendingSplitDNSDetection() {
         defer { requestVPNDNSOverrideRun(pollStatus: false) }
-        applyManagedTrustedNetworks()
+        applyTrustedNetworkSources()
         applyNetworkResolver(splitDNSDetection.lastReading.network)
         guard let pending = splitDNSDetection.take() else { return }
         for change in pending.store {
@@ -64,17 +64,29 @@ extension RuntimeHost {
         applyDetectedSet(set)
     }
 
-    /// Reads the configuration profile's trusted networks again (decision 0058), at the observer's start and with each
-    /// network reading, and reports a change with counts only.
-    func applyManagedTrustedNetworks() {
+    /// Reads the configuration profile's trusted networks and Cisco Secure Client's again (decision 0058), at the
+    /// observer's start, with each network reading and when the import setting changes, and reports a change with
+    /// counts only.
+    func applyTrustedNetworkSources() {
         let managed = ManagedTrustedNetworksReader.read(managedPreferences)
-        guard orchestrator.applyManagedTrustedNetworks(managed) else { return }
-        let detail = "count=\(managed.entries.count) dropped=\(managed.dropped) "
-            + "user_entries=\(managed.allowsUserEntries ? "allowed" : "ignored")"
-        record(
-            RuntimeEvent(kind: .config, event: "config.managed_trusted_networks", detail: detail),
-            level: managed.dropped > 0 ? .warning : .notice
-        )
+        if orchestrator.applyManagedTrustedNetworks(managed) {
+            let detail = "count=\(managed.entries.count) dropped=\(managed.dropped) "
+                + "user_entries=\(managed.allowsUserEntries ? "allowed" : "ignored")"
+            record(
+                RuntimeEvent(kind: .config, event: "config.managed_trusted_networks", detail: detail),
+                level: managed.dropped > 0 ? .warning : .notice
+            )
+        }
+        // The profile's `ImportCiscoTrustedNetworks` wins over the setting. Off, no file is read.
+        let imports = managed.importsCisco ?? orchestrator.config.dns.importCiscoTrustedNetworks
+        let imported = imports ? ciscoImport.refresh(from: ciscoProfiles) : .none
+        if orchestrator.applyImportedTrustedNetworks(imported) {
+            let detail = "profiles=\(imported.profiles) entries=\(imported.entries.count) dropped=\(imported.dropped)"
+            record(
+                RuntimeEvent(kind: .config, event: "config.cisco_trusted_networks", detail: detail),
+                level: imported.dropped > 0 ? .warning : .notice
+            )
+        }
     }
 
     /// Reports counts only, never the addresses.

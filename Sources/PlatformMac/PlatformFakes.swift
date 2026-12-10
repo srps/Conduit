@@ -2459,3 +2459,80 @@ package final class FakeManagedPreferences: ManagedPreferencesReading, @unchecke
         lock.withLock { values[key] }
     }
 }
+
+/// Scripted HTTPS probe outcomes, by host, for a test or simulator. A host with no script is unreachable. Every request
+/// is recorded. `@unchecked Sendable`: `outcomes`, `delays` and `requests` are read and written only under `lock`.
+package final class FakeTrustedNetworkProbe: TrustedNetworkProbing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcomes: [String: TrustedNetworkProbeOutcome]
+    private var delays: [String: Duration] = [:]
+    private var requests: [TrustedNetworkProbeRequest] = []
+
+    package init(_ outcomes: [String: TrustedNetworkProbeOutcome] = [:]) {
+        self.outcomes = outcomes
+    }
+
+    package func set(_ outcome: TrustedNetworkProbeOutcome, for host: String, after delay: Duration = .zero) {
+        lock.withLock {
+            outcomes[host] = outcome
+            delays[host] = delay
+        }
+    }
+
+    package var recorded: [TrustedNetworkProbeRequest] {
+        lock.withLock { requests }
+    }
+
+    package func probe(_ request: TrustedNetworkProbeRequest) async -> TrustedNetworkProbeOutcome {
+        let (outcome, delay) = lock.withLock { () -> (TrustedNetworkProbeOutcome, Duration) in
+            requests.append(request)
+            return (outcomes[request.probe.host] ?? .unreachable, delays[request.probe.host] ?? .zero)
+        }
+        if delay > .zero {
+            do { try await Task.sleep(for: delay) } catch { return .timeout }
+        }
+        return outcome
+    }
+}
+
+/// Cisco Secure Client's profile directory in memory, for a test or simulator. `@unchecked Sendable`: `files` is read
+/// and written only under `lock`.
+package final class FakeCiscoProfileDirectory: CiscoProfileDirectoryReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [(file: CiscoProfileFile, data: Data)] = []
+    private var reads = 0
+
+    package init() {}
+
+    /// Adds or replaces `name` with `contents`, stamped `modified`.
+    package func set(_ name: String, contents: String, modified: Date = Date()) {
+        let data = Data(contents.utf8)
+        let file = CiscoProfileFile(path: "/fake/cisco/\(name)", modified: modified, size: data.count)
+        lock.withLock {
+            files.removeAll { $0.file.name == name }
+            files.append((file, data))
+            files.sort { $0.file.name < $1.file.name }
+        }
+    }
+
+    package func remove(_ name: String) {
+        lock.withLock { files.removeAll { $0.file.name == name } }
+    }
+
+    /// How many times a file's contents were read.
+    package var contentReads: Int {
+        lock.withLock { reads }
+    }
+
+    package func profileFiles() -> [CiscoProfileFile] {
+        lock.withLock { files.map(\.file) }
+    }
+
+    package func contents(of file: CiscoProfileFile, limit: Int) -> Data? {
+        lock.withLock {
+            reads += 1
+            guard let data = files.first(where: { $0.file.path == file.path })?.data, data.count <= limit else { return nil }
+            return data
+        }
+    }
+}

@@ -138,6 +138,8 @@ final class AppStateHarness {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
                 managedPreferences: FakeManagedPreferences(),
+                trustProbe: FakeTrustedNetworkProbe(),
+                ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: wake,
                 homeDirectory: homeDirectory,
                 resolverDirectory: machine.resolverDirectory.path,

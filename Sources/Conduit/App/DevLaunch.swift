@@ -552,6 +552,8 @@ enum DevLaunch {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
                 managedPreferences: FakeManagedPreferences(),
+                trustProbe: FakeTrustedNetworkProbe(),
+                ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

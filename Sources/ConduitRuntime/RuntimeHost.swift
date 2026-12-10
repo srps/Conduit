@@ -303,6 +303,9 @@ package final class RuntimeHost {
     let pushedResolverObserver: any PushedResolverObserving
     /// A configuration profile's forced preferences, read for its trusted networks (decision 0058).
     let managedPreferences: any ManagedPreferencesReading
+    let ciscoProfiles: any CiscoProfileDirectoryReading
+    /// The last read of the Cisco profiles, so a network reading re-reads them only when a file changed.
+    var ciscoImport = CiscoTrustedNetworksImport()
     /// One delivery to the owner for a burst of readings, and one more for those that land while it runs.
     private let pushedResolverUpdates = CoalescedObserverDelivery()
     /// Whether the observer is started. Written only by `reconcileSplitDNSDetection`.
@@ -458,6 +461,7 @@ package final class RuntimeHost {
         self.networkPathObserver = effects.networkPath
         self.pushedResolverObserver = effects.pushedResolvers
         self.managedPreferences = effects.managedPreferences
+        self.ciscoProfiles = effects.ciscoProfiles
         self.networkPathSettle = networkPathSettle
         self.networkLocationObserver = effects.networkLocation
         self.systemWakeObserver = effects.wake
@@ -563,7 +567,8 @@ package final class RuntimeHost {
             resolverManager: tunnelResolverManager,
             portHolderProbe: effects.portHolderProbe,
             connectivityProbe: effects.connectivityProbe.override,
-            dnsForwarderTuning: dnsForwarderTuning
+            dnsForwarderTuning: dnsForwarderTuning,
+            trustProbe: effects.trustProbe
         )
         self.orchestrator = orchestrator
 
@@ -1933,6 +1938,9 @@ extension RuntimeHost: RuntimeReconcilerHost {
     package func applyConfigChange(_ new: ProxyConfig, from old: ProxyConfig) async -> RuntimeConfigApplication {
         await orchestrator.applyConfigChange(new, from: old)
         reconcileSplitDNSDetection()
+        if new.dns.importCiscoTrustedNetworks != old.dns.importCiscoTrustedNetworks {
+            applyTrustedNetworkSources()
+        }
         return .held(orchestrator.config)
     }
 

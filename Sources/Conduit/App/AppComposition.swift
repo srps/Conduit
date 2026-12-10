@@ -134,6 +134,8 @@ extension AppComposition {
                 },
                 pushedResolvers: PushedResolverMonitor(),
                 managedPreferences: SystemManagedPreferences(),
+                trustProbe: SystemTrustedNetworkProbe(),
+                ciscoProfiles: SystemCiscoProfileDirectory(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
                 resolverDirectory: "/etc/resolver",
