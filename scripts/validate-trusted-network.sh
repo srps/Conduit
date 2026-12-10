@@ -138,8 +138,12 @@ for e in c.get("dnsTrustedNetworks") or []:
 ' "$config" "${net_servers[*]}" "${net_domains[*]}")"
 if [[ "$expect" == trusted ]]; then
     if [[ -n "$user_match" || "$managed_entries" != 0 || "$cisco_tnd" != 0 ]]; then
-        note "Fingerprint vs entries" "${user_match:+user entry '$user_match' matches}${user_match:-no user entry matches; relying on managed, Cisco or a probe}" \
-            "${user_match:+a user entry matches}${user_match:-no user entry matches}"
+        # The entry's name defaults to the network's domain, so only the console line names it.
+        if [[ -n "$user_match" ]]; then
+            note "Fingerprint vs entries" "user entry '$user_match' matches" "a user entry matches"
+        else
+            note "Fingerprint vs entries" "no user entry matches; relying on managed, Cisco or a probe" "no user entry matches"
+        fi
     else
         fail "Fingerprint vs entries" "no trust source: Settings > DNS > Trusted networks > Trust current network"
     fi
