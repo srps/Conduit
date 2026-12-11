@@ -17,6 +17,10 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
     private let recoveries = NIOLockedValueBox<[DNSResolutionRecovery]>([])
     private let networkServers = NIOLockedValueBox<[String]>([networkServer])
     private let trustedMatch = NIOLockedValueBox<SourcedTrustedNetwork?>(nil)
+    /// The profile's `TrustedNetworkDNSFirstAfterWake`, nil when it is silent.
+    private let managedDNSFirst = NIOLockedValueBox<Bool?>(nil)
+    /// How far the forwarder's recovery-window clock has moved past the real one.
+    private let clockAdvance = NIOLockedValueBox<TimeAmount>(.zero)
     private static let officeNetwork = NetworkFingerprint(servers: [networkServer], domains: ["corp.example"])
     private static let office = SourcedTrustedNetwork(
         TrustedNetwork(name: "Office LAN", dnsServers: [networkServer], domains: ["corp.example"]), source: .user
@@ -576,6 +580,165 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         XCTAssertEqual(recoveries.withLockedValue { $0 }.count, 2, "a reset begins a new path, watched again")
     }
 
+    // MARK: - Trusted network's DNS first after a wake (decision 0058 item 12)
+
+    private func dnsFirstOn(_ config: inout ProxyConfig) {
+        corpConfig(&config)
+        config.dns.trustedNetworkDNSFirstAfterWake = true
+    }
+
+    func testWithinTheWindowAfterAWakeAPublicNameIsAskedOfTheTrustedNetworkFirstAndNotDoH() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("www.example.com", port: port)
+
+        XCTAssertEqual(answer, Self.networkIP, "the trusted network's server answers first")
+        XCTAssertEqual(network.queryCount("www.example.com"), 1)
+        XCTAssertEqual(doh.requestCount(), 0, "DoH is not asked when the network answers")
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").compactMap(\.detail), [
+            "name=www.example.com network=Office_LAN servers=1 outcome=answered suppressed=0",
+        ], "a count and the entry's name, never an address")
+        XCTAssertEqual(events(named: "dns.network_resolver_fallback").count, 0, "not a decision 0050 fallback")
+
+        let cached = try await SplitDNSProbe.resolve("www.example.com", port: port, txID: 0x5D31)
+        XCTAssertEqual(cached, Self.networkIP)
+        XCTAssertEqual(network.queryCount("www.example.com"), 1, "cached as the network fallback's answer is")
+    }
+
+    func testANetworkChangeOpensTheWindowButAVPNConnectingDoesNot() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+
+        forwarder?.resetUpstreamTransports(reason: "vpn_connected")
+        let before = try await SplitDNSProbe.resolve("one.example", port: port)
+        XCTAssertEqual(before, Self.publicIP, "a VPN connecting is not a wake or a network change")
+        XCTAssertEqual(network.totalQueries, 0)
+
+        forwarder?.resetUpstreamTransports(reason: "network_change")
+        let after = try await SplitDNSProbe.resolve("two.example", port: port, txID: 0x5D32)
+        XCTAssertEqual(after, Self.networkIP)
+    }
+
+    func testOutsideTheWindowAPublicNameKeepsDoHFirst() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+
+        let beforeAnyWake = try await SplitDNSProbe.resolve("one.example", port: port)
+        XCTAssertEqual(beforeAnyWake, Self.publicIP, "no wake yet, no window")
+
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+        clockAdvance.withLockedValue { $0 = .seconds(31) }
+        let afterTheWindow = try await SplitDNSProbe.resolve("two.example", port: port, txID: 0x5D33)
+
+        XCTAssertEqual(afterTheWindow, Self.publicIP, "30 s after the wake DoH is first again")
+        XCTAssertEqual(network.totalQueries, 0)
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").count, 0)
+    }
+
+    func testWithTheOptionOffAWakeKeepsDoHFirst() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: corpConfig)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("www.example.com", port: port)
+
+        XCTAssertEqual(answer, Self.publicIP)
+        XCTAssertEqual(network.totalQueries, 0, "off by default")
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").count, 0)
+    }
+
+    func testTheProfileOverridesTheSettingEitherWay() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        managedDNSFirst.withLockedValue { $0 = false }
+        let forcedOff = try await SplitDNSProbe.resolve("one.example", port: port)
+        XCTAssertEqual(forcedOff, Self.publicIP, "the profile turns it off over the setting")
+        XCTAssertEqual(network.totalQueries, 0)
+
+        managedDNSFirst.withLockedValue { $0 = true }
+        let forcedOn = try await SplitDNSProbe.resolve("two.example", port: port, txID: 0x5D34)
+        XCTAssertEqual(forcedOn, Self.networkIP)
+    }
+
+    func testOnAnUntrustedNetworkAWakeKeepsDoHFirst() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("www.example.com", port: port)
+
+        XCTAssertEqual(answer, Self.publicIP)
+        XCTAssertEqual(network.totalQueries, 0, "only a trusted network's DNS is asked first")
+    }
+
+    func testPushedServersInUseMeanTheTrustedNetworkIsNotAskedFirst() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let tunnel = try await silentServer()
+        let doh = try await dohProvider(silent: false)
+        let table = SplitDNSTable(
+            manual: [],
+            detected: [SplitDNSRule(domain: "de.corp.example", servers: ["10.0.0.53"], origins: [.detected(interface: "utun4")])]
+        )
+        let port = try await start(
+            dohPort: doh.port, networkPort: network.port, internalPort: tunnel.port, table: table, configure: dnsFirstOn
+        )
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("www.example.com", port: port)
+
+        XCTAssertEqual(answer, Self.publicIP)
+        XCTAssertEqual(network.totalQueries, 0, "never while a tunnel's servers are in use")
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").count, 0)
+    }
+
+    func testASilentTrustedNetworkFallsThroughToDoH() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await silentServer()
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("www.example.com", port: port)
+
+        XCTAssertEqual(answer, Self.publicIP, "DoH answers what the network did not")
+        XCTAssertEqual(network.received, 1, "asked once, first")
+        XCTAssertGreaterThan(doh.requestCount(), 0)
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").compactMap(\.detail), [
+            "name=www.example.com network=Office_LAN servers=1 outcome=silent suppressed=0",
+        ])
+    }
+
+    func testAProxyHostWithinTheWindowStillTakesTheTrustedNetworkRoute() async throws {
+        trustedMatch.withLockedValue { $0 = Self.office }
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: false)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, configure: dnsFirstOn)
+        forwarder?.resetUpstreamTransports(reason: "system_wake")
+
+        let answer = try await SplitDNSProbe.resolve("proxy.corp.example", port: port)
+
+        XCTAssertEqual(answer, Self.networkIP)
+        XCTAssertEqual(doh.requestCount(), 0)
+        XCTAssertEqual(events(named: "dns.proxy_host_via_trusted_network").count, 1, "decision 0058's own route")
+        XCTAssertEqual(events(named: "dns.network_first_after_wake").count, 0)
+    }
+
     private enum InternalServerHealthThreshold {
         static let silences = 3
     }
@@ -610,6 +773,9 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         tuning.dohRequestTimeout = dohRequestTimeout
         tuning.networkResolverTimeout = networkResolverTimeout
         if let lookupWindow { tuning.lookupWindow = lookupWindow }
+        let advance = clockAdvance
+        tuning.now = { NIODeadline.now() + advance.withLockedValue { $0 } }
+        let managed = managedDNSFirst
         let events = events
         let recoveries = recoveries
         let servers = networkServers
@@ -623,7 +789,8 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
             networkResolverProvider: {
                 NetworkTrustState(
                     network: NetworkFingerprint(servers: servers.withLockedValue { $0 }, domains: ["corp.example"]),
-                    match: trusted.withLockedValue { $0 }
+                    match: trusted.withLockedValue { $0 },
+                    managedDNSFirstAfterWake: managed.withLockedValue { $0 }
                 )
             },
             trustSuggestion: trustSuggestion,

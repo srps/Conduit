@@ -46,6 +46,11 @@ package struct DNSForwarderTuning: Sendable {
     package var dohRequestTimeout: TimeInterval = DoHSessionFactory.requestTimeout
     package var networkResolverTimeout: TimeAmount = .milliseconds(1500)
     package var lookupWindow: TimeAmount = .milliseconds(Int64(UDPRelay.staleTimeoutSeconds * 1000))
+    /// How long after a transports reset for a wake or a network change a public name is asked of a trusted network's
+    /// DNS first, when `dns.trustedNetworkDNSFirstAfterWake` or the profile asks for it (decision 0058 item 12).
+    package var recoveryWindow: TimeAmount = .seconds(30)
+    /// The clock `recoveryWindow` is measured on, so a test can step past it.
+    package var now: @Sendable () -> NIODeadline = { .now() }
     /// Waits out what is left of `lookupWindow` for a lookup re-run after a transports reset; throws when cancelled.
     package var sleep: @Sendable (TimeAmount) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0.nanoseconds))) }
     /// How long a DNS-over-TCP connection with nothing outstanding may stay
@@ -85,6 +90,9 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     /// core, so a forwarder started while the path is down starts refusing. Satisfied until told otherwise: a host without a
     /// path observer, `pm-proxy` for one, resolves as before.
     private let pathSatisfied = NIOLockedValueBox(true)
+    /// When the recovery window of the last wake or network change ends (decision 0058 item 12); nil before the first.
+    /// Held here, not in the core, so a DNS section edit that restarts the core keeps it.
+    private let recoveryWindowEnd = NIOLockedValueBox<NIODeadline?>(nil)
     private var core: DNSResolutionCore? {
         get { currentCore.withLockedValue { $0 } }
         set { currentCore.withLockedValue { $0 = newValue } }
@@ -217,7 +225,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             pathSatisfied: { [pathSatisfied] in pathSatisfied.withLockedValue { $0 } },
             onMetrics: onMetrics,
             tuning: tuning,
-            eventSink: eventSink
+            eventSink: eventSink,
+            recoveryWindowEnd: recoveryWindowEnd
         )
         self.core = core
 
@@ -369,7 +378,17 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     /// proxy answer 407.
     package var doHSessions: [URLSession] { core?.doHSessions ?? [] }
 
+    /// The `dns.transports_reset` sources that open the recovery window of decision 0058 item 12: the Mac woke, or its
+    /// network path moved. A VPN coming up or a moved proxy listener is not a new network whose DNS a lookup should try first.
+    package static let recoveryWindowReasons: Set<String> = ["system_wake", "network_change"]
+
+    /// A reset for one of `recoveryWindowReasons` starts, or extends, `tuning.recoveryWindow` from now, also while the
+    /// forwarder is stopped, so a forwarder started inside the window still uses it.
     package func resetUpstreamTransports(reason: String) {
+        if Self.recoveryWindowReasons.contains(reason) {
+            let end = tuning.now() + tuning.recoveryWindow
+            recoveryWindowEnd.withLockedValue { $0 = $0.map { max($0, end) } ?? end }
+        }
         guard let core else {
             logger.log(.debug, "DNS forwarder transports reset skipped (forwarder not running). reason=\(reason)", category: .network)
             return
@@ -629,6 +648,10 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let proxyHostViaTunnelGate = RuntimeEventRepeatGate()
     /// One `dns.proxy_host_via_trusted_network` per outcome per minute, as for the tunnel.
     private let proxyHostViaTrustedNetworkGate = RuntimeEventRepeatGate()
+    /// One `dns.network_first_after_wake` per outcome per minute: a wake brings a burst of new names.
+    private let networkFirstGate = RuntimeEventRepeatGate()
+    /// The forwarder's `recoveryWindowEnd`, read on each public lookup.
+    private let recoveryWindowEnd: NIOLockedValueBox<NIODeadline?>
     /// What circuit events and logs call a network server, never its address.
     static let networkResolverLabel = "network-resolver"
     private let serverHealth = InternalServerHealth()
@@ -723,10 +746,12 @@ final class DNSResolutionCore: @unchecked Sendable {
         pathSatisfied: @escaping @Sendable () -> Bool,
         onMetrics: (@Sendable () -> Void)? = nil,
         tuning: DNSForwarderTuning,
-        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil
+        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
+        recoveryWindowEnd: NIOLockedValueBox<NIODeadline?> = NIOLockedValueBox(nil)
     ) {
         self.tuning = tuning
         self.eventSink = eventSink
+        self.recoveryWindowEnd = recoveryWindowEnd
         self.group = group
         self.logger = logger
         self.configProvider = configProvider
@@ -1023,7 +1048,8 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// (#296), then DoH, except an upstream proxy's own name while pushed servers are in use, which asks every pushed
     /// server as an internal name does and never DoH (decision 0051), and an upstream proxy's or the PAC file's name on a
     /// trusted network with no pushed servers in use, which asks every server of that network first and never DoH
-    /// (decision 0058); a name the table has no server for then gets one network-server attempt unless pushed servers are in use (decision 0050). A
+    /// (decision 0058); a name the table has no server for then gets one network-server attempt unless pushed servers are in use (decision 0050),
+    /// or, with decision 0058 item 12's option and within its recovery window on a trusted network, that attempt first and DoH only on its silence. A
     /// cancelled attempt ends as soon as its current step returns, starts no
     /// further one and counts nothing.
     private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
@@ -1120,6 +1146,13 @@ final class DNSResolutionCore: @unchecked Sendable {
                     viaNetworkResolver = true
                 }
             }
+        } else if table.firstServers.isEmpty,
+                  let first = await askNetworkFirstAfterWake(query: queryBytes, name: domain, table: table, config: config, began: began) {
+            // Decision 0058 item 12: right after a wake or a network change, the trusted network's reply, NXDOMAIN
+            // included, is the answer, and is cached as the decision 0050 fallback's is.
+            response = first
+            answered = true
+            viaNetworkResolver = true
         } else {
             // One internal attempt for a public name, on the first server
             // whose circuit is closed. With no enabled entry there is no
@@ -1312,6 +1345,37 @@ final class DNSResolutionCore: @unchecked Sendable {
         return attempt.response
     }
 
+    /// Decision 0058 item 12: a public name asked within `tuning.recoveryWindow` of a wake or a network change, with the
+    /// option on (the profile's word, else the setting), goes to the matched trusted network's DNS before DoH, while
+    /// no pushed servers are in use. One attempt, under the network resolver's label and circuit, within what is left
+    /// of the lookup window. Nil when the option does not apply or the network stayed silent: the lookup then goes
+    /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`.
+    private func askNetworkFirstAfterWake(
+        query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
+    ) async -> [UInt8]? {
+        guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
+              splitDNSProvider?().usesPushedServers != true,
+              let state = networkResolverProvider?(), let match = state.match,
+              state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
+              !state.network.servers.isEmpty, !DNSWireFormat.isMulticastDNSName(name),
+              !isProtectedHost(name, config: config) else { return nil }
+        let servers = state.network.servers
+        let remaining = tuning.lookupWindow - (NIODeadline.now() - began)
+        let attempt = await askInternalServers(
+            servers, query: query, timeout: tuning.networkResolverTimeout, askingAtMost: 1,
+            budget: remaining, label: Self.networkResolverLabel
+        )
+        guard !Task.isCancelled else { return nil }
+        let outcome = attempt.response != nil ? "answered" : attempt.asked.isEmpty ? "not_asked" : "silent"
+        reportNetworkFirstAfterWake(name: name, network: match.network.eventName, servers: servers.count, outcome: outcome)
+        return attempt.response
+    }
+
+    private var isInRecoveryWindow: Bool {
+        guard let end = recoveryWindowEnd.withLockedValue({ $0 }) else { return false }
+        return tuning.now() < end
+    }
+
     /// The trust prompt's test query (decision 0058 item 11): when this network change's one claim is free and one of
     /// the network's DNS domains is in `name`'s organization, asks the network's first server once whether it knows `name`, off the refused lookup, and reports only whether the answer
     /// was NOERROR with an address. The answer is discarded: it is never cached and never reaches a client, which has
@@ -1386,6 +1450,29 @@ final class DNSResolutionCore: @unchecked Sendable {
         logger.log(
             outcome == "answered" ? .info : .warning,
             "DNS: DoH gave no answer for \(name) and no split-DNS server could be asked; \(what).\(held)",
+            category: .network
+        )
+    }
+
+    private func reportNetworkFirstAfterWake(name: String, network: String, servers: Int, outcome: String) {
+        guard let suppressed = networkFirstGate.admit(host: Self.networkResolverLabel, reason: outcome) else {
+            logger.log(.debug, "DNS: \(name) asked of trusted network '\(network)' first after a wake or network change; \(outcome).", category: .network)
+            return
+        }
+        eventSink?(RuntimeEvent(
+            kind: .routing,
+            event: "dns.network_first_after_wake",
+            detail: "name=\(name) network=\(network) servers=\(servers) outcome=\(outcome) suppressed=\(suppressed)"
+        ))
+        let what = switch outcome {
+        case "answered": "its DNS server answered"
+        case "silent": "its DNS server did not answer, so the lookup goes on to DoH"
+        default: "its DNS server was not asked (its circuit is open, or no attempt fits the relay window), so the lookup goes on to DoH"
+        }
+        let held = suppressed > 0 ? " \(suppressed) more with this outcome were not logged since the last line." : ""
+        logger.log(
+            outcome == "answered" ? .info : .warning,
+            "DNS: \(name) asked of trusted network '\(network)' first, unencrypted, after a wake or network change; \(what).\(held)",
             category: .network
         )
     }
