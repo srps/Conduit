@@ -23,6 +23,8 @@ enum TrustedNetworkScenarios {
     /// with different servers, stays refused. The first refusal on each network sends one test query to its server;
     /// the answer reaches no client, and the snapshot offers the network for trust until the user says Never. A
     /// profile's entry with an HTTPS probe trusts the network only once the probe passed (decision 0058 items 9, 11).
+    /// After a wake on the trusted network, a public name waits on DoH first; with `dns.trustedNetworkDNSFirstAfterWake`
+    /// on, which restarts nothing, it is asked of the network's server first and DoH is not asked (item 12).
     @RuntimeActor
     static func proxyNamesViaTrustedNetwork() async throws -> ScenarioResult {
         let name = "dns-proxy-names-via-trusted-network"
@@ -74,6 +76,7 @@ enum TrustedNetworkScenarios {
         let managed = FakeManagedPreferences()
         let probe = FakeTrustedNetworkProbe()
         let cisco = FakeCiscoProfileDirectory()
+        let wake = FakeSystemWakeObserver()
         var tuning = DNSForwarderTuning()
         let endpoints = [officeServer: office.port, otherServer: other.port]
         tuning.internalServerEndpoint = { server in ("127.0.0.1", endpoints[server] ?? 9) }
@@ -105,7 +108,7 @@ enum TrustedNetworkScenarios {
                 managedPreferences: managed,
                 trustProbe: probe,
                 ciscoProfiles: cisco,
-                wake: FakeSystemWakeObserver(),
+                wake: wake,
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,
                 stateFiles: StateFileAccess.operatingSystem()
@@ -248,6 +251,32 @@ enum TrustedNetworkScenarios {
                 $0.networkTrust.matchedSource == .managed && $0.networkTrust.servers == [officeServer]
             })
             check("trusted by the pinned entry, the proxy's name resolves", try await resolve(proxyName) == answer)
+
+            // Item 12. The office's server answers NXDOMAIN for a public name, which is an answer all the same.
+            func wakes() async throws {
+                wake.emitWake()
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            func rcode(_ name: String) async throws -> UInt8? {
+                guard let port = host.status().bindings.dnsPort else { throw ScenarioExecutionError(message: "the forwarder has no port") }
+                let reply = try await DNSProbe.overUDP(
+                    query: DNSWireFormat.buildQuery(domain: name, txID: UInt16.random(in: 1 ... .max)), port: port, timeout: 12
+                )
+                return reply.map(DNSWireFormat.extractRCode)
+            }
+            try await wakes()
+            let dohBeforeOff = doh.accepted
+            _ = try await rcode("off.example")
+            check("with the option off, a public name after a wake still asks DoH first", doh.accepted > dohBeforeOff)
+            let portBefore = host.status().bindings.dnsPort
+            try await reload { $0.dnsTrustedNetworkDNSFirstAfterWake = true }
+            check("turning the option on restarts nothing", host.status().bindings.dnsPort == portBefore)
+            try await wakes()
+            let dohBeforeOn = doh.accepted
+            let first = try await rcode("after-wake.example")
+            check("after a wake, the trusted network's server answers a public name first", first == 3
+                && office.count("after-wake.example") == 1)
+            check("and DoH is not asked", doh.accepted == dohBeforeOn)
             notes.append("office server saw \(office.total), other server saw \(other.total), DoH accepted \(doh.accepted)")
         } catch {
             notes.append("failed: \(error)")
@@ -271,6 +300,12 @@ enum TrustedNetworkScenarios {
             let via = details("dns.proxy_host_via_trusted_network")
             notes.append("dns.proxy_host_via_trusted_network: \(via)")
             check("the trusted lookup is reported answered", via.first == "name=\(proxyName) network=Office servers=1 outcome=answered suppressed=0")
+            let firstAsks = details("dns.network_first_after_wake")
+            notes.append("dns.network_first_after_wake: \(firstAsks)")
+            check("the first ask after the wake is reported answered", firstAsks == [
+                "name=after-wake.example network=Office_(pinned) servers=1 outcome=answered suppressed=0",
+            ])
+            check("the option's change is reported", details("config.dns_first_after_wake_changed") == ["enabled=true"])
             check("the profile is reported with counts", details("config.managed_trusted_networks").last == "count=1 dropped=0 user_entries=allowed")
             let probes = details("network.trust_probe")
             notes.append("network.trust_probe: \(probes)")
