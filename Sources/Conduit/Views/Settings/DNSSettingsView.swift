@@ -302,6 +302,14 @@ struct DNSSettingsView: View {
             if appState.importedTrustedNetworks.dropped > 0 {
                 SettingsNote("Cisco Secure Client has \(appState.importedTrustedNetworks.dropped) profile(s) Conduit cannot use.")
             }
+            Toggle("After wake, ask the trusted network's DNS first", isOn: $appState.config.dnsTrustedNetworkDNSFirstAfterWake)
+                .disabled(managed.dnsFirstAfterWake != nil)
+                .help("On a trusted network with no VPN connected, for 30 seconds after the Mac wakes or changes network, "
+                    + "ask the network's DNS server for every name first, and encrypted DNS only when it does not answer.")
+            if let forced = managed.dnsFirstAfterWake {
+                SettingsNote("Your organization's configuration profile turns this \(forced ? "on" : "off").")
+            }
+            SettingsNote("For 30 seconds after the Mac wakes or changes network, lookups go unencrypted to the trusted network's DNS server, so DNS recovers in about a second instead of a few seconds of failed lookups.")
             HStack {
                 Button("Forget Dismissed Networks") { appState.forgetDismissedNetworks() }
                     .disabled(appState.config.dnsDismissedNetworks.isEmpty)
