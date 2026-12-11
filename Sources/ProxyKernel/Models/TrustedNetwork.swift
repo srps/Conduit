@@ -299,14 +299,21 @@ package struct ManagedTrustedNetworks: Hashable, Sendable {
     package var allowsUserEntries: Bool
     /// `ImportCiscoTrustedNetworks`; nil when the profile does not say, and then `dns.importCiscoTrustedNetworks` decides.
     package var importsCisco: Bool?
+    /// `TrustedNetworkDNSFirstAfterWake`; nil when the profile does not say, and then
+    /// `dns.trustedNetworkDNSFirstAfterWake` decides (decision 0058 item 12).
+    package var dnsFirstAfterWake: Bool?
 
     package static let none = ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: true)
 
-    package init(entries: [TrustedNetwork], dropped: Int, allowsUserEntries: Bool, importsCisco: Bool? = nil) {
+    package init(
+        entries: [TrustedNetwork], dropped: Int, allowsUserEntries: Bool, importsCisco: Bool? = nil,
+        dnsFirstAfterWake: Bool? = nil
+    ) {
         self.entries = entries
         self.dropped = dropped
         self.allowsUserEntries = allowsUserEntries
         self.importsCisco = importsCisco
+        self.dnsFirstAfterWake = dnsFirstAfterWake
     }
 }
 
@@ -424,16 +431,25 @@ package enum TrustedNetworks {
     }
 }
 
-/// What the forwarder reads on each lookup: the network it is on, and the trusted-network entry that network matches.
+/// What the forwarder reads on each lookup: the network it is on, the trusted-network entry that network matches, and
+/// a configuration profile's `TrustedNetworkDNSFirstAfterWake`, which wins over the configuration's setting.
 package struct NetworkTrustState: Hashable, Sendable {
     package var network: NetworkFingerprint
     package var match: SourcedTrustedNetwork?
+    /// nil when no profile sets it; the forwarder then reads `dns.trustedNetworkDNSFirstAfterWake` (decision 0058 item 12).
+    package var managedDNSFirstAfterWake: Bool?
 
     package static let none = NetworkTrustState(network: .none, match: nil)
 
-    package init(network: NetworkFingerprint, match: SourcedTrustedNetwork?) {
+    package init(network: NetworkFingerprint, match: SourcedTrustedNetwork?, managedDNSFirstAfterWake: Bool? = nil) {
         self.network = network
         self.match = match
+        self.managedDNSFirstAfterWake = managedDNSFirstAfterWake
+    }
+
+    /// Whether a public name goes to the matched network's DNS first in the recovery window: the profile's word, else the setting.
+    package func asksNetworkFirstAfterWake(setting: Bool) -> Bool {
+        managedDNSFirstAfterWake ?? setting
     }
 }
 

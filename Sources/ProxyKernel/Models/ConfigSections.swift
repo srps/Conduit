@@ -180,6 +180,10 @@ package struct DNSSection: Codable, Equatable, Sendable {
     /// Whether Cisco Secure Client's trusted-network settings are imported as read-only entries (decision 0058 item 10).
     /// A configuration profile's `ImportCiscoTrustedNetworks` overrides it. On when `config.json` names no value.
     package var importCiscoTrustedNetworks: Bool
+    /// Whether, for `DNSForwarderTuning.recoveryWindow` after a wake or a network change, a public name is asked of the
+    /// matched trusted network's DNS first and DoH only on its silence (decision 0058 item 12). A configuration profile's
+    /// `TrustedNetworkDNSFirstAfterWake` overrides it. Off when `config.json` names no value.
+    package var trustedNetworkDNSFirstAfterWake: Bool
     /// Networks the trust prompt never asks about again, oldest first, at most `DomainResourceLimits.dismissedNetworks`
     /// (decision 0058 item 11).
     package var dismissedNetworks: [NetworkFingerprint]
@@ -196,6 +200,7 @@ package struct DNSSection: Codable, Equatable, Sendable {
         followVPNResolvers: Bool = true,
         trustedNetworks: [TrustedNetwork] = [],
         importCiscoTrustedNetworks: Bool = true,
+        trustedNetworkDNSFirstAfterWake: Bool = false,
         dismissedNetworks: [NetworkFingerprint] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
@@ -209,6 +214,7 @@ package struct DNSSection: Codable, Equatable, Sendable {
         self.followVPNResolvers = followVPNResolvers
         self.trustedNetworks = trustedNetworks
         self.importCiscoTrustedNetworks = importCiscoTrustedNetworks
+        self.trustedNetworkDNSFirstAfterWake = trustedNetworkDNSFirstAfterWake
         self.dismissedNetworks = dismissedNetworks
     }
 }

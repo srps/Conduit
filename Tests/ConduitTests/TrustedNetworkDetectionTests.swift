@@ -186,6 +186,47 @@ final class TrustedNetworkDetectionModelTests: XCTestCase {
         dismissed.dns.dismissedNetworks = Array(repeating: office, count: 17)
         XCTAssertEqual(dismissed.resourceViolation(), DomainResourceViolation(.dismissedNetworks, 16))
     }
+
+    /// Decision 0058 item 12: off by default and when the file names no value; on, it survives the file.
+    func testDNSFirstAfterWakeIsOffByDefaultAndRoundTripsThroughTheFile() throws {
+        XCTAssertFalse(ProxyConfig().dns.trustedNetworkDNSFirstAfterWake, "off unless asked for")
+        var config = ProxyConfig()
+        config.dnsTrustedNetworkDNSFirstAfterWake = true
+        let encoded = try CanonicalJSON.encoder().encode(config)
+        let decoded = try CanonicalJSON.decoder().decode(ProxyConfig.self, from: encoded)
+        XCTAssertTrue(decoded.dns.trustedNetworkDNSFirstAfterWake)
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["dnsTrustedNetworkDNSFirstAfterWake"] as? Bool, true, "the flat key in config.json")
+        object.removeValue(forKey: "dnsTrustedNetworkDNSFirstAfterWake")
+        let older = try CanonicalJSON.decoder().decode(ProxyConfig.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertFalse(older.dns.trustedNetworkDNSFirstAfterWake, "absent from the file, it is off")
+    }
+
+    /// The profile's `TrustedNetworkDNSFirstAfterWake` wins over the setting; unset, the setting decides.
+    func testTheProfileOverridesDNSFirstAfterWake() {
+        let forcedOff = ManagedTrustedNetworksReader.read(FakeManagedPreferences([
+            ManagedTrustedNetworksReader.dnsFirstAfterWakeKey: false,
+        ]))
+        XCTAssertEqual(forcedOff.dnsFirstAfterWake, false)
+        let forcedOn = ManagedTrustedNetworksReader.read(FakeManagedPreferences([
+            ManagedTrustedNetworksReader.dnsFirstAfterWakeKey: true,
+            ManagedTrustedNetworksReader.trustedNetworksKey: "not a list",
+        ]))
+        XCTAssertEqual(forcedOn.dnsFirstAfterWake, true, "read even when the entries are refused")
+        let silent = ManagedTrustedNetworksReader.read(FakeManagedPreferences())
+        XCTAssertNil(silent.dnsFirstAfterWake)
+        let notABool = ManagedTrustedNetworksReader.read(FakeManagedPreferences([
+            ManagedTrustedNetworksReader.dnsFirstAfterWakeKey: "yes",
+        ]))
+        XCTAssertNil(notABool.dnsFirstAfterWake, "a value that is not a Boolean says nothing")
+
+        let state = { (managed: Bool?) in NetworkTrustState(network: .none, match: nil, managedDNSFirstAfterWake: managed) }
+        XCTAssertFalse(state(false).asksNetworkFirstAfterWake(setting: true))
+        XCTAssertTrue(state(true).asksNetworkFirstAfterWake(setting: false))
+        XCTAssertTrue(state(nil).asksNetworkFirstAfterWake(setting: true))
+        XCTAssertFalse(state(nil).asksNetworkFirstAfterWake(setting: false))
+    }
 }
 
 /// The orchestrator's trust coordinator: probes through `FakeTrustedNetworkProbe`, the prompt's state and its events.
@@ -227,6 +268,15 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
         XCTAssertEqual(probe.recorded.map(\.resolvers), [["192.0.2.53"]], "resolved through the network's own servers, once")
         XCTAssertEqual(details(orchestrator, "network.trust_probe"), ["network=Office outcome=passed"])
         XCTAssertEqual(details(orchestrator, "dns.trusted_network_changed"), ["network=Office source=user servers=1 domains=1"])
+    }
+
+    @RuntimeActor func testTheProfilesDNSFirstAfterWakeReachesTheForwardersState() async {
+        let orchestrator = orchestrator(user: [], probe: FakeTrustedNetworkProbe([:]))
+        XCTAssertNil(orchestrator.networkTrust.managedDNSFirstAfterWake)
+        XCTAssertTrue(orchestrator.applyManagedTrustedNetworks(
+            ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: true, dnsFirstAfterWake: true)
+        ))
+        XCTAssertEqual(orchestrator.networkTrust.managedDNSFirstAfterWake, true)
     }
 
     @RuntimeActor func testAPinMismatchOrATimeoutLeavesTheNetworkUntrusted() async {

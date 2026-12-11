@@ -247,6 +247,7 @@ package enum PrivateConfigurationBridge {
                     )
                 },
                 importCiscoTrustedNetworks: dns.importCiscoTrustedNetworks,
+                trustedNetworkDNSFirstAfterWake: dns.trustedNetworkDNSFirstAfterWake,
                 dismissedNetworks: dns.dismissedNetworks.map {
                     PrivateDismissedNetworkSettings(servers: $0.servers, domains: $0.domains)
                 }
@@ -372,6 +373,7 @@ package enum PrivateConfigurationBridge {
                     )
                 },
                 importCiscoTrustedNetworks: dns.importCiscoTrustedNetworks,
+                trustedNetworkDNSFirstAfterWake: dns.trustedNetworkDNSFirstAfterWake,
                 dismissedNetworks: dns.dismissedNetworks.map { NetworkFingerprint(servers: $0.servers, domains: $0.domains) }
             ),
             tunnels: TunnelSection(

@@ -144,6 +144,7 @@ enum PrivateEditorMaximumFixture {
                     )
                 },
                 importCiscoTrustedNetworks: false,
+                trustedNetworkDNSFirstAfterWake: true,
                 dismissedNetworks: (0..<DomainResourceField.dismissedNetworks.limit).map { _ in
                     PrivateDismissedNetworkSettings(
                         servers: (0..<DomainResourceField.dismissedNetworkServers.limit).map { _ in

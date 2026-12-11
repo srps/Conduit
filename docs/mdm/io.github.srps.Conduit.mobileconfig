@@ -48,6 +48,8 @@
             <true/>
             <key>ImportCiscoTrustedNetworks</key>
             <true/>
+            <key>TrustedNetworkDNSFirstAfterWake</key>
+            <false/>
         </dict>
     </array>
     <key>PayloadType</key>

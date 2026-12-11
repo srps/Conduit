@@ -89,6 +89,11 @@
       "title": "Import Cisco Secure Client trusted networks",
       "description": "When set, overrides the user's setting. An imported network is trusted only when its Cisco profile pins an HTTPS server's certificate and that server presents it.",
       "type": "boolean"
+    },
+    "TrustedNetworkDNSFirstAfterWake": {
+      "title": "Ask the trusted network's DNS first after wake",
+      "description": "When set, overrides the user's setting. On, for 30 seconds after the Mac wakes or changes network, on a trusted network with no VPN connected, public names are asked of the network's own DNS server first, unencrypted, and of encrypted DNS only when it does not answer.",
+      "type": "boolean"
     }
   }
 }

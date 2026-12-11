@@ -78,6 +78,8 @@ final class ConfigDiffListenerTests: XCTestCase {
             $0.dns.trustedNetworks.append(TrustedNetwork(name: "Office", dnsServers: ["10.0.0.53"]))
         },
         "dns.importCiscoTrustedNetworks": Row(replacesListeners: true) { $0.dns.importCiscoTrustedNetworks.toggle() },
+        // Read by the forwarder on each lookup (decision 0058 item 12): no restart, so the edit autosaves.
+        "dns.trustedNetworkDNSFirstAfterWake": Row(replacesListeners: false) { $0.dns.trustedNetworkDNSFirstAfterWake.toggle() },
         "dns.dismissedNetworks": Row(replacesListeners: true) {
             $0.dns.dismissedNetworks.append(NetworkFingerprint(servers: ["192.0.2.53"], domains: []))
         },

@@ -43,6 +43,7 @@ final class PrivateConfigBridgeTests: XCTestCase {
         "transparentProxyIP": "runtime.dns.transparentProxyIP", "transparentProxyPort": "runtime.dns.transparentProxyPort",
         "dnsFollowVPNResolvers": "runtime.dns.followVPNResolvers", "dnsTrustedNetworks": "runtime.dns.trustedNetworks",
         "dnsImportCiscoTrustedNetworks": "runtime.dns.importCiscoTrustedNetworks",
+        "dnsTrustedNetworkDNSFirstAfterWake": "runtime.dns.trustedNetworkDNSFirstAfterWake",
         "dnsDismissedNetworks": "runtime.dns.dismissedNetworks",
         "tunnelDefinitions": "runtime.tunnels.definitions", "maxTunnelSessions": "runtime.tunnels.maxSessions",
         "maxSessionsPerTunnel": "runtime.tunnels.maxSessionsPerTunnel",
@@ -78,8 +79,8 @@ final class PrivateConfigBridgeTests: XCTestCase {
         // `Codable` omits a nil optional. `richConfig` sets `auditLogPath`, so the key is present here.
         // A config with no audit path would encode without the key, and the inventory would not see it.
         XCTAssertNotNil(object["auditLogPath"])
-        // 59 stored keys, plus `schemaVersion`, which the encoder also writes and the DTO omits.
-        XCTAssertEqual(Self.legacyKeyPaths.count, 59)
+        // 60 stored keys, plus `schemaVersion`, which the encoder also writes and the DTO omits.
+        XCTAssertEqual(Self.legacyKeyPaths.count, 60)
     }
 
     func testEnumMirrorsMatchTheKernelRawValues() {
@@ -549,6 +550,7 @@ final class PrivateConfigBridgeTests: XCTestCase {
                 httpsProbe: TrustedNetworkProbe(host: "tnd.corp.example", port: 8443, certificateSHA256: [String(repeating: "a1", count: 32)])
             )],
             importCiscoTrustedNetworks: false,
+            trustedNetworkDNSFirstAfterWake: true,
             dismissedNetworks: [NetworkFingerprint(servers: ["198.51.100.53"], domains: ["cafe.example"])]
         )
         config.tunnels = TunnelSection(

@@ -236,6 +236,11 @@ package struct ProxyConfig: Codable, Equatable {
         set { dns.importCiscoTrustedNetworks = newValue }
     }
 
+    package var dnsTrustedNetworkDNSFirstAfterWake: Bool {
+        get { dns.trustedNetworkDNSFirstAfterWake }
+        set { dns.trustedNetworkDNSFirstAfterWake = newValue }
+    }
+
     package var dnsDismissedNetworks: [NetworkFingerprint] {
         get { dns.dismissedNetworks }
         set { dns.dismissedNetworks = newValue }
@@ -454,7 +459,7 @@ package struct ProxyConfig: Codable, Equatable {
         case transparentProxyEnabled, transparentProxyIP, transparentProxyPort
         case dnsFollowVPNResolvers
         case dnsTrustedNetworks
-        case dnsImportCiscoTrustedNetworks, dnsDismissedNetworks
+        case dnsImportCiscoTrustedNetworks, dnsTrustedNetworkDNSFirstAfterWake, dnsDismissedNetworks
     }
 
     package init(from decoder: Decoder) throws {
@@ -516,6 +521,8 @@ package struct ProxyConfig: Codable, Equatable {
             trustedNetworks: try c.decodeIfPresent([TrustedNetwork].self, forKey: .dnsTrustedNetworks) ?? g.dns.trustedNetworks,
             importCiscoTrustedNetworks: try c.decodeIfPresent(Bool.self, forKey: .dnsImportCiscoTrustedNetworks)
                 ?? g.dns.importCiscoTrustedNetworks,
+            trustedNetworkDNSFirstAfterWake: try c.decodeIfPresent(Bool.self, forKey: .dnsTrustedNetworkDNSFirstAfterWake)
+                ?? g.dns.trustedNetworkDNSFirstAfterWake,
             dismissedNetworks: try c.decodeIfPresent([NetworkFingerprint].self, forKey: .dnsDismissedNetworks) ?? g.dns.dismissedNetworks
         )
 
@@ -604,6 +611,7 @@ package struct ProxyConfig: Codable, Equatable {
         try c.encode(dns.followVPNResolvers, forKey: .dnsFollowVPNResolvers)
         try c.encode(dns.trustedNetworks, forKey: .dnsTrustedNetworks)
         try c.encode(dns.importCiscoTrustedNetworks, forKey: .dnsImportCiscoTrustedNetworks)
+        try c.encode(dns.trustedNetworkDNSFirstAfterWake, forKey: .dnsTrustedNetworkDNSFirstAfterWake)
         try c.encode(dns.dismissedNetworks, forKey: .dnsDismissedNetworks)
 
         // tunnels

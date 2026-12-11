@@ -219,7 +219,8 @@ package enum ConfigurationFileSchema {
              .maxSessionsPerTunnel, .transparentProxyPort:
             .number
         case .socksEnabled, .localPACEnabled, .pacRoutingEnabled, .strictMode, .verboseLogging, .auditLogEnabled,
-             .gatewayMode, .dnsForwarderEnabled, .transparentProxyEnabled, .dnsFollowVPNResolvers, .dnsImportCiscoTrustedNetworks:
+             .gatewayMode, .dnsForwarderEnabled, .transparentProxyEnabled, .dnsFollowVPNResolvers, .dnsImportCiscoTrustedNetworks,
+             .dnsTrustedNetworkDNSFirstAfterWake:
             .bool
         case .authMode:
             .decodedString

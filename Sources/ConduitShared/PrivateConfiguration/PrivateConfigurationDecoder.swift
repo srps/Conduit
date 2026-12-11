@@ -559,7 +559,7 @@ private struct WireDNS: Decodable {
     private enum Keys: String, CodingKey {
         case forwarderEnabled, forwarderPort, dohProviders, entries, interceptRules
         case transparentProxyEnabled, transparentProxyIP, transparentProxyPort, followVPNResolvers, trustedNetworks
-        case importCiscoTrustedNetworks, dismissedNetworks
+        case importCiscoTrustedNetworks, trustedNetworkDNSFirstAfterWake, dismissedNetworks
     }
 
     init(from decoder: any Decoder) throws {
@@ -576,6 +576,7 @@ private struct WireDNS: Decodable {
             followVPNResolvers: try c.decode(Bool.self, forKey: .followVPNResolvers),
             trustedNetworks: try c.decode([WireTrustedNetwork].self, forKey: .trustedNetworks).map(\.value),
             importCiscoTrustedNetworks: try c.decode(Bool.self, forKey: .importCiscoTrustedNetworks),
+            trustedNetworkDNSFirstAfterWake: try c.decode(Bool.self, forKey: .trustedNetworkDNSFirstAfterWake),
             dismissedNetworks: try c.decode([WireDismissedNetwork].self, forKey: .dismissedNetworks).map(\.value)
         )
     }

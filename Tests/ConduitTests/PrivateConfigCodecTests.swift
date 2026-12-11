@@ -804,6 +804,7 @@ enum PrivateConfigSamples {
                     ),
                 ],
                 importCiscoTrustedNetworks: false,
+                trustedNetworkDNSFirstAfterWake: true,
                 dismissedNetworks: [PrivateDismissedNetworkSettings(servers: ["198.51.100.53"], domains: ["cafe.example"])]
             ),
             tunnels: PrivateTunnelSettings(

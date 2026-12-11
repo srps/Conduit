@@ -900,6 +900,13 @@ package final class ProxyOrchestrator {
             logStore.log(.notice, "Config reload: PAC route limit updated (\(detail)).", category: .pac)
         }
 
+        if diff.dnsFirstAfterWakeChanged {
+            // Read by the forwarder on every public lookup (decision 0058 item 12); nothing to restart.
+            let detail = "enabled=\(newConfig.dns.trustedNetworkDNSFirstAfterWake)"
+            emitEvent(.config, "config.dns_first_after_wake_changed", detail: detail)
+            logStore.log(.notice, "Config reload: trusted network DNS first after wake updated (\(detail)).", category: .network)
+        }
+
         // The forwarder binds `ProxyConfig.dnsForwarderHost`, not the proxy's
         // listen host, so only a DNS section edit restarts it.
         // A stop in flight still reads running until its teardown ends; a restart admitted then would bind after it. The restart's epoch

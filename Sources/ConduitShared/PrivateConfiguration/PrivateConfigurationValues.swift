@@ -286,6 +286,7 @@ package struct PrivateDNSSettings: Sendable, Equatable {
     package var followVPNResolvers: Bool
     package var trustedNetworks: [PrivateTrustedNetworkSettings]
     package var importCiscoTrustedNetworks: Bool
+    package var trustedNetworkDNSFirstAfterWake: Bool
     package var dismissedNetworks: [PrivateDismissedNetworkSettings]
 
     package init(
@@ -293,7 +294,8 @@ package struct PrivateDNSSettings: Sendable, Equatable {
         entries: [PrivateDNSEntrySettings], interceptRules: [PrivateInterceptRuleSettings],
         transparentProxyEnabled: Bool, transparentProxyIP: String, transparentProxyPort: Int,
         followVPNResolvers: Bool, trustedNetworks: [PrivateTrustedNetworkSettings] = [],
-        importCiscoTrustedNetworks: Bool = true, dismissedNetworks: [PrivateDismissedNetworkSettings] = []
+        importCiscoTrustedNetworks: Bool = true, trustedNetworkDNSFirstAfterWake: Bool = false,
+        dismissedNetworks: [PrivateDismissedNetworkSettings] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
         self.forwarderPort = forwarderPort
@@ -306,6 +308,7 @@ package struct PrivateDNSSettings: Sendable, Equatable {
         self.followVPNResolvers = followVPNResolvers
         self.trustedNetworks = trustedNetworks
         self.importCiscoTrustedNetworks = importCiscoTrustedNetworks
+        self.trustedNetworkDNSFirstAfterWake = trustedNetworkDNSFirstAfterWake
         self.dismissedNetworks = dismissedNetworks
     }
 }

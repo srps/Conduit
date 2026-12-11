@@ -17,6 +17,7 @@ An administrator can set the networks whose own DNS servers Conduit may ask for 
 | `TrustedNetworks[].HTTPSProbe.CertificateSHA256` | String or array of strings, 1 to 4 | The SHA-256 of the leaf certificate's DER, as 64 hex digits. Colons, spaces and upper case are accepted. Required. |
 | `AllowUserTrustedNetworks` | Boolean | Default `true`. When `false`, the user's own entries are ignored, Settings cannot add them, and Conduit never offers to trust a network. |
 | `ImportCiscoTrustedNetworks` | Boolean | When set, overrides the user's setting to import Cisco Secure Client's trusted network detection settings. When absent, the user decides (default on). |
+| `TrustedNetworkDNSFirstAfterWake` | Boolean | When set, overrides the user's setting. When `true`, for 30 seconds after the Mac wakes or changes network, on a trusted network with no VPN connected, public names are asked of the network's own DNS server first, unencrypted, and of encrypted DNS only when it does not answer. When absent, the user decides (default off). |
 
 An entry that breaks a rule is dropped, not fatal. An `HTTPSProbe` that is not a dictionary, has no `Host` or has no valid pin drops its entry. The `config.managed_trusted_networks` event reports how many entries were kept and dropped. The probe's outcome is reported by `network.trust_probe`.
 

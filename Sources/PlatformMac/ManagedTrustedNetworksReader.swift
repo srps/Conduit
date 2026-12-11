@@ -31,15 +31,21 @@ package enum ManagedTrustedNetworksReader {
     package static let trustedNetworksKey = "TrustedNetworks"
     package static let allowUserTrustedNetworksKey = "AllowUserTrustedNetworks"
     package static let importCiscoTrustedNetworksKey = "ImportCiscoTrustedNetworks"
+    package static let dnsFirstAfterWakeKey = "TrustedNetworkDNSFirstAfterWake"
 
     package static func read(_ preferences: any ManagedPreferencesReading) -> ManagedTrustedNetworks {
         let allowsUser = (preferences.managedValue(forKey: allowUserTrustedNetworksKey) as? Bool) ?? true
         let importsCisco = preferences.managedValue(forKey: importCiscoTrustedNetworksKey) as? Bool
+        let dnsFirst = preferences.managedValue(forKey: dnsFirstAfterWakeKey) as? Bool
         guard let raw = preferences.managedValue(forKey: trustedNetworksKey) else {
-            return ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: allowsUser, importsCisco: importsCisco)
+            return ManagedTrustedNetworks(
+                entries: [], dropped: 0, allowsUserEntries: allowsUser, importsCisco: importsCisco, dnsFirstAfterWake: dnsFirst
+            )
         }
         guard let list = raw as? [Any] else {
-            return ManagedTrustedNetworks(entries: [], dropped: 1, allowsUserEntries: allowsUser, importsCisco: importsCisco)
+            return ManagedTrustedNetworks(
+                entries: [], dropped: 1, allowsUserEntries: allowsUser, importsCisco: importsCisco, dnsFirstAfterWake: dnsFirst
+            )
         }
         var entries: [TrustedNetwork] = []
         var dropped = 0
@@ -52,7 +58,9 @@ package enum ManagedTrustedNetworksReader {
             }
             entries.append(entry)
         }
-        return ManagedTrustedNetworks(entries: entries, dropped: dropped, allowsUserEntries: allowsUser, importsCisco: importsCisco)
+        return ManagedTrustedNetworks(
+            entries: entries, dropped: dropped, allowsUserEntries: allowsUser, importsCisco: importsCisco, dnsFirstAfterWake: dnsFirst
+        )
     }
 
     /// One profile dictionary: `Name`, `DNSServers`, optional `Domains`, `Enabled` (default true) and `HTTPSProbe`.

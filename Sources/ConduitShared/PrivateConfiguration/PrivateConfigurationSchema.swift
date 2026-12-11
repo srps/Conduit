@@ -250,6 +250,7 @@ enum PrivateConfigurationSchema {
         ("followVPNResolvers", boolValue),
         ("trustedNetworks", .array(.trustedNetworks, .object(trustedNetwork))),
         ("importCiscoTrustedNetworks", boolValue),
+        ("trustedNetworkDNSFirstAfterWake", boolValue),
         ("dismissedNetworks", .array(.dismissedNetworks, .object(dismissedNetwork))),
     ])
 

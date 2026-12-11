@@ -97,7 +97,9 @@ final class NetworkTrustCoordinator {
     private func evaluate() {
         let entries = TrustedNetworks.effective(managed: managed, imported: imported, user: user)
         evaluation = TrustedNetworks.evaluate(entries, network: network, probes: probeOutcomes)
-        let state = NetworkTrustState(network: network, match: evaluation.match)
+        let state = NetworkTrustState(
+            network: network, match: evaluation.match, managedDNSFirstAfterWake: managed.dnsFirstAfterWake
+        )
         let previous = stateBox.withLockedValue { box -> NetworkTrustState in
             defer { box = state }
             return box

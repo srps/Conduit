@@ -525,6 +525,7 @@ extension PrivateJSONEmitter {
             try member("followVPNResolvers") { try writeBool(value.followVPNResolvers) }
             try member("trustedNetworks") { try array(value.trustedNetworks) { try writeTrustedNetwork($0) } }
             try member("importCiscoTrustedNetworks") { try writeBool(value.importCiscoTrustedNetworks) }
+            try member("trustedNetworkDNSFirstAfterWake") { try writeBool(value.trustedNetworkDNSFirstAfterWake) }
             try member("dismissedNetworks") { try array(value.dismissedNetworks) { try writeDismissedNetwork($0) } }
         }
     }
