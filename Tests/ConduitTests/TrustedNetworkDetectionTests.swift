@@ -59,6 +59,19 @@ final class TrustedNetworkDetectionModelTests: XCTestCase {
         XCTAssertNotNil(TrustedNetwork(name: "A", dnsServers: ["192.0.2.53"], domains: ["**corp.example"]).problem)
     }
 
+    func testANetworkNamesTheOrganizationOnlyThroughADomainInTheProxiesDomain() {
+        XCTAssertTrue(office.namesTheOrganization(of: "proxy.corp.example"), "eu.corp.example and corp.example")
+        XCTAssertTrue(office.namesTheOrganization(of: "PAC.Corp.Example."))
+        XCTAssertFalse(NetworkFingerprint(servers: ["192.0.2.53"], domains: []).namesTheOrganization(of: "proxy.corp.example"),
+                       "a home router that names no domain")
+        XCTAssertFalse(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["home.arpa"]).namesTheOrganization(of: "proxy.corp.example"))
+        XCTAssertFalse(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["home"]).namesTheOrganization(of: "home"))
+        XCTAssertEqual(NetworkFingerprint.organizationDomain(of: "proxy.eu.corp.co.uk"), "corp.co.uk")
+        XCTAssertFalse(NetworkFingerprint(servers: ["192.0.2.53"], domains: ["other.co.uk"]).namesTheOrganization(of: "proxy.corp.co.uk"),
+                       "co.uk is no organization")
+        XCTAssertNil(NetworkFingerprint.organizationDomain(of: "a..example"))
+    }
+
     func testAnEntryThatNamesDomainsAndServersNeedsBoth() {
         let both = TrustedNetwork(name: "vpn.xml", dnsServers: ["192.0.2.53"], domains: ["*.corp.example"])
         XCTAssertTrue(both.matches(office))
@@ -295,8 +308,8 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
 
     // MARK: - Prompt (item 11)
 
-    @RuntimeActor private func claim(_ orchestrator: ProxyOrchestrator) -> TrustSuggestionClaim {
-        orchestrator.networkTrustCoordinator.suggestionGate.withLockedValue { $0.claim() }
+    @RuntimeActor private func claim(_ orchestrator: ProxyOrchestrator, name: String = "proxy.corp.example") -> TrustSuggestionClaim {
+        orchestrator.networkTrustCoordinator.suggestionGate.withLockedValue { $0.claim(for: name) }
     }
 
     @RuntimeActor func testTheNetworkServerAnsweringRaisesThePromptOncePerNetworkChange() async throws {
@@ -315,7 +328,10 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
         XCTAssertFalse(orchestrator.snapshot.networkTrust.suggested, "a network change takes the prompt down")
         orchestrator.networkTrustCoordinator.finishSuggestionTest(generation: generation, result: .knows)
         XCTAssertFalse(orchestrator.snapshot.networkTrust.suggested, "a test from the office does not raise it on the café")
-        guard case .test(_, let cafeServers) = claim(orchestrator) else { return XCTFail("the new network may test once") }
+        guard case .unrelated = claim(orchestrator) else { return XCTFail("the café names no domain of the proxies'") }
+        guard case .test(_, let cafeServers) = claim(orchestrator, name: "proxy.cafe.example") else {
+            return XCTFail("the new network may test once, for a name in its own domain")
+        }
         XCTAssertEqual(cafeServers, ["198.51.100.53"])
     }
 

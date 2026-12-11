@@ -17,6 +17,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
     private let recoveries = NIOLockedValueBox<[DNSResolutionRecovery]>([])
     private let networkServers = NIOLockedValueBox<[String]>([networkServer])
     private let trustedMatch = NIOLockedValueBox<SourcedTrustedNetwork?>(nil)
+    private static let officeNetwork = NetworkFingerprint(servers: [networkServer], domains: ["corp.example"])
     private static let office = SourcedTrustedNetwork(
         TrustedNetwork(name: "Office LAN", dnsServers: [networkServer], domains: ["corp.example"]), source: .user
     )
@@ -290,7 +291,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         let gate = NIOLockedValueBox(TrustSuggestionGate(generation: 7))
         gate.withLockedValue { $0.eligibility = eligibility }
         let hooks = TrustSuggestionHooks(
-            claim: { gate.withLockedValue { $0.claim() } },
+            claim: { name in gate.withLockedValue { $0.claim(for: name) } },
             report: { generation, result in
                 XCTAssertEqual(generation, 7)
                 reports.withLockedValue { $0.append(result) }
@@ -309,7 +310,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         let network = try await networkDNS(answering: true)
         let doh = try await dohProvider(silent: true)
         let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
-        let (hooks, _) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let (hooks, _) = promptHooks(.eligible(network: Self.officeNetwork, vouched: false), reports: reports)
         let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
 
         let first = try await rawReply("proxy.corp.example", port: port)
@@ -331,11 +332,42 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         XCTAssertEqual(reports.withLockedValue { $0 }, [.knows])
     }
 
+    func testANetworkNamingNoDomainOfTheProxiesIsNeverAskedAndIsReportedOnce() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let home = NetworkFingerprint(servers: [Self.networkServer], domains: [])
+        let (hooks, gate) = promptHooks(.eligible(network: home, vouched: false), reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
+
+        _ = try await rawReply("proxy.corp.example", port: port)
+        _ = try await rawReply("pac.corp.example", port: port, txID: 0x5D50)
+        try await settle(reports, count: 1)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.unrelated])
+        XCTAssertEqual(network.totalQueries, 0, "the proxies' names never reach a network that is not the organization's")
+        XCTAssertFalse(gate.withLockedValue { $0.claimed }, "the claim stays free for this network change")
+    }
+
+    func testCiscosEntryVouchesForANetworkWhoseDomainIsNotTheProxies() async throws {
+        let network = try await networkDNS(answering: true)
+        let doh = try await dohProvider(silent: true)
+        let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
+        let site = NetworkFingerprint(servers: [Self.networkServer], domains: ["site.example"])
+        let (hooks, _) = promptHooks(.eligible(network: site, vouched: true), reports: reports)
+        let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
+
+        _ = try await rawReply("proxy.corp.example", port: port)
+        try await settle(reports, count: 1)
+        XCTAssertEqual(reports.withLockedValue { $0 }, [.knows])
+        XCTAssertEqual(network.queryCount("proxy.corp.example"), 1)
+    }
+
     func testAServerThatDoesNotAnswerReportsNoAnswer() async throws {
         let silent = try await silentServer()
         let doh = try await dohProvider(silent: true)
         let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
-        let (hooks, _) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let (hooks, _) = promptHooks(.eligible(network: Self.officeNetwork, vouched: false), reports: reports)
         let port = try await start(dohPort: doh.port, networkPort: silent.port, trustSuggestion: hooks, configure: corpConfig)
 
         _ = try await rawReply("proxy.corp.example", port: port)
@@ -362,7 +394,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         let network = try await networkDNS(answering: true)
         let doh = try await dohProvider(silent: true)
         let reports = NIOLockedValueBox<[TrustSuggestionTestResult]>([])
-        let (hooks, gate) = promptHooks(.eligible(servers: [Self.networkServer]), reports: reports)
+        let (hooks, gate) = promptHooks(.eligible(network: Self.officeNetwork, vouched: false), reports: reports)
         let port = try await start(dohPort: doh.port, networkPort: network.port, trustSuggestion: hooks, configure: corpConfig)
 
         _ = try await SplitDNSProbe.resolve("www.example.com", port: port)

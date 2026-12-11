@@ -1312,17 +1312,19 @@ final class DNSResolutionCore: @unchecked Sendable {
         return attempt.response
     }
 
-    /// The trust prompt's test query (decision 0058 item 11): when this network change's one claim is free, asks the
-    /// network's first server once whether it knows `name`, off the refused lookup, and reports only whether the answer
+    /// The trust prompt's test query (decision 0058 item 11): when this network change's one claim is free and one of
+    /// the network's DNS domains is in `name`'s organization, asks the network's first server once whether it knows `name`, off the refused lookup, and reports only whether the answer
     /// was NOERROR with an address. The answer is discarded: it is never cached and never reaches a client, which has
     /// already been refused.
     private func testWhetherTheNetworkKnows(_ name: String) {
         guard let hooks = trustSuggestion else { return }
-        switch hooks.claim() {
+        switch hooks.claim(name) {
         case .none:
             return
         case .suppressed(let generation):
             hooks.report(generation, .suppressed)
+        case .unrelated(let generation):
+            hooks.report(generation, .unrelated)
         case .test(let generation, let servers):
             let query = DNSWireFormat.buildQuery(domain: name, txID: UInt16.random(in: 1 ... .max))
             Task.detached { [self] in

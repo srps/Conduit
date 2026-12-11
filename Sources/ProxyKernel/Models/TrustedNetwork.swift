@@ -244,6 +244,29 @@ package struct NetworkFingerprint: Hashable, Sendable, Codable {
     package func isSameNetwork(as other: NetworkFingerprint) -> Bool {
         Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
     }
+
+    /// Whether one of the network's DNS domains is in the same organization's domain as `host` (decision 0058 item 11):
+    /// what makes a network worth offering for trust. A home router names no domain, or one of its own, while the
+    /// proxies' names often resolve in public DNS, so an answer for one says nothing about whose network this is.
+    package func namesTheOrganization(of host: String) -> Bool {
+        guard let organization = Self.organizationDomain(of: host) else { return false }
+        return domains.contains { Self.organizationDomain(of: $0) == organization }
+    }
+
+    /// The last two labels of `name`, or three under a country code's generic second level (`corp.co.uk`, not
+    /// `co.uk`). An approximation of the registrable domain that needs no public-suffix list. Nil for a single label.
+    package static func organizationDomain(of name: String) -> String? {
+        let trimmed = name.hasSuffix(".") ? String(name.dropLast()) : name
+        let labels = trimmed.lowercased().split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, !labels.contains(where: \.isEmpty) else { return nil }
+        let underCountryGeneric = labels.count >= 3 && labels[labels.count - 1].count == 2
+            && countryGenericLabels.contains(String(labels[labels.count - 2]))
+        let kept = underCountryGeneric ? 3 : 2
+        guard labels.count >= kept else { return nil }
+        return labels.suffix(kept).joined(separator: ".")
+    }
+
+    private static let countryGenericLabels: Set<String> = ["ac", "co", "com", "edu", "gov", "net", "ne", "or", "org"]
 }
 
 /// Where a trusted-network entry came from. The raw values are the events' `source=`.

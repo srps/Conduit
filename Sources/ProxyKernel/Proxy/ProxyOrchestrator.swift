@@ -1331,7 +1331,7 @@ package final class ProxyOrchestrator {
         splitDNSProvider: { [splitDNSBox] in splitDNSBox.withLockedValue { $0.table } },
         networkResolverProvider: { [box = networkTrustCoordinator.stateBox] in box.withLockedValue { $0 } },
         trustSuggestion: TrustSuggestionHooks(
-            claim: { [gate = networkTrustCoordinator.suggestionGate] in gate.withLockedValue { $0.claim() } },
+            claim: { [gate = networkTrustCoordinator.suggestionGate] name in gate.withLockedValue { $0.claim(for: name) } },
             report: { [weak self] generation, result in
                 Task { @RuntimeActor in
                     self?.networkTrustCoordinator.finishSuggestionTest(generation: generation, result: result)

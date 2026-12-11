@@ -128,11 +128,12 @@ final class NetworkTrustCoordinator {
 
     /// Whether a refused credential host may send the prompt's test query now (decision 0058 item 11). Only on a
     /// network with a fingerprint that no entry trusts and none is still probing. The dismissed list and a profile that
-    /// forbids the user's entries suppress it.
+    /// forbids the user's entries suppress it. The gate checks the refused name against the network's domains, unless
+    /// Cisco Secure Client's unpinned entry already vouches for the network.
     private func suggestionEligibility() -> TrustSuggestionEligibility {
         guard evaluation.match == nil, evaluation.probesDue.isEmpty, !network.servers.isEmpty else { return .ineligible }
         if !managed.allowsUserEntries || dismissed.contains(where: network.isSameNetwork) { return .suppressed }
-        return .eligible(servers: network.servers)
+        return .eligible(network: network, vouched: evaluation.importedUnpinnedMatch)
     }
 
     // MARK: - Probes (item 9)
@@ -175,6 +176,8 @@ final class NetworkTrustCoordinator {
         switch result {
         case .suppressed:
             reportSuggestion(outcome: "suppressed")
+        case .unrelated:
+            reportSuggestion(outcome: "unrelated")
         case .noAnswer:
             reportSuggestion(outcome: "no_answer")
         case .knows:
@@ -192,6 +195,8 @@ final class NetworkTrustCoordinator {
         let what = switch outcome {
         case "shown": "its DNS server knows the proxies' names, so Conduit asks whether to trust it"
         case "no_answer": "its DNS server did not answer for the proxy's name, so Conduit does not offer to trust it"
+        case "unrelated": "it names no DNS domain of the proxies' organization, so Conduit does not offer to trust it "
+            + "(if it is your organization's own network, trust it under Settings > DNS > Trusted networks)"
         case "dismissed": "the offer to trust it was dismissed for good"
         default: "Conduit does not offer to trust it: it was dismissed before, or your organization does not allow your own trusted networks"
         }
@@ -203,7 +208,8 @@ final class NetworkTrustCoordinator {
 package enum TrustSuggestionEligibility: Hashable, Sendable {
     /// No fingerprint, a match, or a probe still running.
     case ineligible
-    case eligible(servers: [String])
+    /// `vouched` when Cisco Secure Client's unpinned entry matches the network.
+    case eligible(network: NetworkFingerprint, vouched: Bool)
     /// Dismissed for good, or the profile forbids the user's entries.
     case suppressed
 }
@@ -214,6 +220,9 @@ package enum TrustSuggestionClaim: Hashable, Sendable {
     case test(generation: Int, servers: [String])
     /// Report the suppression, once per network change.
     case suppressed(generation: Int)
+    /// The network names no domain of the refused name's organization: no query. Reported once per network change, and
+    /// the claim stays free for a refused name the network's domain does name.
+    case unrelated(generation: Int)
     case none
 }
 
@@ -223,6 +232,7 @@ package enum TrustSuggestionTestResult: Hashable, Sendable {
     case knows
     case noAnswer
     case suppressed
+    case unrelated
 }
 
 /// At most one test query, or one suppression report, per network change.
@@ -230,21 +240,27 @@ package struct TrustSuggestionGate: Hashable, Sendable {
     package var generation = 0
     package var eligibility = TrustSuggestionEligibility.ineligible
     package var claimed = false
+    package var unrelatedReported = false
 
     package init(generation: Int = 0) {
         self.generation = generation
     }
 
-    /// Takes this network change's one claim, when there is one to take. An ineligible network takes nothing, so a
-    /// refusal while a probe still runs leaves the claim for a later one.
-    package mutating func claim() -> TrustSuggestionClaim {
+    /// Takes this network change's one claim for the refused `name`, when there is one to take. An ineligible network
+    /// takes nothing, so a refusal while a probe still runs leaves the claim for a later one.
+    package mutating func claim(for name: String) -> TrustSuggestionClaim {
         guard !claimed else { return .none }
         switch eligibility {
         case .ineligible:
             return .none
-        case .eligible(let servers):
+        case .eligible(let network, let vouched):
+            guard vouched || network.namesTheOrganization(of: name) else {
+                guard !unrelatedReported else { return .none }
+                unrelatedReported = true
+                return .unrelated(generation: generation)
+            }
             claimed = true
-            return .test(generation: generation, servers: servers)
+            return .test(generation: generation, servers: network.servers)
         case .suppressed:
             claimed = true
             return .suppressed(generation: generation)
@@ -254,11 +270,11 @@ package struct TrustSuggestionGate: Hashable, Sendable {
 
 /// The forwarder's side of the trust prompt.
 package struct TrustSuggestionHooks: Sendable {
-    package var claim: @Sendable () -> TrustSuggestionClaim
+    package var claim: @Sendable (_ name: String) -> TrustSuggestionClaim
     package var report: @Sendable (_ generation: Int, _ result: TrustSuggestionTestResult) -> Void
 
     package init(
-        claim: @escaping @Sendable () -> TrustSuggestionClaim,
+        claim: @escaping @Sendable (_ name: String) -> TrustSuggestionClaim,
         report: @escaping @Sendable (_ generation: Int, _ result: TrustSuggestionTestResult) -> Void
     ) {
         self.claim = claim

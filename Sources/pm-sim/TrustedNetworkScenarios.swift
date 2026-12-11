@@ -151,9 +151,9 @@ enum TrustedNetworkScenarios {
                 }
                 return upstream.accepted > before
             }
-            func joins(_ servers: [String]) {
+            func joins(_ servers: [String], domains: [String] = ["corp.example"]) {
                 pushed.emit(PushedResolverReading(network: NetworkResolver(
-                    serviceID: "wifi", interface: "en0", servers: servers, domains: ["corp.example"]
+                    serviceID: "wifi", interface: "en0", servers: servers, domains: domains
                 )))
             }
             func reload(_ edit: (inout ProxyConfig) -> Void) async throws {
@@ -207,6 +207,14 @@ enum TrustedNetworkScenarios {
             check("back on the dismissed network", try await settles { $0.networkTrust.servers == [otherServer] })
             check("a dismissed network is refused and never tested again", try await resolve(proxyName) == nil && other.count(proxyName) == 1)
             check("a dismissed network is not offered", try await !snapshot().networkTrust.suggested)
+            joins([otherServer], domains: [])
+            check("at home, a network that names no domain", try await settles {
+                $0.networkTrust.servers == [otherServer] && $0.networkTrust.domains.isEmpty
+            })
+            check("at home the proxy's name is refused and never sent to the router", try await resolve(proxyName) == nil
+                && other.count(proxyName) == 1)
+            try await Task.sleep(for: .milliseconds(200))
+            check("at home the network is not offered", try await !snapshot().networkTrust.suggested && other.count(proxyName) == 1)
 
             try await reload { $0.dnsTrustedNetworks = [] }
             managed.set([ManagedTrustedNetworksReader.trustedNetworksKey: [
@@ -270,9 +278,10 @@ enum TrustedNetworkScenarios {
                 && probes.contains("network=Office_(pinned) outcome=passed"))
             let suggested = details("dns.trusted_network_suggested")
             notes.append("dns.trusted_network_suggested: \(suggested)")
-            check("the prompt is reported shown, dismissed and suppressed", suggested.filter { $0.hasSuffix("outcome=shown") }.count == 2
+            check("the prompt is reported shown, dismissed, unrelated and suppressed", suggested.filter { $0.hasSuffix("outcome=shown") }.count == 2
                 && suggested.contains("servers=1 domains=1 cisco=none outcome=dismissed")
-                && suggested.contains("servers=1 domains=1 cisco=none outcome=suppressed"))
+                && suggested.contains("servers=1 domains=1 cisco=none outcome=suppressed")
+                && suggested.contains("servers=1 domains=0 cisco=none outcome=unrelated"))
             check("no event carries a network server's address or a pin", !events.contains {
                 let detail = $0.detail ?? ""
                 return detail.contains(officeServer) || detail.contains(otherServer) || detail.contains(pin.prefix(8))
