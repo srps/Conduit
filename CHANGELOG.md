@@ -21,9 +21,12 @@ uninstalling the helper no longer leaves DNS dead. The release also stops DoH
 from raising the macOS proxy-password dialog on the first full-tunnel VPN
 connect, keeps an upstream in failover after a half-open probe that ended
 without a verdict, and refuses SOCKS5 names and tunnel targets that could add
-lines to an authenticated CONNECT or to `proxy.log`. The schema-two settings
+lines to an authenticated CONNECT or to `proxy.log`. On a corporate network
+without the VPN, Conduit can now resolve its proxies' names through a network
+you trust (decision 0058). The schema-two settings
 files keep their format: `config.json` gains an optional
-`dnsFollowVPNResolvers` key, which 0.6.2 skips as an unknown key. The
+`dnsFollowVPNResolvers` key and the trusted-network keys, which 0.6.2 skips as
+unknown keys. The
 platform-state journal keeps its format, so 0.6.2 can still read the files
 this version writes. The legacy v1 control protocol is unchanged, and the v2
 runtime snapshot only gains the optional `detectedSplitDNS` field.
@@ -38,6 +41,30 @@ address with a NUL byte in it, which the app already refuses before it asks.
 
 ### Added
 
+- Trusted networks (#364, decision 0058). On a corporate network without the
+  VPN and without direct internet, Conduit could not resolve its own upstream
+  proxies' or PAC file's names: DoH had no route, and decision 0050 never asks
+  the network's DNS for a host that receives credentials. A network named as
+  trusted, by its DNS servers and optionally its DNS domains, now answers those
+  names; everywhere else the 0050 rule holds unchanged. A network can be
+  trusted from Settings → DNS (**Trust Current Network**), from a
+  configuration profile (Jamf/MDM; a sample profile and schema are in
+  `docs/mdm/`), from Cisco Secure Client's trusted-network settings, or from a
+  one-click prompt that is offered only for a network whose DNS domain matches
+  the proxies' domain or that Cisco marks as trusted. An entry may carry an
+  HTTPS probe with a pinned certificate; such an entry is trusted only once
+  the probe passes. An opt-in setting, off by default, asks the trusted
+  network's DNS first for 30 s after a wake or network change, trading a few
+  seconds of failed lookups for those lookups going unencrypted to the
+  organization's DNS. `config.json` gains the optional `dnsTrustedNetworks`,
+  `dnsImportCiscoTrustedNetworks`, `dnsTrustedNetworkDNSFirstAfterWake` and
+  `dnsDismissedNetworks` keys. New events: `dns.trusted_network_changed`,
+  `dns.proxy_host_via_trusted_network`, `dns.trusted_network_suggested`,
+  `dns.network_first_after_wake`, `network.trust_probe`,
+  `config.managed_trusted_networks`, `config.cisco_trusted_networks`,
+  `config.dns_first_after_wake_changed`. Validated on a real office network
+  with a user entry; the Cisco import, the prompt's domain rule and the
+  after-wake option are not yet validated on a real network.
 - Split DNS follows the resolvers a connected VPN pushes (#290 part 2,
   decision 0044). While a tunnel is up, the DNS forwarder asks the servers the
   tunnel pushed for the domains it pushed them for, ahead of any manual entry
