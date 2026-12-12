@@ -69,10 +69,12 @@ Implemented in #330:
 - The probe: [`SystemDNSManager.swift`](../../Sources/PlatformMac/SystemDNSManager.swift) (`dnsLiveness`), tested in [`DNSLivenessProbeTests.swift`](../../Tests/ConduitTests/DNSLivenessProbeTests.swift).
 - The tests and scenario listed above: [`NetworkResolverParseTests.swift`](../../Tests/ConduitTests/NetworkResolverParseTests.swift), [`DNSForwarderNetworkResolverTests.swift`](../../Tests/ConduitTests/DNSForwarderNetworkResolverTests.swift), [`NetworkResolverScenarios.swift`](../../Sources/pm-sim/NetworkResolverScenarios.swift).
 
-Does not prove: behaviour on the owner's office LAN with a real DHCP server and a real egress block, that the store's primary service is the physical one there, or how the DoH timeout's latency feels in daily use.
+- Office LAN, 2026-12-10 ([#364](https://github.com/srps/Conduit/issues/364)): with 0.7.0 as tagged, item 8 refused the proxies' names, as designed, and Conduit fell into direct mode, which fails there; decision 0058 resolves them. With 0058's build, the reading's primary service reported the LAN's two servers and its domain, and those servers answered the proxies' names. After two wakes there, DoH through the proxy failed slowly and the fallback was `not_asked` for about 4 s; 0058 item 12 is the opt-in for that.
+
+Does not prove: the fallback answering a public name on the office LAN, or how the DoH timeout's latency feels in daily use.
 
 ## Open questions
 
-- Whether the owner's office resolves its proxy and PAC names through DoH, or needs a split-DNS entry naming the LAN's server (item 8).
+- Whether the owner's office resolves its proxy and PAC names through DoH, or needs a split-DNS entry naming the LAN's server (item 8). Answered on 2026-12-10 ([#364](https://github.com/srps/Conduit/issues/364)): neither. DoH has no route there and the names are internal, so they need the LAN's own server, which decision [0058](0058-trust-a-named-network-for-the-proxies-names.md) asks once the network is trusted. Item 8 holds on every network not trusted.
 
 - Whether the latency of waiting out DoH for each new name on such a network calls for B′.

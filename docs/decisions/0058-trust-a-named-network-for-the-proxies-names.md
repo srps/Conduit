@@ -1,13 +1,13 @@
 # 0058: Trust a named network to answer for the proxies' names
 
 - Date: 2026-12-10
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-12, #365)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
 - Superseded by: none
 
-The owner chose the design in [#364](https://github.com/srps/Conduit/issues/364): a network fingerprint the user or an administrator names, checked before the proxies' names are asked of the network's own DNS server. The real office-network check is pending, in #364.
+The owner chose the design in [#364](https://github.com/srps/Conduit/issues/364): a network fingerprint the user or an administrator names, checked before the proxies' names are asked of the network's own DNS server. The owner extended it with the detection sources (items 9 to 11) and the after-wake option (item 12) in #364, and accepted it for 0.7.0 in #365 after the office-network check below.
 
 ## Context
 
@@ -74,7 +74,7 @@ These goals bind this record. A later change that breaks one needs a new decisio
 - A bad profile entry never stops the proxy and never matches.
 - The failure that would disprove the design: a credential host answered from a network that matches no enabled entry.
 
-The real-network check is [`scripts/validate-trusted-network.sh`](../../scripts/validate-trusted-network.sh), pending on an office network.
+The real-network check is [`scripts/validate-trusted-network.sh`](../../scripts/validate-trusted-network.sh).
 
 ## Implementation evidence
 
@@ -89,7 +89,9 @@ The real-network check is [`scripts/validate-trusted-network.sh`](../../scripts/
 - DNS first after a wake (item 12): `askNetworkFirstAfterWake` and `recoveryWindowReasons` in [`LocalDNSForwarder.swift`](../../Sources/ProxyKernel/Network/LocalDNSForwarder.swift), `managedDNSFirstAfterWake` in `NetworkTrustState` ([`TrustedNetwork.swift`](../../Sources/ProxyKernel/Models/TrustedNetwork.swift)), `dnsFirstAfterWakeChanged` in [`ConfigDiff.swift`](../../Sources/ProxyKernel/Models/ConfigDiff.swift), the reader's `dnsFirstAfterWakeKey`, the Settings toggle in `DNSSettingsView.swift`; [`DNSForwarderNetworkResolverTests.swift`](../../Tests/ConduitTests/DNSForwarderNetworkResolverTests.swift) (asked first within the window and DoH not asked, a VPN connecting opens no window, outside the window, option off, the profile either way, untrusted, pushed servers, a silent network falls through to DoH, a credential host keeps item 4's route), `TrustedNetworkDetectionModelTests` (default off, absent key, round trip, the profile's override), [`ConfigDiffListenerTests.swift`](../../Tests/ConduitTests/ConfigDiffListenerTests.swift) (no listener replacement), [`PrivateConfigBridgeTests.swift`](../../Tests/ConduitTests/PrivateConfigBridgeTests.swift).
 - Scenario: `dns-proxy-names-via-trusted-network` in [`TrustedNetworkScenarios.swift`](../../Sources/pm-sim/TrustedNetworkScenarios.swift): untrusted refused and tested once, offered, trusted by the user's and then the profile's entry resolved, another network tested, dismissed with Never and then suppressed, a pinned profile entry untrusted on a mismatch and trusted once its probe passes.
 
-Does not prove: behaviour on a real office network, a real pinned server's handshake (the pass and mismatch paths run through the fake), real Cisco Secure Client profiles, the notification's actions on screen and their delivery by macOS, that macOS reports the office's servers and domains as the fingerprint expects, that an MDM profile arrives as forced values, or the end-to-end CONNECT by name: the simulator's upstream dial uses the system resolver, so the scenario checks that the answered address reaches the upstream.
+- Office network, 2026-12-10, recorded in [#364](https://github.com/srps/Conduit/issues/364) and [#365](https://github.com/srps/Conduit/pull/365): no VPN, no direct egress, a user entry made from the prompt. `validate-trusted-network.sh --expect trusted` passed: four proxy and PAC names answered through Conduit, the PAC file fetched, web requests through the upstream, no item-8 refusal. Through the afternoon the proxies' names were answered through the trusted network 22 times, all answered. The run found the Cisco `*text` wildcard dropping a whole profile and the report naming the entry; the home network that evening found the prompt offered for a home router. All three are fixed (`51e8d874`, `8c6b883f`, `0feab76c`).
+
+Does not prove: a real pinned server's handshake (the pass and mismatch paths run through the fake), the Cisco import of a real profile since its fix, the prompt's domain rule on a real home network, item 12 after a real wake, the notification's actions on screen and their delivery by macOS, that an MDM profile arrives as forced values, or the end-to-end CONNECT by name: the simulator's upstream dial uses the system resolver, so the scenario checks that the answered address reaches the upstream.
 
 ## Open questions
 
