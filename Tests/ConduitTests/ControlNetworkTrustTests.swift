@@ -81,13 +81,16 @@ final class ControlNetworkTrustTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(ControlNetworkTrust.self, from: json))
     }
 
-    func testTrustCurrentNetworkNamesTheEntryForTheFirstDomainOrServer() {
+    func testTrustCurrentNetworkNamesTheEntryForTheFirstDomainOrAFixedName() {
         let office = TrustedNetwork.trusting(NetworkFingerprint(servers: ["10.0.0.53"], domains: ["corp.example", "lab.corp.example"]))
         XCTAssertEqual(office?.name, "corp.example")
         XCTAssertEqual(office?.dnsServers, ["10.0.0.53"])
         XCTAssertEqual(office?.domains, ["corp.example", "lab.corp.example"])
         XCTAssertNil(office?.problem)
-        XCTAssertEqual(TrustedNetwork.trusting(NetworkFingerprint(servers: ["192.0.2.1"], domains: []))?.name, "Network 192.0.2.1")
+        XCTAssertEqual(
+            TrustedNetwork.trusting(NetworkFingerprint(servers: ["192.0.2.1"], domains: []))?.name, TrustedNetwork.unnamed,
+            "the name reaches events and the log, so it never carries the server's address (decision 0058)"
+        )
         XCTAssertNil(TrustedNetwork.trusting(.none), "no fingerprint, nothing to trust")
     }
 }

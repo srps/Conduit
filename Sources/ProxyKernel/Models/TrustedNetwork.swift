@@ -97,12 +97,16 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         pattern.hasPrefix("*") ? domain.hasSuffix(pattern.dropFirst()) : domain == pattern
     }
 
+    /// The name Trust current network gives a network that reports no DNS domain.
+    package static let unnamed = "Network without a DNS domain"
+
     /// An entry that trusts `network` as it reads now, for Settings' Trust current network. Named for the network's
-    /// first domain, else its first server; nil when the network reports no server.
+    /// first domain, else a fixed name: the name reaches events and the log, which never carry a server address.
+    /// Nil when the network reports no server.
     package static func trusting(_ network: NetworkFingerprint) -> TrustedNetwork? {
-        guard let first = network.servers.first else { return nil }
+        guard !network.servers.isEmpty else { return nil }
         return TrustedNetwork(
-            name: network.domains.first ?? "Network \(first)",
+            name: network.domains.first ?? Self.unnamed,
             dnsServers: Array(network.servers.prefix(maximumServers)),
             domains: Array(network.domains.prefix(maximumDomains))
         )
