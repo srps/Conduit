@@ -2337,6 +2337,7 @@ package final class ProxyOrchestrator {
         // regardless of how the OS feels about emitting a network-change
         // notification on this particular wake.
         resetDNSTransportsForRecovery(source: "system_wake")
+        networkTrustCoordinator.invalidateProbes()
         // Wake is the one Tier-C-shaped event where we DO want a probe in
         // addition to the PAC refresh: sleep can hide network changes that
         // wouldn't fire NWPathMonitor or our SCDynamicStore observer (e.g.
@@ -2984,6 +2985,7 @@ package final class ProxyOrchestrator {
         // does not leave requests without PAC routes.
         if dropsRoutes {
             invalidatePACRoutes(reason: .networkChanged)
+            networkTrustCoordinator.invalidateProbes()
         }
         return true
     }

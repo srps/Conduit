@@ -40,13 +40,16 @@ package struct SystemTrustedNetworkProbe: TrustedNetworkProbing {
 
     // MARK: - Resolution
 
-    /// Asks every server at once for `host`'s A record; the first address any of them returns wins.
-    static func resolve(_ host: String, through servers: [String], until deadline: ContinuousClock.Instant) async -> String? {
+    /// Asks every server at once for `host`'s A record; the first address any of them returns wins, and the others'
+    /// exchanges end with it. `port` is 53 except in tests.
+    static func resolve(
+        _ host: String, through servers: [String], port: UInt16 = 53, until deadline: ContinuousClock.Instant
+    ) async -> String? {
         let query = DNSWireFormat.buildQuery(domain: host, txID: UInt16.random(in: 1 ... .max))
         return await withTaskGroup(of: String?.self) { group in
             for server in servers where IPAddressSyntax.isLiteral(server) {
                 group.addTask {
-                    guard let reply = await exchange(query, with: server, until: deadline),
+                    guard let reply = await exchange(query, with: server, port: port, until: deadline),
                           DNSWireFormat.isResponse(reply, to: query), DNSWireFormat.extractRCode(from: reply) == 0
                     else { return nil }
                     return DNSWireFormat.firstIPv4Answer(in: reply)?.ip
@@ -62,30 +65,37 @@ package struct SystemTrustedNetworkProbe: TrustedNetworkProbing {
         }
     }
 
-    /// One UDP exchange with `server` on port 53, nil on any failure or at the deadline.
-    private static func exchange(_ query: [UInt8], with server: String, until deadline: ContinuousClock.Instant) async -> [UInt8]? {
+    /// One UDP exchange with `server`, nil on any failure, at the deadline or on cancellation.
+    private static func exchange(
+        _ query: [UInt8], with server: String, port: UInt16, until deadline: ContinuousClock.Instant
+    ) async -> [UInt8]? {
         let queue = DispatchQueue(label: "conduit.trust-probe.dns")
         let parameters = NWParameters.udp
         parameters.preferNoProxies = true
-        let connection = NWConnection(host: NWEndpoint.Host(server), port: 53, using: parameters)
+        let connection = NWConnection(host: NWEndpoint.Host(server), port: NWEndpoint.Port(rawValue: port) ?? 53, using: parameters)
         let once = OnceResult<[UInt8]?>()
-        return await withCheckedContinuation { continuation in
-            once.arm(continuation) { connection.cancel() }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    connection.send(content: Data(query), completion: .contentProcessed { error in
-                        if error != nil { once.finish(nil) }
-                    })
-                    connection.receiveMessage { data, _, _, _ in once.finish(data.map { [UInt8]($0) }) }
-                case .failed, .waiting, .cancelled:
-                    once.finish(nil)
-                default:
-                    break
+        // Another server's answer cancels this exchange; the task group waits for it, so it ends at once.
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard once.arm(continuation, teardown: { connection.cancel() }) else { return }
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        connection.send(content: Data(query), completion: .contentProcessed { error in
+                            if error != nil { once.finish(nil) }
+                        })
+                        connection.receiveMessage { data, _, _, _ in once.finish(data.map { [UInt8]($0) }) }
+                    case .failed, .waiting, .cancelled:
+                        once.finish(nil)
+                    default:
+                        break
+                    }
                 }
+                connection.start(queue: queue)
+                queue.asyncAfter(deadline: .now() + Self.remaining(until: deadline)) { once.finish(nil) }
             }
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + Self.remaining(until: deadline)) { once.finish(nil) }
+        } onCancel: {
+            once.finish(nil)
         }
     }
 
@@ -152,16 +162,32 @@ private final class OnceResult<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Never>?
     private var teardown: (@Sendable () -> Void)?
+    /// A value that came before `arm`, as a cancellation can.
+    private var early: Value?
 
-    func arm(_ continuation: CheckedContinuation<Value, Never>, teardown: @escaping @Sendable () -> Void) {
-        lock.withLock {
+    /// Returns false when a value came first: the continuation is resumed with it, and nothing should be started.
+    @discardableResult
+    func arm(_ continuation: CheckedContinuation<Value, Never>, teardown: @escaping @Sendable () -> Void) -> Bool {
+        lock.lock()
+        guard let early else {
             self.continuation = continuation
             self.teardown = teardown
+            lock.unlock()
+            return true
         }
+        lock.unlock()
+        teardown()
+        continuation.resume(returning: early)
+        return false
     }
 
     func finish(_ value: Value) {
         lock.lock()
+        guard continuation != nil || teardown != nil else {
+            if early == nil { early = value }
+            lock.unlock()
+            return
+        }
         let continuation = self.continuation
         let teardown = self.teardown
         self.continuation = nil

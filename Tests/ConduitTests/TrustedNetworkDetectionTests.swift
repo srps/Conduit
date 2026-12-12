@@ -451,6 +451,66 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
         await settle { !details(orchestrator, "network.trust_probe").isEmpty }
         guard case .test = claim(orchestrator) else { return XCTFail("a failed probe frees the claim") }
     }
+
+    /// Another network can report the office's fingerprint, so a pass holds only until the path moves or the Mac
+    /// wakes (decision 0058 item 9): the pin is what tells the two apart, and it has to be checked again.
+    @RuntimeActor func testAWakeOrAPathChangeRunsThePinnedProbeAgainBeforeTheEntryTrusts() async {
+        let probe = FakeTrustedNetworkProbe(["tnd.corp.example": .passed])
+        let orchestrator = orchestrator(user: [pinned()], probe: probe)
+        orchestrator.applyNetworkFingerprint(office)
+        await settle { orchestrator.networkTrust.match != nil }
+
+        probe.set(.pinMismatch, for: "tnd.corp.example")
+        await orchestrator.handleSystemWake()
+        XCTAssertNil(orchestrator.networkTrust.match, "after a wake the old pass does not count")
+        await settle { details(orchestrator, "network.trust_probe").count == 2 }
+        XCTAssertEqual(probe.recorded.count, 2)
+        XCTAssertNil(orchestrator.networkTrust.match, "the same fingerprint without the pinned certificate is not trusted")
+
+        probe.set(.passed, for: "tnd.corp.example")
+        orchestrator.invalidateNetworkPath(Self.wifi(gateway: "192.168.1.1"))
+        XCTAssertEqual(probe.recorded.count, 2, "the first path has nothing to compare with")
+        orchestrator.invalidateNetworkPath(Self.wifi(gateway: "10.0.0.1"))
+        await settle { orchestrator.networkTrust.match != nil }
+        XCTAssertEqual(probe.recorded.count, 3, "a moved path runs the probe again")
+    }
+
+    @RuntimeActor func testAProbeThatLandsAfterAWakeIsDropped() async {
+        let probe = FakeTrustedNetworkProbe()
+        probe.set(.passed, for: "tnd.corp.example", after: .milliseconds(200))
+        let orchestrator = orchestrator(user: [pinned()], probe: probe)
+        orchestrator.applyNetworkFingerprint(office)
+        await settle { probe.recorded.count == 1 }
+        probe.set(.pinMismatch, for: "tnd.corp.example")
+        await orchestrator.handleSystemWake()
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(orchestrator.networkTrust.match, "the pass from before the wake is not this network's")
+        XCTAssertEqual(details(orchestrator, "network.trust_probe"), ["network=Office outcome=pin_mismatch"])
+    }
+
+    /// The outcomes are bounded by the entries in effect: one for a removed probe is dropped, not kept.
+    @RuntimeActor func testAnOutcomeForAProbeNoLongerConfiguredIsDropped() async {
+        let probe = FakeTrustedNetworkProbe(["tnd.corp.example": .passed, "tnd2.corp.example": .passed])
+        let orchestrator = orchestrator(user: [pinned()], probe: probe)
+        orchestrator.applyNetworkFingerprint(office)
+        await settle { orchestrator.networkTrust.match != nil }
+        var edited = orchestrator.config
+        edited.dns.trustedNetworks[0].httpsProbe?.host = "tnd2.corp.example"
+        orchestrator.config = edited
+        await settle { probe.recorded.count == 2 && orchestrator.networkTrust.match != nil }
+        edited.dns.trustedNetworks[0].httpsProbe?.host = "tnd.corp.example"
+        orchestrator.config = edited
+        await settle { probe.recorded.count == 3 }
+        XCTAssertEqual(probe.recorded.map(\.probe.host), ["tnd.corp.example", "tnd2.corp.example", "tnd.corp.example"],
+                       "the first probe's outcome was dropped with its entry, so it runs again")
+    }
+
+    private static func wifi(gateway: String) -> NetworkPathState {
+        NetworkPathState(
+            status: .satisfied, interfaces: [.init(name: "en0", type: "wifi")], gateways: [gateway],
+            supportsIPv4: true, supportsIPv6: true, supportsDNS: true
+        )
+    }
 }
 
 /// The system probe against loopback sockets: it never leaves the machine. A pinned TLS server would need a
@@ -485,6 +545,23 @@ final class SystemTrustedNetworkProbeTests: XCTestCase {
         ))
         XCTAssertEqual(outcome, .timeout)
         XCTAssertLessThan(began.duration(to: .now), .seconds(5), "the deadline holds")
+    }
+
+    /// A resolver that never answers must not hold the first answer back until the deadline, which would leave the
+    /// handshake no time and fail a reachable, pinned server.
+    func testASilentResolverDoesNotHoldBackAnotherResolversAnswer() async throws {
+        let answering = try await FakeSplitDNSServer.start(domain: "tnd.corp.example", ip: "192.0.2.10")
+        let port = answering.port
+        let silent = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "::1", port: port).get()
+        let began = ContinuousClock.now
+        let address = await SystemTrustedNetworkProbe.resolve(
+            "tnd.corp.example", through: ["::1", "127.0.0.1"], port: UInt16(port), until: began.advanced(by: .seconds(3))
+        )
+        let took = began.duration(to: .now)
+        await silent.closeForTest()
+        await answering.stop()
+        XCTAssertEqual(address, "192.0.2.10")
+        XCTAssertLessThan(took, .seconds(1), "the silent resolver's exchange ends with the first answer")
     }
 
     func testAHostNoResolverAnswersForIsUnreachable() async throws {
