@@ -64,6 +64,7 @@ These goals bind this record. A later change that breaks one needs a new decisio
 - With item 12 on, for 30 s after each wake or network change on a trusted network, public names leave the Mac in plaintext to that network's DNS server instead of through DoH. Off, nothing changes.
 - Server addresses are compared as written; an IPv6 address the network reports in another spelling does not match.
 - The control snapshot grows by at most 4 servers and 8 domains.
+- The network's fingerprint comes from the same reading as decision 0050's, which runs only while `dnsFollowVPNResolvers` is on (the default). With it off, no trusted network matches; reading the fingerprint on its own is [#367](https://github.com/srps/Conduit/issues/367).
 
 ## Invariants and verification
 

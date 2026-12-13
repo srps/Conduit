@@ -64,7 +64,8 @@ address with a NUL byte in it, which the app already refuses before it asks.
   `config.managed_trusted_networks`, `config.cisco_trusted_networks`,
   `config.dns_first_after_wake_changed`. Validated on a real office network
   with a user entry; the Cisco import, the prompt's domain rule and the
-  after-wake option are not yet validated on a real network.
+  after-wake option are not yet validated on a real network. Trusted networks
+  need `dnsFollowVPNResolvers` on, the default (#367).
 - Split DNS follows the resolvers a connected VPN pushes (#290 part 2,
   decision 0044). While a tunnel is up, the DNS forwarder asks the servers the
   tunnel pushed for the domains it pushed them for, ahead of any manual entry
