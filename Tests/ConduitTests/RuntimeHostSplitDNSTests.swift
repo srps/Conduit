@@ -456,7 +456,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         await running.push(PushedResolverReading(network: lan(["192.0.2.1"], skipped: 1)))
 
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"], "off the VPN, the gate withholds nothing here")
-        XCTAssertEqual(running.events("dns.network_resolver_changed"), ["interface=en0 servers=1 skipped=1"], "counts, never addresses")
+        XCTAssertEqual(running.events("dns.network_resolver_changed"), ["interface=en0 servers=1 domains=0 skipped=1"], "counts, never addresses")
         XCTAssertEqual(running.events("dns.split_table_changed"), [], "the split-DNS table is not touched")
 
         await running.push(PushedResolverReading(network: lan(["192.0.2.1"], skipped: 1)))
@@ -464,7 +464,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
 
         await running.push(PushedResolverReading(failure: .storeRead))
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, [], "a failed reading vouches for nothing")
-        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 skipped=0")
+        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 domains=0 skipped=0")
     }
 
     @RuntimeActor func testStoppingDetectionClearsTheNetworkServers() async throws {
@@ -475,5 +475,34 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         await running.host.deliveries.drain()
 
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, [])
+    }
+
+    // MARK: - Trusted networks (decision 0058)
+
+    @RuntimeActor func testAProfilesEntryMatchesTheNetworkAndIsReportedWithCounts() async throws {
+        let running = try await start()
+        running.harness.managedPreferences.set([
+            ManagedTrustedNetworksReader.trustedNetworksKey: [
+                ["Name": "Corp", "DNSServers": ["10.0.0.53"], "Domains": ["Corp.Example."]],
+                ["Name": "Broken", "DNSServers": ["127.0.0.1"]],
+            ],
+        ])
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+
+        await running.push(PushedResolverReading(network: NetworkResolver(
+            serviceID: "wifi", interface: "en0", servers: ["10.0.0.53"], domains: ["corp.example"]
+        )))
+
+        XCTAssertEqual(running.events("config.managed_trusted_networks"), ["count=1 dropped=1 user_entries=allowed"])
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Corp")
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.source, .managed)
+        XCTAssertEqual(running.events("dns.trusted_network_changed"), ["network=Corp source=managed servers=1 domains=1"])
+
+        running.harness.managedPreferences.set([ManagedTrustedNetworksReader.allowUserTrustedNetworksKey: false])
+        await running.push(PushedResolverReading(network: NetworkResolver(
+            serviceID: "wifi", interface: "en0", servers: ["10.0.0.53"], domains: []
+        )))
+        XCTAssertEqual(running.events("config.managed_trusted_networks").last, "count=0 dropped=0 user_entries=ignored")
+        XCTAssertNil(running.host.orchestrator.networkTrust.match)
     }
 }

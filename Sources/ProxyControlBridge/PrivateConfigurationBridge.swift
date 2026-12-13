@@ -236,7 +236,21 @@ package enum PrivateConfigurationBridge {
                 transparentProxyEnabled: dns.transparentProxyEnabled,
                 transparentProxyIP: dns.transparentProxyIP,
                 transparentProxyPort: dns.transparentProxyPort,
-                followVPNResolvers: dns.followVPNResolvers
+                followVPNResolvers: dns.followVPNResolvers,
+                trustedNetworks: dns.trustedNetworks.map { network in
+                    PrivateTrustedNetworkSettings(
+                        id: PrivateTrustedNetworkID(rawValue: network.id), name: network.name, enabled: network.enabled,
+                        dnsServers: network.dnsServers, domains: network.domains,
+                        httpsProbe: network.httpsProbe.map {
+                            PrivateTrustedNetworkProbeSettings(host: $0.host, port: $0.port, certificateSHA256: $0.certificateSHA256)
+                        }
+                    )
+                },
+                importCiscoTrustedNetworks: dns.importCiscoTrustedNetworks,
+                trustedNetworkDNSFirstAfterWake: dns.trustedNetworkDNSFirstAfterWake,
+                dismissedNetworks: dns.dismissedNetworks.map {
+                    PrivateDismissedNetworkSettings(servers: $0.servers, domains: $0.domains)
+                }
             ),
             tunnels: PrivateTunnelSettings(
                 definitions: tunnels.definitions.map { definition in
@@ -348,7 +362,19 @@ package enum PrivateConfigurationBridge {
                 transparentProxyEnabled: dns.transparentProxyEnabled,
                 transparentProxyIP: dns.transparentProxyIP,
                 transparentProxyPort: dns.transparentProxyPort,
-                followVPNResolvers: dns.followVPNResolvers
+                followVPNResolvers: dns.followVPNResolvers,
+                trustedNetworks: dns.trustedNetworks.map { network in
+                    TrustedNetwork(
+                        id: network.id.rawValue, name: network.name, enabled: network.enabled,
+                        dnsServers: network.dnsServers, domains: network.domains,
+                        httpsProbe: network.httpsProbe.map {
+                            TrustedNetworkProbe(host: $0.host, port: $0.port, certificateSHA256: $0.certificateSHA256)
+                        }
+                    )
+                },
+                importCiscoTrustedNetworks: dns.importCiscoTrustedNetworks,
+                trustedNetworkDNSFirstAfterWake: dns.trustedNetworkDNSFirstAfterWake,
+                dismissedNetworks: dns.dismissedNetworks.map { NetworkFingerprint(servers: $0.servers, domains: $0.domains) }
             ),
             tunnels: TunnelSection(
                 definitions: tunnels.definitions.map { definition in

@@ -48,6 +48,8 @@ indirect enum ConfigurationValueShape: Sendable {
     case stringArray(count: DomainResourceField, item: DomainResourceField)
     /// An array of objects. The count is charged before each element, and each element is read against `members`.
     case objectArray(count: DomainResourceField, members: ConfigurationObjectSchema)
+    /// One object, read against `members`.
+    case object(ConfigurationObjectSchema)
 
     /// Whether a value that starts with `byte` has this shape's JSON kind. Null is handled by the caller.
     func accepts(_ byte: UInt8) -> Bool {
@@ -60,6 +62,8 @@ indirect enum ConfigurationValueShape: Sendable {
             byte == UInt8(ascii: "t") || byte == UInt8(ascii: "f")
         case .stringArray, .objectArray:
             byte == UInt8(ascii: "[")
+        case .object:
+            byte == UInt8(ascii: "{")
         }
     }
 }
@@ -185,6 +189,18 @@ package enum ConfigurationFileSchema {
         ConfigurationMember(name: key.stringValue, component: .runtime, shape: interceptRuleShape(key))
     })
 
+    private static let trustedNetworkTable = ConfigurationObjectSchema(TrustedNetwork.CodingKeys.allCases.map { key in
+        ConfigurationMember(name: key.stringValue, component: .runtime, shape: trustedNetworkShape(key))
+    })
+
+    private static let trustedNetworkProbeTable = ConfigurationObjectSchema(TrustedNetworkProbe.CodingKeys.allCases.map { key in
+        ConfigurationMember(name: key.stringValue, component: .runtime, shape: trustedNetworkProbeShape(key))
+    })
+
+    private static let dismissedNetworkTable = ConfigurationObjectSchema(NetworkFingerprint.CodingKeys.allCases.map { key in
+        ConfigurationMember(name: key.stringValue, component: .runtime, shape: dismissedNetworkShape(key))
+    })
+
     private static let tunnelTable = ConfigurationObjectSchema(TunnelDefinition.CodingKeys.allCases.map { key in
         ConfigurationMember(name: key.stringValue, component: .runtime, shape: tunnelShape(key))
     })
@@ -203,7 +219,8 @@ package enum ConfigurationFileSchema {
              .maxSessionsPerTunnel, .transparentProxyPort:
             .number
         case .socksEnabled, .localPACEnabled, .pacRoutingEnabled, .strictMode, .verboseLogging, .auditLogEnabled,
-             .gatewayMode, .dnsForwarderEnabled, .transparentProxyEnabled, .dnsFollowVPNResolvers:
+             .gatewayMode, .dnsForwarderEnabled, .transparentProxyEnabled, .dnsFollowVPNResolvers, .dnsImportCiscoTrustedNetworks,
+             .dnsTrustedNetworkDNSFirstAfterWake:
             .bool
         case .authMode:
             .decodedString
@@ -219,6 +236,8 @@ package enum ConfigurationFileSchema {
         case .upstreams: .objectArray(count: .upstreams, members: upstreamTable)
         case .dnsEntries: .objectArray(count: .dnsEntries, members: dnsEntryTable)
         case .dnsInterceptRules: .objectArray(count: .interceptRules, members: interceptRuleTable)
+        case .dnsTrustedNetworks: .objectArray(count: .trustedNetworks, members: trustedNetworkTable)
+        case .dnsDismissedNetworks: .objectArray(count: .dismissedNetworks, members: dismissedNetworkTable)
         case .tunnelDefinitions: .objectArray(count: .tunnelDefinitions, members: tunnelTable)
         case .noProxyHosts: .stringArray(count: .noProxyHosts, item: .noProxyPattern)
         case .forceProxyHosts: .stringArray(count: .forceProxyHosts, item: .forceProxyPattern)
@@ -252,6 +271,32 @@ package enum ConfigurationFileSchema {
         case .pattern: .string(.interceptPattern)
         case .interceptIP: .string(.interceptAddress)
         case .enabled: .bool
+        }
+    }
+
+    private static func trustedNetworkShape(_ key: TrustedNetwork.CodingKeys) -> ConfigurationValueShape {
+        switch key {
+        case .id: .decodedString
+        case .name: .string(.trustedNetworkName)
+        case .enabled: .bool
+        case .dnsServers: .stringArray(count: .trustedNetworkServers, item: .trustedNetworkServer)
+        case .domains: .stringArray(count: .trustedNetworkDomains, item: .trustedNetworkDomain)
+        case .httpsProbe: .object(trustedNetworkProbeTable)
+        }
+    }
+
+    private static func trustedNetworkProbeShape(_ key: TrustedNetworkProbe.CodingKeys) -> ConfigurationValueShape {
+        switch key {
+        case .host: .string(.trustedNetworkProbeHost)
+        case .port: .number
+        case .certificateSHA256: .stringArray(count: .trustedNetworkProbePins, item: .trustedNetworkProbePin)
+        }
+    }
+
+    private static func dismissedNetworkShape(_ key: NetworkFingerprint.CodingKeys) -> ConfigurationValueShape {
+        switch key {
+        case .servers: .stringArray(count: .dismissedNetworkServers, item: .dismissedNetworkServer)
+        case .domains: .stringArray(count: .dismissedNetworkDomains, item: .dismissedNetworkDomain)
         }
     }
 

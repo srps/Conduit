@@ -71,6 +71,26 @@ final class ConfigHotReloadTests: XCTestCase {
         XCTAssertFalse(ConfigDiff(old: oldConfig, new: newConfig).localPACChanged)
     }
 
+    /// Decision 0058 item 12: the forwarder reads the option on each lookup, so turning it on restarts nothing.
+    @RuntimeActor
+    func testDNSFirstAfterWakeChangeIsReportedAndRestartsNoForwarder() async throws {
+        let orchestrator = try await makeRunningOrchestrator()
+        defer { Task { await orchestrator.stopProxy() } }
+
+        let oldConfig = orchestrator.config
+        var newConfig = oldConfig
+        newConfig.dnsTrustedNetworkDNSFirstAfterWake = true
+        let diff = ConfigDiff(old: oldConfig, new: newConfig)
+        XCTAssertFalse(diff.dnsChanged)
+        XCTAssertTrue(diff.hasChanges, "the runtime still takes the new value")
+        await orchestrator.applyConfigChange(newConfig)
+
+        let events = orchestrator.eventLog.events
+        XCTAssertTrue(orchestrator.config.dns.trustedNetworkDNSFirstAfterWake)
+        XCTAssertTrue(events.contains { $0.event == "config.dns_first_after_wake_changed" && $0.detail == "enabled=true" })
+        XCTAssertFalse(events.contains { $0.event == "config.dns_restart" })
+    }
+
     // MARK: - Logging change is immediate
 
     @RuntimeActor

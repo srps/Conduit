@@ -51,6 +51,8 @@ final class RuntimePresentationAdapter: ObservableObject {
     @Published private(set) var successfulRecoveries = 0
     @Published private(set) var uptimeStartedAt: Date?
     @Published private(set) var dnsQueryCount = 0
+    /// The network's DNS fingerprint and the trusted-network entry it matches (decision 0058).
+    @Published private(set) var networkTrust = ControlNetworkTrust.none
     @Published private(set) var dnsDoHFallbackCount = 0
     @Published private(set) var dnsCacheHitCount = 0
     @Published private(set) var tunnelActiveCount = 0
@@ -238,6 +240,7 @@ final class RuntimePresentationAdapter: ObservableObject {
         set(\.dnsError, snapshot.dnsError)
         set(\.tunnelsError, snapshot.tunnelsError)
         set(\.systemDNSRecoveryDeclined, snapshot.systemDNSRecoveryDeclined)
+        set(\.networkTrust, snapshot.networkTrust)
         set(\.bindings, RuntimeBindingsDisplay(snapshot.bindings, tunnelCount: snapshot.collections.tunnelBindings.totalCount.rawValue))
         set(\.lastAuthOutcome, snapshot.lastAuthOutcome.map(RuntimeAuthOutcome.init))
         set(\.lastAuthOutcomeAt, snapshot.lastAuthOutcomeAt.map(Date.init(controlTimestamp:)))

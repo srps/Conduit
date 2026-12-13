@@ -248,6 +248,30 @@ enum PrivateConfigurationSchema {
         ("transparentProxyIP", .string(.transparentProxyIP)),
         ("transparentProxyPort", numberValue),
         ("followVPNResolvers", boolValue),
+        ("trustedNetworks", .array(.trustedNetworks, .object(trustedNetwork))),
+        ("importCiscoTrustedNetworks", boolValue),
+        ("trustedNetworkDNSFirstAfterWake", boolValue),
+        ("dismissedNetworks", .array(.dismissedNetworks, .object(dismissedNetwork))),
+    ])
+
+    static let dismissedNetwork = PrivateObjectShape([
+        ("servers", .array(.dismissedNetworkServers, .string(.dismissedNetworkServer))),
+        ("domains", .array(.dismissedNetworkDomains, .string(.dismissedNetworkDomain))),
+    ])
+
+    static let trustedNetworkProbe = PrivateObjectShape([
+        ("host", .string(.trustedNetworkProbeHost)),
+        ("port", numberValue),
+        ("certificateSHA256", .array(.trustedNetworkProbePins, .string(.trustedNetworkProbePin))),
+    ])
+
+    static let trustedNetwork = PrivateObjectShape([
+        ("id", tokenValue),
+        ("name", .string(.trustedNetworkName)),
+        ("enabled", boolValue),
+        ("dnsServers", .array(.trustedNetworkServers, .string(.trustedNetworkServer))),
+        ("domains", .array(.trustedNetworkDomains, .string(.trustedNetworkDomain))),
+        ("httpsProbe", .nullable(.object(trustedNetworkProbe))),
     ])
 
     static let dnsEntry = PrivateObjectShape([

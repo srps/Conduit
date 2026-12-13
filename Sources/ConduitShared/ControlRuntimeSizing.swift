@@ -268,6 +268,7 @@ extension ControlRuntimeSnapshot {
         try budget.text(bindings.dns?.host)
         try budget.text(bindings.transparentProxy?.host)
         try detectedSplitDNS.measure(into: &budget)
+        try networkTrust.measure(into: &budget)
         try budget.elements(displayNotices.count)
     }
 }
@@ -277,6 +278,19 @@ extension ControlDetectedSplitDNS {
         try budget.elements(rows.count)
         for row in rows {
             try row.measure(into: &budget)
+        }
+    }
+}
+
+extension ControlNetworkTrust {
+    package func measure(into budget: inout ControlFrameBudget) throws {
+        try budget.elements(servers.count)
+        for server in servers {
+            try budget.text(server)
+        }
+        try budget.elements(domains.count)
+        for domain in domains {
+            try budget.text(domain)
         }
     }
 }

@@ -558,7 +558,8 @@ private struct WireDNS: Decodable {
 
     private enum Keys: String, CodingKey {
         case forwarderEnabled, forwarderPort, dohProviders, entries, interceptRules
-        case transparentProxyEnabled, transparentProxyIP, transparentProxyPort, followVPNResolvers
+        case transparentProxyEnabled, transparentProxyIP, transparentProxyPort, followVPNResolvers, trustedNetworks
+        case importCiscoTrustedNetworks, trustedNetworkDNSFirstAfterWake, dismissedNetworks
     }
 
     init(from decoder: any Decoder) throws {
@@ -572,7 +573,65 @@ private struct WireDNS: Decodable {
             transparentProxyEnabled: try c.decode(Bool.self, forKey: .transparentProxyEnabled),
             transparentProxyIP: try c.decode(String.self, forKey: .transparentProxyIP),
             transparentProxyPort: try c.decode(Int.self, forKey: .transparentProxyPort),
-            followVPNResolvers: try c.decode(Bool.self, forKey: .followVPNResolvers)
+            followVPNResolvers: try c.decode(Bool.self, forKey: .followVPNResolvers),
+            trustedNetworks: try c.decode([WireTrustedNetwork].self, forKey: .trustedNetworks).map(\.value),
+            importCiscoTrustedNetworks: try c.decode(Bool.self, forKey: .importCiscoTrustedNetworks),
+            trustedNetworkDNSFirstAfterWake: try c.decode(Bool.self, forKey: .trustedNetworkDNSFirstAfterWake),
+            dismissedNetworks: try c.decode([WireDismissedNetwork].self, forKey: .dismissedNetworks).map(\.value)
+        )
+    }
+}
+
+private struct WireDismissedNetwork: Decodable {
+    let value: PrivateDismissedNetworkSettings
+
+    private enum Keys: String, CodingKey {
+        case servers, domains
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.strictContainer(Keys.self)
+        value = PrivateDismissedNetworkSettings(
+            servers: try c.decode([String].self, forKey: .servers),
+            domains: try c.decode([String].self, forKey: .domains)
+        )
+    }
+}
+
+private struct WireTrustedNetworkProbe: Decodable {
+    let value: PrivateTrustedNetworkProbeSettings
+
+    private enum Keys: String, CodingKey {
+        case host, port, certificateSHA256
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.strictContainer(Keys.self)
+        value = PrivateTrustedNetworkProbeSettings(
+            host: try c.decode(String.self, forKey: .host),
+            port: try c.decode(Int.self, forKey: .port),
+            certificateSHA256: try c.decode([String].self, forKey: .certificateSHA256)
+        )
+    }
+}
+
+private struct WireTrustedNetwork: Decodable {
+    let value: PrivateTrustedNetworkSettings
+
+    private enum Keys: String, CodingKey {
+        case id, name, enabled, dnsServers, domains, httpsProbe
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.strictContainer(Keys.self)
+        value = PrivateTrustedNetworkSettings(
+            id: PrivateTrustedNetworkID(rawValue: try WireValue.uuid(c.decode(String.self, forKey: .id))),
+            name: try c.decode(String.self, forKey: .name),
+            enabled: try c.decode(Bool.self, forKey: .enabled),
+            dnsServers: try c.decode([String].self, forKey: .dnsServers),
+            domains: try c.decode([String].self, forKey: .domains),
+            // Nullable, not optional: an absent key is refused, a null key is no probe.
+            httpsProbe: try c.decode(WireTrustedNetworkProbe?.self, forKey: .httpsProbe)?.value
         )
     }
 }

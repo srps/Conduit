@@ -1,0 +1,99 @@
+{
+  "title": "Conduit (io.github.srps.Conduit)",
+  "description": "Trusted networks whose own DNS servers Conduit may ask for the proxies' and the PAC file's names without the VPN (decision 0058).",
+  "properties": {
+    "TrustedNetworks": {
+      "title": "Trusted networks",
+      "description": "At most 16. They come before the user's own entries and are read-only in Settings.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "title": "Trusted network",
+        "properties": {
+          "Name": {
+            "title": "Name",
+            "description": "Shown in Settings and in events.",
+            "type": "string",
+            "minLength": 1
+          },
+          "DNSServers": {
+            "title": "DNS servers",
+            "description": "IP addresses. Every DNS server the network reports must be listed.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": { "type": "string" }
+          },
+          "Domains": {
+            "title": "Domains",
+            "description": "Optional. When set, the network must report one of these as its domain or a search domain. *.corp.example matches any name under corp.example.",
+            "type": "array",
+            "maxItems": 8,
+            "items": { "type": "string" }
+          },
+          "Enabled": {
+            "title": "Enabled",
+            "type": "boolean",
+            "default": true
+          },
+          "HTTPSProbe": {
+            "title": "HTTPS probe",
+            "description": "Optional. The network is trusted only once a direct TLS handshake with this server presents a leaf certificate whose SHA-256 is one of the pins.",
+            "type": "object",
+            "properties": {
+              "Host": {
+                "title": "Host",
+                "description": "A host name, resolved through the network's own DNS servers, or an IP address.",
+                "type": "string",
+                "minLength": 1
+              },
+              "Port": {
+                "title": "Port",
+                "type": "integer",
+                "default": 443,
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "CertificateSHA256": {
+                "title": "Certificate SHA-256",
+                "description": "The SHA-256 of the leaf certificate's DER, 64 hex digits each.",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-9A-Fa-f:]{64,95}$"
+                }
+              }
+            },
+            "required": [
+              "Host",
+              "CertificateSHA256"
+            ]
+          }
+        },
+        "required": [
+          "Name",
+          "DNSServers"
+        ]
+      }
+    },
+    "AllowUserTrustedNetworks": {
+      "title": "Allow users' own trusted networks",
+      "description": "When off, the user's own entries are ignored, Settings cannot add them, and Conduit never offers to trust a network.",
+      "type": "boolean",
+      "default": true
+    },
+    "ImportCiscoTrustedNetworks": {
+      "title": "Import Cisco Secure Client trusted networks",
+      "description": "When set, overrides the user's setting. An imported network is trusted only when its Cisco profile pins an HTTPS server's certificate and that server presents it.",
+      "type": "boolean"
+    },
+    "TrustedNetworkDNSFirstAfterWake": {
+      "title": "Ask the trusted network's DNS first after wake",
+      "description": "When set, overrides the user's setting. On, for 30 seconds after the Mac wakes or changes network, on a trusted network with no VPN connected, public names are asked of the network's own DNS server first, unencrypted, and of encrypted DNS only when it does not answer.",
+      "type": "boolean"
+    }
+  }
+}

@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+import ConduitRuntime
+import ConduitShared
+import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
+import NIOPosix
+import PlatformMac
+import ProxyAuth
+import ProxyKernel
+
+enum TrustedNetworkScenarios {
+    private static let officeServer = "10.0.0.53"
+    private static let otherServer = "192.0.2.53"
+    private static let proxyName = "proxy.corp.example"
+    private static let answer = "127.0.0.1"
+    private static let probeHost = "tnd.corp.example"
+    private static let pin = String(repeating: "5e", count: 32)
+
+    /// No VPN, DoH never answers, and the network's own server knows the upstream's name (decision 0058). Untrusted,
+    /// the name is refused as decision 0050 refuses it. Trusted by the user's entry, then by a configuration profile's,
+    /// it resolves through the network's server and the answered address reaches the upstream. Another network,
+    /// with different servers, stays refused. The first refusal on each network sends one test query to its server;
+    /// the answer reaches no client, and the snapshot offers the network for trust until the user says Never. A
+    /// profile's entry with an HTTPS probe trusts the network only once the probe passed (decision 0058 items 9, 11).
+    /// After a wake on the trusted network, a public name waits on DoH first; with `dns.trustedNetworkDNSFirstAfterWake`
+    /// on, which restarts nothing, it is asked of the network's server first and DoH is not asked (item 12).
+    @RuntimeActor
+    static func proxyNamesViaTrustedNetwork() async throws -> ScenarioResult {
+        let name = "dns-proxy-names-via-trusted-network"
+        let began = Date()
+        var assertions: [ScenarioAssertion] = []
+        func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
+        var notes: [String] = []
+
+        let group = MultiThreadedEventLoopGroup.singleton
+        let office = CountingDNSServer(domain: proxyName, ip: answer)
+        try await office.start(group: group)
+        ScenarioCleanup.register { await office.stop() }
+        let other = CountingDNSServer(domain: proxyName, ip: answer)
+        try await other.start(group: group)
+        ScenarioCleanup.register { await other.stop() }
+        let doh = try await HangingListener.open(group: group)
+        ScenarioCleanup.register { await doh.close() }
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(name)-\(UUID().uuidString)", isDirectory: true)
+        let home = scratch.appendingPathComponent("home", isDirectory: true)
+        let environment = RuntimeEnvironment.isolated(stateDirectory: scratch.appendingPathComponent("state", isDirectory: true))
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let releaseFailures = NIOLockedValueBox(0)
+        var session: StateRootSession?
+        switch StateRootBootstrap.acquire(
+            environment, createRootIfMissing: true, fileSystem: OSStateRootFileSystem(), leasing: OSStateWriterLeasing(),
+            onReleaseFailure: { _ in releaseFailures.withLockedValue { $0 += 1 } }
+        ) {
+        case .success(let taken): session = taken
+        case .failure(let failure): throw ScenarioExecutionError(message: "state root refused: \(failure)")
+        }
+
+        let upstream = try await ClosingUpstream.open()
+        var config = GenericDefaults.shared.makeConfig()
+        config.localPort = 0
+        config.localPACEnabled = false
+        config.pacRoutingEnabled = false
+        config.upstreams = [UpstreamProxy(name: "Office proxy", host: proxyName, port: upstream.port, priority: 0)]
+        config.dnsForwarderEnabled = true
+        config.dnsForwarderPort = 0
+        config.dnsEntries = []
+        config.dohProviders = ["http://127.0.0.1:\(doh.port)/dns-query"]
+        try ProxyConfigPersistence.save(config, in: environment)
+        try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
+
+        let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
+        let vpn = FakeVPNStatusObserver()
+        let pushed = FakePushedResolverObserver()
+        let managed = FakeManagedPreferences()
+        let probe = FakeTrustedNetworkProbe()
+        let cisco = FakeCiscoProfileDirectory()
+        let wake = FakeSystemWakeObserver()
+        var tuning = DNSForwarderTuning()
+        let endpoints = [officeServer: office.port, otherServer: other.port]
+        tuning.internalServerEndpoint = { server in ("127.0.0.1", endpoints[server] ?? 9) }
+        tuning.dohRequestTimeout = 0.5
+        tuning.networkResolverTimeout = .milliseconds(500)
+        let host = try await RuntimeHost.open(
+            stateSession: session!,
+            logger: DiscardingLogSink(),
+            startupAllowsMissing: false,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            terminalExit: {},
+            effects: RuntimeHostEffects(
+                privilege: { _ in RuntimePrivilegeAdapters(client: machine, helperStatus: nil) },
+                credentials: InMemorySecretStore(),
+                kerberosTicketRecovery: FakeKerberosTicketRecovery(),
+                gss: .injected { NoGSS() },
+                pacEvaluator: FakePacEvaluator(),
+                connectivityProbe: .injected(SimulatedUpstreams.unreachable),
+                portHolderProbe: FakeListenerPortHolderProbe(),
+                loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
+                commandRunner: { try machine.run($0, $1) },
+                dnsProbe: FakeDNSProbe().liveness(onPort:),
+                relayRecheckPause: { _ in },
+                networkPath: FakeNetworkPathObserver(),
+                networkLocation: FakeNetworkLocationObserver(),
+                networkLocationStoreFactory: { _ in nil },
+                vpnStatusMonitor: { _, _ in vpn },
+                pushedResolvers: pushed,
+                managedPreferences: managed,
+                trustProbe: probe,
+                ciscoProfiles: cisco,
+                wake: wake,
+                homeDirectory: home,
+                resolverDirectory: machine.resolverDirectory.path,
+                stateFiles: StateFileAccess.operatingSystem()
+            ),
+            dnsForwarderTuning: tuning
+        )
+
+        do {
+            try await host.startRuntime()
+            let clients = try host.makeInMemoryControlClient(
+                limits: try SplitDNSFollowsVPNScenarios.controlLimits(),
+                clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
+            )
+            let control = clients.control
+            func snapshot() async throws -> ControlRuntimeSnapshot {
+                try await control.readSnapshot(deadline: .after(.seconds(30), from: ContinuousClock.now))
+            }
+            func settles(_ condition: (ControlRuntimeSnapshot) -> Bool) async throws -> Bool {
+                for _ in 0..<1000 {
+                    if condition(try await snapshot()) { return true }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                return false
+            }
+            // A trusted-network edit restarts the forwarder, on a new ephemeral port, so the port is read per lookup.
+            func resolve(_ name: String) async throws -> String? {
+                guard let port = host.status().bindings.dnsPort else {
+                    throw ScenarioExecutionError(message: "the forwarder has no port")
+                }
+                let reply = try await DNSProbe.overUDP(
+                    query: DNSWireFormat.buildQuery(domain: name, txID: UInt16.random(in: 1 ... .max)), port: port, timeout: 12
+                )
+                return reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip
+            }
+            func reachesTheUpstream(at address: String) async -> Bool {
+                let before = upstream.accepted
+                do {
+                    let channel = try await ClientBootstrap(group: group).connect(host: address, port: upstream.port).get()
+                    try await channel.closeFuture.get()
+                } catch {
+                    notes.append("connect to the answered address failed: \(error)")
+                    return false
+                }
+                return upstream.accepted > before
+            }
+            func joins(_ servers: [String], domains: [String] = ["corp.example"]) {
+                pushed.emit(PushedResolverReading(network: NetworkResolver(
+                    serviceID: "wifi", interface: "en0", servers: servers, domains: domains
+                )))
+            }
+            func reload(_ edit: (inout ProxyConfig) -> Void) async throws {
+                edit(&config)
+                try ProxyConfigPersistence.save(config, in: environment)
+                guard case .adopted = await host.reloadConfiguration() else {
+                    throw ScenarioExecutionError(message: "the reload was refused")
+                }
+            }
+
+            vpn.emit(.disconnected(reason: .userInitiated))
+            joins([officeServer])
+            check("off the VPN the snapshot shows the network's fingerprint and no match", try await settles {
+                $0.vpnState == .disconnected(.userInitiated) && $0.networkTrust.servers == [officeServer]
+                    && $0.networkTrust.matchedID == nil
+            })
+            check("untrusted, the proxy's name is refused", try await resolve(proxyName) == nil)
+            check("the refusal sends one test query and the snapshot offers the network", try await settles {
+                $0.networkTrust.suggested
+            } && office.count(proxyName) == 1)
+            check("the test's answer never reaches the client", try await resolve(proxyName) == nil)
+            check("never a second test in the same network change", office.count(proxyName) == 1)
+
+            let entry = TrustedNetwork(name: "Office", dnsServers: [officeServer], domains: ["corp.example"])
+            try await reload { $0.dnsTrustedNetworks = [entry] }
+            check("the user's entry matches the network", try await settles {
+                $0.networkTrust.matchedID == entry.id && $0.networkTrust.matchedSource == .user
+            })
+            let dohBefore = doh.accepted
+            let resolved = try await resolve(proxyName)
+            check("trusted, the prompt is gone", try await !snapshot().networkTrust.suggested)
+            check("trusted, the proxy's name resolves through the network's server", resolved == answer && office.count(proxyName) == 2)
+            check("DoH is not asked for the proxy's name", doh.accepted == dohBefore)
+            check("the answered address reaches the upstream proxy", await reachesTheUpstream(at: resolved ?? "0.0.0.0"))
+
+            joins([otherServer])
+            check("on another network the entry no longer matches", try await settles {
+                $0.networkTrust.servers == [otherServer] && $0.networkTrust.matchedID == nil
+            })
+            check("on another network the proxy's name is refused", try await resolve(proxyName) == nil)
+            check("the other network is tested once and offered", try await settles { $0.networkTrust.suggested } && other.count(proxyName) == 1)
+            try await reload {
+                $0.dnsDismissedNetworks = TrustedNetworks.dismissing(
+                    NetworkFingerprint(servers: [otherServer], domains: ["corp.example"]), in: $0.dnsDismissedNetworks
+                )
+            }
+            check("Never takes the prompt down", try await settles { !$0.networkTrust.suggested })
+            joins([officeServer])
+            check("away to the office", try await settles { $0.networkTrust.servers == [officeServer] })
+            joins([otherServer])
+            check("back on the dismissed network", try await settles { $0.networkTrust.servers == [otherServer] })
+            check("a dismissed network is refused and never tested again", try await resolve(proxyName) == nil && other.count(proxyName) == 1)
+            check("a dismissed network is not offered", try await !snapshot().networkTrust.suggested)
+            joins([otherServer], domains: [])
+            check("at home, a network that names no domain", try await settles {
+                $0.networkTrust.servers == [otherServer] && $0.networkTrust.domains.isEmpty
+            })
+            check("at home the proxy's name is refused and never sent to the router", try await resolve(proxyName) == nil
+                && other.count(proxyName) == 1)
+            try await Task.sleep(for: .milliseconds(200))
+            check("at home the network is not offered", try await !snapshot().networkTrust.suggested && other.count(proxyName) == 1)
+
+            try await reload { $0.dnsTrustedNetworks = [] }
+            managed.set([ManagedTrustedNetworksReader.trustedNetworksKey: [
+                ["Name": "Office (managed)", "DNSServers": [officeServer], "Domains": ["corp.example"]],
+            ]])
+            joins([officeServer])
+            check("the profile's entry matches the network", try await settles { $0.networkTrust.matchedSource == .managed })
+            check("trusted by the profile, the proxy's name resolves", try await resolve(proxyName) == answer && office.count(proxyName) == 3)
+
+            probe.set(.pinMismatch, for: probeHost)
+            managed.set([ManagedTrustedNetworksReader.trustedNetworksKey: [
+                ["Name": "Office (pinned)", "DNSServers": [officeServer], "Domains": ["corp.example"],
+                 "HTTPSProbe": ["Host": probeHost, "CertificateSHA256": [pin]]],
+            ]])
+            joins([otherServer])
+            check("away to the other network", try await settles { $0.networkTrust.servers == [otherServer] })
+            // The profile is read with the reading that leaves the office, so its new entry already probed the office
+            // once there, and that outcome was dropped with the network change.
+            let probesBefore = probe.recorded.count
+            joins([officeServer])
+            check("a pinned entry's probe runs on the network change", try await settles { _ in probe.recorded.count == probesBefore + 1 })
+            check("a pin mismatch leaves the network untrusted", try await settles {
+                $0.networkTrust.servers == [officeServer] && $0.networkTrust.matchedID == nil
+            })
+            check("the probe resolves its host through the network's server", probe.recorded.last?.resolvers == [officeServer])
+            probe.set(.passed, for: probeHost)
+            joins([otherServer])
+            check("away again", try await settles { $0.networkTrust.servers == [otherServer] })
+            joins([officeServer])
+            check("a passing probe trusts the network", try await settles {
+                $0.networkTrust.matchedSource == .managed && $0.networkTrust.servers == [officeServer]
+            })
+            check("trusted by the pinned entry, the proxy's name resolves", try await resolve(proxyName) == answer)
+
+            // Item 12. The office's server answers NXDOMAIN for a public name, which is an answer all the same.
+            func wakes() async throws {
+                wake.emitWake()
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            func rcode(_ name: String) async throws -> UInt8? {
+                guard let port = host.status().bindings.dnsPort else { throw ScenarioExecutionError(message: "the forwarder has no port") }
+                let reply = try await DNSProbe.overUDP(
+                    query: DNSWireFormat.buildQuery(domain: name, txID: UInt16.random(in: 1 ... .max)), port: port, timeout: 12
+                )
+                return reply.map(DNSWireFormat.extractRCode)
+            }
+            try await wakes()
+            let dohBeforeOff = doh.accepted
+            _ = try await rcode("off.example")
+            check("with the option off, a public name after a wake still asks DoH first", doh.accepted > dohBeforeOff)
+            let portBefore = host.status().bindings.dnsPort
+            try await reload { $0.dnsTrustedNetworkDNSFirstAfterWake = true }
+            check("turning the option on restarts nothing", host.status().bindings.dnsPort == portBefore)
+            try await wakes()
+            let dohBeforeOn = doh.accepted
+            let first = try await rcode("after-wake.example")
+            check("after a wake, the trusted network's server answers a public name first", first == 3
+                && office.count("after-wake.example") == 1)
+            check("and DoH is not asked", doh.accepted == dohBeforeOn)
+            notes.append("office server saw \(office.total), other server saw \(other.total), DoH accepted \(doh.accepted)")
+        } catch {
+            notes.append("failed: \(error)")
+            check("the scenario ran to its end", false)
+        }
+
+        await host.stopRuntime()
+        let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
+        let flush = await host.flushEvents()
+        check("the host settles and flushes", settled == .settled && flush.allConfirmed)
+        do {
+            let events = try String(contentsOf: environment.eventsFile, encoding: .utf8).split(separator: "\n").map {
+                try CanonicalJSON.decoder().decode(RuntimeEvent.self, from: Data($0.utf8))
+            }
+            let details = { (event: String) in events.filter { $0.event == event }.compactMap(\.detail) }
+            let changed = details("dns.trusted_network_changed")
+            notes.append("dns.trusted_network_changed: \(changed)")
+            check("the match is reported with its source", changed.contains("network=Office source=user servers=1 domains=1")
+                && changed.contains("network=Office_(managed) source=managed servers=1 domains=1")
+                && changed.contains("network=none source=none servers=1 domains=1"))
+            let via = details("dns.proxy_host_via_trusted_network")
+            notes.append("dns.proxy_host_via_trusted_network: \(via)")
+            check("the trusted lookup is reported answered", via.first == "name=\(proxyName) network=Office servers=1 outcome=answered suppressed=0")
+            let firstAsks = details("dns.network_first_after_wake")
+            notes.append("dns.network_first_after_wake: \(firstAsks)")
+            check("the first ask after the wake is reported answered", firstAsks == [
+                "name=after-wake.example network=Office_(pinned) servers=1 outcome=answered suppressed=0",
+            ])
+            check("the option's change is reported", details("config.dns_first_after_wake_changed") == ["enabled=true"])
+            check("the profile is reported with counts", details("config.managed_trusted_networks").last == "count=1 dropped=0 user_entries=allowed")
+            let probes = details("network.trust_probe")
+            notes.append("network.trust_probe: \(probes)")
+            check("each probe is reported with its outcome", probes.contains("network=Office_(pinned) outcome=pin_mismatch")
+                && probes.contains("network=Office_(pinned) outcome=passed"))
+            let suggested = details("dns.trusted_network_suggested")
+            notes.append("dns.trusted_network_suggested: \(suggested)")
+            check("the prompt is reported shown, dismissed, unrelated and suppressed", suggested.filter { $0.hasSuffix("outcome=shown") }.count == 2
+                && suggested.contains("servers=1 domains=1 cisco=none outcome=dismissed")
+                && suggested.contains("servers=1 domains=1 cisco=none outcome=suppressed")
+                && suggested.contains("servers=1 domains=0 cisco=none outcome=unrelated"))
+            check("no event carries a network server's address or a pin", !events.contains {
+                let detail = $0.detail ?? ""
+                return detail.contains(officeServer) || detail.contains(otherServer) || detail.contains(pin.prefix(8))
+            })
+        } catch {
+            notes.append("events unreadable: \(error)")
+            check("the events file is readable", false)
+        }
+
+        session = nil
+        if settled == .settled, flush.allConfirmed, releaseFailures.withLockedValue({ $0 }) == 0 {
+            do { try FileManager.default.removeItem(at: scratch) } catch { notes.append("scratch kept at \(scratch.path): \(error.localizedDescription)") }
+        } else {
+            notes.append("shutdown not confirmed: scratch kept at \(scratch.path)")
+        }
+        let passed = assertions.filter(\.passed).count
+        return ScenarioResult(
+            name: name, clientCount: assertions.count, clientsOpened: assertions.count, clientsWithFirstByte: passed,
+            clientsClosedEarly: assertions.count - passed, totalBytes: 0, durationSeconds: Date().timeIntervalSince(began),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: assertions, notes: notes
+        )
+    }
+}

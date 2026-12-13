@@ -12,7 +12,7 @@ extension ControlRuntimeSnapshot {
         case lastAuthOutcome, lastAuthOutcomeAt, lastAuthFallbackReason, metrics
         case dnsQueryCount, dnsDoHFallbackCount, dnsCacheHitCount, tunnelActiveCount, tunnelSessionCount
         case tunnelDNSOverride, vpnFlap, collections, appliedState, systemDNSRecoveryDeclined, detectedSplitDNS
-        case displayNotices
+        case networkTrust, displayNotices
     }
 
     /// The text this record displays, in the owner's canonical field order. It names every field of the owner, nil when absent.
@@ -66,6 +66,7 @@ extension ControlRuntimeSnapshot {
         appliedState = try container.decode(ControlAppliedState.self, forKey: .appliedState)
         systemDNSRecoveryDeclined = try container.decodeIfPresent(Bool.self, forKey: .systemDNSRecoveryDeclined) ?? false
         detectedSplitDNS = try container.decodeIfPresent(ControlDetectedSplitDNS.self, forKey: .detectedSplitDNS) ?? .none
+        networkTrust = try container.decodeIfPresent(ControlNetworkTrust.self, forKey: .networkTrust) ?? .none
         displayNotices = try ControlDisplayCheck.decodeNotices(from: container, forKey: .displayNotices, owner: .snapshot)
         try ControlDisplayCheck.checkDecoded(
             owner: .snapshot, notices: displayNotices, values: displayValues, codingPath: decoder.codingPath
@@ -106,7 +107,45 @@ extension ControlRuntimeSnapshot {
         try container.encode(appliedState, forKey: .appliedState)
         if systemDNSRecoveryDeclined { try container.encode(true, forKey: .systemDNSRecoveryDeclined) }
         if detectedSplitDNS != .none { try container.encode(detectedSplitDNS, forKey: .detectedSplitDNS) }
+        if networkTrust != .none { try container.encode(networkTrust, forKey: .networkTrust) }
         try container.encode(displayNotices, forKey: .displayNotices)
+    }
+}
+
+/// Refuses a value past its caps on encode and on decode. The reader that builds it never exceeds them.
+extension ControlNetworkTrust: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case servers, domains, matchedID, matchedSource, suggested, ciscoMatched
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        servers = try container.decode([String].self, forKey: .servers)
+        domains = try container.decode([String].self, forKey: .domains)
+        matchedID = try container.decodeIfPresent(UUID.self, forKey: .matchedID)
+        matchedSource = try container.decodeIfPresent(ControlTrustedNetworkSource.self, forKey: .matchedSource)
+        suggested = try container.decodeIfPresent(Bool.self, forKey: .suggested) ?? false
+        ciscoMatched = try container.decodeIfPresent(Bool.self, forKey: .ciscoMatched) ?? false
+        guard isWithinCaps else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .servers, in: container, debugDescription: "a network fingerprint past its caps"
+            )
+        }
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        guard isWithinCaps else {
+            throw EncodingError.invalidValue(self, .init(
+                codingPath: encoder.codingPath, debugDescription: "a network fingerprint past its caps"
+            ))
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(servers, forKey: .servers)
+        try container.encode(domains, forKey: .domains)
+        try container.encodeIfPresent(matchedID, forKey: .matchedID)
+        try container.encodeIfPresent(matchedSource, forKey: .matchedSource)
+        if suggested { try container.encode(true, forKey: .suggested) }
+        if ciscoMatched { try container.encode(true, forKey: .ciscoMatched) }
     }
 }
 

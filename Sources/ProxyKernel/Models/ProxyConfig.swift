@@ -226,6 +226,26 @@ package struct ProxyConfig: Codable, Equatable {
         set { dns.interceptRules = newValue }
     }
 
+    package var dnsTrustedNetworks: [TrustedNetwork] {
+        get { dns.trustedNetworks }
+        set { dns.trustedNetworks = newValue }
+    }
+
+    package var dnsImportCiscoTrustedNetworks: Bool {
+        get { dns.importCiscoTrustedNetworks }
+        set { dns.importCiscoTrustedNetworks = newValue }
+    }
+
+    package var dnsTrustedNetworkDNSFirstAfterWake: Bool {
+        get { dns.trustedNetworkDNSFirstAfterWake }
+        set { dns.trustedNetworkDNSFirstAfterWake = newValue }
+    }
+
+    package var dnsDismissedNetworks: [NetworkFingerprint] {
+        get { dns.dismissedNetworks }
+        set { dns.dismissedNetworks = newValue }
+    }
+
     package var transparentProxyEnabled: Bool {
         get { dns.transparentProxyEnabled }
         set { dns.transparentProxyEnabled = newValue }
@@ -438,6 +458,8 @@ package struct ProxyConfig: Codable, Equatable {
         case dnsInterceptRules
         case transparentProxyEnabled, transparentProxyIP, transparentProxyPort
         case dnsFollowVPNResolvers
+        case dnsTrustedNetworks
+        case dnsImportCiscoTrustedNetworks, dnsTrustedNetworkDNSFirstAfterWake, dnsDismissedNetworks
     }
 
     package init(from decoder: Decoder) throws {
@@ -495,7 +517,13 @@ package struct ProxyConfig: Codable, Equatable {
             transparentProxyEnabled: try c.decodeIfPresent(Bool.self, forKey: .transparentProxyEnabled) ?? g.dns.transparentProxyEnabled,
             transparentProxyIP: try c.decodeIfPresent(String.self, forKey: .transparentProxyIP) ?? g.dns.transparentProxyIP,
             transparentProxyPort: try c.decodeIfPresent(Int.self, forKey: .transparentProxyPort) ?? g.dns.transparentProxyPort,
-            followVPNResolvers: try c.decodeIfPresent(Bool.self, forKey: .dnsFollowVPNResolvers) ?? g.dns.followVPNResolvers
+            followVPNResolvers: try c.decodeIfPresent(Bool.self, forKey: .dnsFollowVPNResolvers) ?? g.dns.followVPNResolvers,
+            trustedNetworks: try c.decodeIfPresent([TrustedNetwork].self, forKey: .dnsTrustedNetworks) ?? g.dns.trustedNetworks,
+            importCiscoTrustedNetworks: try c.decodeIfPresent(Bool.self, forKey: .dnsImportCiscoTrustedNetworks)
+                ?? g.dns.importCiscoTrustedNetworks,
+            trustedNetworkDNSFirstAfterWake: try c.decodeIfPresent(Bool.self, forKey: .dnsTrustedNetworkDNSFirstAfterWake)
+                ?? g.dns.trustedNetworkDNSFirstAfterWake,
+            dismissedNetworks: try c.decodeIfPresent([NetworkFingerprint].self, forKey: .dnsDismissedNetworks) ?? g.dns.dismissedNetworks
         )
 
         let rawDefs = try c.decodeIfPresent([TunnelDefinition].self, forKey: .tunnelDefinitions) ?? g.tunnels.definitions
@@ -581,6 +609,10 @@ package struct ProxyConfig: Codable, Equatable {
         try c.encode(dns.transparentProxyIP, forKey: .transparentProxyIP)
         try c.encode(dns.transparentProxyPort, forKey: .transparentProxyPort)
         try c.encode(dns.followVPNResolvers, forKey: .dnsFollowVPNResolvers)
+        try c.encode(dns.trustedNetworks, forKey: .dnsTrustedNetworks)
+        try c.encode(dns.importCiscoTrustedNetworks, forKey: .dnsImportCiscoTrustedNetworks)
+        try c.encode(dns.trustedNetworkDNSFirstAfterWake, forKey: .dnsTrustedNetworkDNSFirstAfterWake)
+        try c.encode(dns.dismissedNetworks, forKey: .dnsDismissedNetworks)
 
         // tunnels
         try c.encode(tunnels.definitions, forKey: .tunnelDefinitions)

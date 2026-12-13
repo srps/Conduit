@@ -7,7 +7,8 @@
 # that domain, and guesses whether this is the VPN, a corporate network or outside. The guess is experimental and says
 # unknown when the answers are ambiguous. It comes from which configured endpoints answer, not from routes. A query to
 # a test address with no server shows whether something on the way answers DNS for any address; then no DNS answer
-# shows that its server was reached. CONDUIT_CONFIG names another config.json.
+# shows that its server was reached. CONDUIT_CONFIG names another config.json. It prints the network's DNS fingerprint,
+# the primary service's DNS servers and domains that a trusted network in Conduit matches (decision 0058).
 # Exit status: 0 when names resolve and a web request completed, 1 when nothing failed but no web request could be
 # verified, 2 when a check fails, 64 on a usage error. It has no overall deadline; it takes about 50 s at worst.
 # It diagnoses IPv4 only, and says so on a network with only IPv6. The system check queries up to 3 of the default
@@ -519,6 +520,24 @@ elif ! answered internet; then
 else
     location="outside the corporate network (experimental: direct traffic gets through and no corporate endpoint answers)"
 fi
+# The network's DNS fingerprint as Conduit reads it for trusted networks (decision 0058): the primary service's DNS
+# servers without loopback, then its domain and search domains, lowercased without a trailing dot, at most 8.
+primary_service="$(print 'show State:/Network/Global/IPv4' | scutil 2>/dev/null | awk '$1 == "PrimaryService" { print $3 }')"
+fingerprint_servers=() fingerprint_domains=()
+if [[ -n "$primary_service" ]]; then
+    service_dns="$(print -r -- "show State:/Network/Service/$primary_service/DNS" | scutil 2>/dev/null)"
+    fingerprint_servers=(${=$(print -r -- "$service_dns" | awk '
+        $1 == "ServerAddresses" { list = 1; next }
+        list && $1 == "}" { list = 0 }
+        list && $2 == ":" && $3 !~ /^127\./ && $3 != "::1" && !seen[$3]++ { print $3 }')})
+    fingerprint_domains=(${=$(print -r -- "$service_dns" | awk '
+        function add(d) { d = tolower(d); sub(/\.$/, "", d); if (d != "" && !seen[d]++ && n++ < 8) print d }
+        $1 == "DomainName" && $2 == ":" { add($3) }
+        $1 == "SearchDomains" { list = 1; next }
+        list && $1 == "}" { list = 0 }
+        list && $2 == ":" { add($3) }')})
+fi
+echo "Network fingerprint: servers ${(j:, :)fingerprint_servers:-none}; domains ${(j:, :)fingerprint_domains:-none}"
 echo "Location: $location"
 echo "Verdict: $verdict"
 exit $exit_code

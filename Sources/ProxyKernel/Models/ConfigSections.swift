@@ -174,6 +174,19 @@ package struct DNSSection: Codable, Equatable, Sendable {
     /// Whether split DNS follows the resolvers a connected VPN pushes (decision 0044). Off, nothing is detected
     /// and the forwarder's table holds the manual `entries` only. On when `config.json` names no value.
     package var followVPNResolvers: Bool
+    /// Networks whose own DNS servers may answer the upstream proxies' and the PAC file's names (decision 0058).
+    /// A configuration profile's entries come first at runtime and are never stored here.
+    package var trustedNetworks: [TrustedNetwork]
+    /// Whether Cisco Secure Client's trusted-network settings are imported as read-only entries (decision 0058 item 10).
+    /// A configuration profile's `ImportCiscoTrustedNetworks` overrides it. On when `config.json` names no value.
+    package var importCiscoTrustedNetworks: Bool
+    /// Whether, for `DNSForwarderTuning.recoveryWindow` after a wake or a network change, a public name is asked of the
+    /// matched trusted network's DNS first and DoH only on its silence (decision 0058 item 12). A configuration profile's
+    /// `TrustedNetworkDNSFirstAfterWake` overrides it. Off when `config.json` names no value.
+    package var trustedNetworkDNSFirstAfterWake: Bool
+    /// Networks the trust prompt never asks about again, oldest first, at most `DomainResourceLimits.dismissedNetworks`
+    /// (decision 0058 item 11).
+    package var dismissedNetworks: [NetworkFingerprint]
 
     package init(
         forwarderEnabled: Bool = false,
@@ -184,7 +197,11 @@ package struct DNSSection: Codable, Equatable, Sendable {
         transparentProxyEnabled: Bool = false,
         transparentProxyIP: String = "127.44.3.0",
         transparentProxyPort: Int = 10443,
-        followVPNResolvers: Bool = true
+        followVPNResolvers: Bool = true,
+        trustedNetworks: [TrustedNetwork] = [],
+        importCiscoTrustedNetworks: Bool = true,
+        trustedNetworkDNSFirstAfterWake: Bool = false,
+        dismissedNetworks: [NetworkFingerprint] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
         self.forwarderPort = forwarderPort
@@ -195,6 +212,10 @@ package struct DNSSection: Codable, Equatable, Sendable {
         self.transparentProxyIP = transparentProxyIP
         self.transparentProxyPort = transparentProxyPort
         self.followVPNResolvers = followVPNResolvers
+        self.trustedNetworks = trustedNetworks
+        self.importCiscoTrustedNetworks = importCiscoTrustedNetworks
+        self.trustedNetworkDNSFirstAfterWake = trustedNetworkDNSFirstAfterWake
+        self.dismissedNetworks = dismissedNetworks
     }
 }
 
