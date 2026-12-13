@@ -412,6 +412,18 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
         XCTAssertEqual(details(orchestrator, "dns.trusted_network_suggested"), ["servers=1 domains=1 cisco=none outcome=suppressed"])
     }
 
+    @RuntimeActor func testAProfileThatNowForbidsUserEntriesWithdrawsAnOfferAlreadyShown() async {
+        let orchestrator = orchestrator(user: [], probe: FakeTrustedNetworkProbe())
+        orchestrator.applyNetworkFingerprint(office)
+        guard case .test(let generation, _) = claim(orchestrator) else { return XCTFail("expected a test") }
+        orchestrator.networkTrustCoordinator.finishSuggestionTest(generation: generation, result: .knows)
+        XCTAssertTrue(orchestrator.snapshot.networkTrust.suggested)
+
+        orchestrator.applyManagedTrustedNetworks(ManagedTrustedNetworks(entries: [], dropped: 0, allowsUserEntries: false))
+        XCTAssertFalse(orchestrator.snapshot.networkTrust.suggested, "its Trust would save an entry the runtime ignores")
+        XCTAssertEqual(details(orchestrator, "dns.trusted_network_suggested").last, "servers=1 domains=1 cisco=none outcome=suppressed")
+    }
+
     @RuntimeActor func testNeverTakesTheRaisedPromptDownAndTrustReplacesIt() async {
         let orchestrator = orchestrator(user: [], probe: FakeTrustedNetworkProbe())
         orchestrator.applyImportedTrustedNetworks(ImportedTrustedNetworks(

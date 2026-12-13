@@ -122,6 +122,12 @@ final class NetworkTrustCoordinator {
         }
         if evaluation.match != nil { suggestionRaised = false }
         let eligibility = suggestionEligibility()
+        if suggestionRaised, case .suppressed = eligibility {
+            // A profile that now forbids the user's entries withdraws an offer already shown: its Trust would save an
+            // entry the runtime ignores.
+            suggestionRaised = false
+            reportSuggestion(outcome: "suppressed")
+        }
         suggestionGate.withLockedValue { $0.eligibility = eligibility }
         let display = NetworkTrustDisplay(
             state, suggested: suggestionRaised, importedUnpinnedMatch: evaluation.importedUnpinnedMatch
