@@ -48,15 +48,16 @@ enum BoundedWriterScenarios {
         try await shutdownTimeoutPersistence()
         let confirmationNote = try await lateSnapshotConfirmation()
         let appendNote = try appendAmplification()
+        let rotationNote = try eventsRotationKeepsHistory()
         let logFileNote = try await heldLogFile()
         return ScenarioResult(
             name: "bounded-writers", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0,
             clientsClosedEarly: 0, totalBytes: 1024, durationSeconds: Date().timeIntervalSince(start),
             aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
-            assertions: [.init("storage bounds, loss reporting, recovery, late confirmation, append amplification and the held app log file", true)],
+            assertions: [.init("storage bounds, loss reporting, recovery, late confirmation, append amplification, events rotation history and the held app log file", true)],
             notes: ["PASS: stalled storage retains at most 16 records/1024 bytes including in-flight writes",
                     "PASS: 9985 drops and flush deadline reported; event loop responsive; capacity recovered",
-                    confirmationNote, appendNote, logFileNote])
+                    confirmationNote, appendNote, rotationNote, logFileNote])
     }
 
     /// Holds the app log file's open in its destination guard, as a stalled volume would.
@@ -198,11 +199,43 @@ enum BoundedWriterScenarios {
         }
     }
 
+    /// #329. The production events writer at a 32 KiB cap, through 10 240 events: every rotation keeps the generation it
+    /// ends as `events.ndjson.1`, so the two files always hold the newest events in order, each within the cap, and
+    /// nothing else is left beside them.
+    private static func eventsRotationKeepsHistory() throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-rotation-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let environment = RuntimeEnvironment(configDirectory: directory)
+        let maxBytes = 32_768
+        let writer = RuntimeEventFileWriter(fileURL: environment.eventsFile, maxBytes: maxBytes, logger: DiscardingLogSink(),
+                                            destinationGuard: UncheckedRecordFileDestination(), eventLog: RuntimeEventLog(capacity: 4))
+        let total = 10_240
+        for batch in 0..<(total / 128) {
+            for index in 0..<128 { writer.record(RuntimeEvent(kind: .health, event: "fixture.\(batch * 128 + index)")) }
+            guard writer.flush() else { throw Failure(message: "Rotation fixture did not flush") }
+        }
+        var names: [String] = []
+        for url in [environment.previousEventsFile, environment.eventsFile] {
+            let data = try Data(contentsOf: url)
+            guard data.count <= maxBytes else { throw Failure(message: "\(url.lastPathComponent) passed the cap: \(data.count) bytes") }
+            for line in data.split(separator: 0x0A) {
+                names.append(try CanonicalJSON.decoder().decode(RuntimeEvent.self, from: Data(line)).event)
+            }
+        }
+        let newest = (total - names.count..<total).map { "fixture.\($0)" }
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        guard writer.statistics.droppedRecords == 0, names.count * 64 > maxBytes, names == newest,
+              files == ["events.ndjson", "events.ndjson.1"] else {
+            throw Failure(message: "Events rotation lost history or left other files: kept=\(names.count) files=\(files)")
+        }
+        return "PASS: events rotation kept the newest \(names.count) of \(total) events in order across events.ndjson.1 and events.ndjson, each within \(maxBytes) bytes"
+    }
+
     private static func appendAmplification() throws -> String {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-writer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("events.ndjson")
-        let file = RotatingRecordFile(fileURL: url, maxBytes: 32_768, destinationGuard: UncheckedRecordFileDestination())
+        let file = RotatingRecordFile(fileURL: url, maxBytes: 32_768, retention: .currentOnly, destinationGuard: UncheckedRecordFileDestination())
         let writer = BoundedRecordWriter(write: { try file.append($0) }, reportFailure: { _ in })
         var submittedBytes = 0
         let started = Date()

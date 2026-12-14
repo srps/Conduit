@@ -10,6 +10,22 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 The 0.7.0 notes below are prepared for packaging. 0.6.2 is the latest published
 release.
 
+## 0.7.1
+
+### Fixed
+
+- A `407` from an upstream whose body never arrived held its request, and a
+  half-open breaker's probe slot, with no deadline: the response timeout
+  stopped at the challenge's head. The body now has
+  `upstreamResponseTimeout` to arrive, and a stalled one fails as a response
+  timeout, so the probe slot is given back (#343).
+- `events.ndjson` no longer loses its history when it reaches its 1 MiB cap.
+  A rotation used to empty the file; it now renames it to `events.ndjson.1`,
+  replacing the one there, so the events before the cap stay readable. The
+  two files together hold at most 2 MiB. `pmctl events` reads both, and
+  `pmctl diag` bundles both. The connection audit file keeps one generation
+  (#329).
+
 ## 0.7.0
 
 This release makes Conduit's VPN on/off verdict, and the split DNS that depends

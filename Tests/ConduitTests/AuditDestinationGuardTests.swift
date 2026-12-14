@@ -67,6 +67,36 @@ final class AuditDestinationGuardTests: XCTestCase {
         XCTAssertEqual(refusalDetails(log), ["sink=audit reason=protected_path resource=config"])
     }
 
+    /// The events file's previous generation is protected like the events file: an audit file there would be
+    /// replaced by the next events rotation.
+    func testAuditAtThePreviousEventsGenerationIsRefused() throws {
+        let environment = makeEnvironment()
+        let log = RuntimeEventLog(capacity: 16)
+        let sink = auditSink(at: environment.previousEventsFile, environment: environment, log: log)
+
+        sink.record(fixtureRecord())
+        XCTAssertTrue(sink.flush())
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: environment.previousEventsFile.path))
+        XCTAssertEqual(refusalDetails(log), ["sink=audit reason=protected_path resource=previous_events"])
+    }
+
+    /// The events writer admits the path it rotates to before the rename, so a previous-generation name that is
+    /// a protected file is refused, and that file is left as it was.
+    func testEventsRotationOntoAProtectedFileIsRefused() throws {
+        let environment = makeEnvironment()
+        let config = try saveConfig(environment)
+        try FileManager.default.linkItem(at: environment.configFile, to: environment.previousEventsFile)
+        let file = RotatingRecordFile(fileURL: environment.eventsFile, maxBytes: 8, retention: .previousGeneration,
+                                      destinationGuard: diagnosticDestinationGuard(for: .runtimeEvents, in: environment))
+
+        XCTAssertThrowsError(try file.append([Data("first\n".utf8), Data("second\n".utf8)])) {
+            XCTAssertEqual($0 as? RecordFileDestinationRefusal, RecordFileDestinationRefusal(reason: .protectedIdentity, resource: .config))
+        }
+        XCTAssertEqual(try Data(contentsOf: environment.configFile), config)
+        XCTAssertEqual(try String(contentsOf: environment.eventsFile, encoding: .utf8), "first\n")
+    }
+
     func testSymlinkAliasOfConfigIsRefused() throws {
         let environment = makeEnvironment()
         let config = try saveConfig(environment)
@@ -151,7 +181,7 @@ final class AuditDestinationGuardTests: XCTestCase {
         try Data("{\"ok\":true}\n{\"torn\":".utf8).write(to: url)
         let file = RotatingRecordFile(
             fileURL: url, maxBytes: 128,
-            destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment)
+            retention: .currentOnly, destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment)
         )
 
         try file.append([Data("{\"new\":true}\n".utf8)])

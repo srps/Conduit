@@ -2,6 +2,7 @@
 import Foundation
 import NIOConcurrencyHelpers
 import XCTest
+import ConduitShared
 @testable import ProxyKernel
 
 final class BoundedRecordWriterTests: XCTestCase {
@@ -76,7 +77,7 @@ final class BoundedRecordWriterTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("events.ndjson")
-        let file = RotatingRecordFile(fileURL: url, maxBytes: 12, destinationGuard: UncheckedRecordFileDestination())
+        let file = RotatingRecordFile(fileURL: url, maxBytes: 12, retention: .currentOnly, destinationGuard: UncheckedRecordFileDestination())
         try file.append([Data("one\n".utf8), Data("two\n".utf8)])
         try file.append([Data("tri\n".utf8)])
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "one\ntwo\ntri\n")
@@ -85,13 +86,69 @@ final class BoundedRecordWriterTests: XCTestCase {
         XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, 12)
     }
 
+    /// #329. A rotation of `events.ndjson` keeps the generation it ends as `events.ndjson.1`, so the records just
+    /// before the cap stay readable; each file stays within the cap.
+    func testEventsRotationKeepsTheGenerationItEnds() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("events.ndjson")
+        let previous = directory.appendingPathComponent("events.ndjson.1")
+        let maxBytes = 1_024
+        let writer = RuntimeEventFileWriter(fileURL: url, maxBytes: maxBytes, logger: DiscardingLogSink(),
+                                            destinationGuard: UncheckedRecordFileDestination(), eventLog: RuntimeEventLog(capacity: 4))
+        let names = (0..<40).map { "fixture.\($0)" }
+        for name in names {
+            writer.record(RuntimeEvent(kind: .health, event: name))
+            XCTAssertTrue(writer.flush())
+        }
+
+        let current = try Self.eventNames(in: url)
+        XCTAssertFalse(current.isEmpty)
+        let kept = try Self.eventNames(in: previous)
+        XCTAssertFalse(kept.isEmpty, "the rotation left only the events after it")
+        XCTAssertEqual(kept + current, Array(names.suffix(kept.count + current.count)),
+                       "the two generations are the newest events, in order, with none missing between them")
+        XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, maxBytes)
+        XCTAssertLessThanOrEqual(try Data(contentsOf: previous).count, maxBytes)
+    }
+
+    /// Each rotation replaces the one kept generation, so the disk bound is two files of `maxBytes`.
+    func testPreviousGenerationRetentionKeepsOneGeneration() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("events.ndjson")
+        let previous = RotatingRecordFile.previousGenerationURL(of: url)
+        let file = RotatingRecordFile(fileURL: url, maxBytes: 12, retention: .previousGeneration,
+                                      destinationGuard: UncheckedRecordFileDestination())
+        try file.append([Data("one\n".utf8), Data("two\n".utf8), Data("tri\n".utf8), Data("four\n".utf8)])
+        XCTAssertEqual(try String(contentsOf: previous, encoding: .utf8), "one\ntwo\ntri\n")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "four\n")
+        try file.append([Data("five\n".utf8), Data("six\n".utf8)])
+        XCTAssertEqual(try String(contentsOf: previous, encoding: .utf8), "four\nfive\n")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "six\n")
+        XCTAssertEqual(file.rotationCount, 2)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), ["events.ndjson", "events.ndjson.1"])
+    }
+
+    /// `pmctl` cannot import the kernel, so it names the previous generation itself; both names must agree.
+    func testReadersNameThePreviousGenerationTheWriterRotatesTo() {
+        let environment = RuntimeEnvironment(configDirectory: URL(fileURLWithPath: "/state", isDirectory: true))
+        XCTAssertEqual(environment.eventsFile.lastPathComponent, ControlEventLog.fileName)
+        XCTAssertEqual(environment.previousEventsFile.lastPathComponent, ControlEventLog.previousFileName)
+        XCTAssertEqual(environment.previousEventsFile, ControlEventLog.previousGeneration(of: environment.eventsFile))
+    }
+
+    private static func eventNames(in url: URL) throws -> [String] {
+        try Data(contentsOf: url).split(separator: 0x0A).map { try CanonicalJSON.decoder().decode(RuntimeEvent.self, from: Data($0)).event }
+    }
+
     func testFileRetiresTornTailBeforeAppending() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("events.ndjson")
         try Data("{\"ok\":true}\n{\"torn\":".utf8).write(to: url)
-        let file = RotatingRecordFile(fileURL: url, maxBytes: 128, destinationGuard: UncheckedRecordFileDestination())
+        let file = RotatingRecordFile(fileURL: url, maxBytes: 128, retention: .currentOnly, destinationGuard: UncheckedRecordFileDestination())
         try file.append([Data("{\"new\":true}\n".utf8)])
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "{\"new\":true}\n")
         XCTAssertEqual(file.rotationCount, 1)
