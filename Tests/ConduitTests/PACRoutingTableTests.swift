@@ -353,6 +353,8 @@ final class PACRoutingTableTests: XCTestCase {
     /// The upstream takes the request and closes without answering. The
     /// pool leaves the report to the handler, so the failure is one line,
     /// derived from `upstream.exchange_failed`, that names the target.
+    /// The failure earns the strict-mode hint probe (#87), which connects to
+    /// the origin and sends nothing; the test waits for it to end.
     func testFailedExchangeIsReportedOnceAndNamesTheTarget() async throws {
         let servers = try await Servers.start()
         defer { servers.stop() }
@@ -360,11 +362,14 @@ final class PACRoutingTableTests: XCTestCase {
         try await upstream.start()
         defer { upstream.stop() }
         let logger = RecordingLogSink(minLevel: .info)
+        let hinted = expectation(description: "routing.strict_direct_reachable")
         let fixture = try await ProxyFixture.start(
-            servers: servers, strict: true, pac: nil, upstreamPort: upstream.port, logger: logger
+            servers: servers, strict: true, pac: nil, upstreamPort: upstream.port, logger: logger,
+            onEvent: { if $0.event == "routing.strict_direct_reachable" { hinted.fulfill() } }
         )
 
         XCTAssertEqual(try fixture.request(.http, target: servers.origin.port), .badGateway)
+        await fulfillment(of: [hinted], timeout: 10)
         let target = "http://127.0.0.1:\(servers.origin.port)/table"
         let lines = logger.entries().filter { $0.message.localizedCaseInsensitiveContains("exchange") }
         XCTAssertEqual(lines.count, 1, "\(lines.map(\.message))")
@@ -374,7 +379,8 @@ final class PACRoutingTableTests: XCTestCase {
         XCTAssertEqual(failed.count, 1)
         XCTAssertTrue(failed.first?.detail?.hasPrefix("target=\(target) upstream=127.0.0.1:\(upstream.port) reason=") ?? false,
                       "\(failed.map { $0.detail ?? "" })")
-        XCTAssertEqual(servers.origin.accepted, 0)
+        XCTAssertEqual(fixture.detector.probeCount, 1, "the hint probe is the only direct connection")
+        XCTAssertEqual(servers.origin.requests, 0, "the failed request was not retried directly")
         await fixture.stop()
     }
 
