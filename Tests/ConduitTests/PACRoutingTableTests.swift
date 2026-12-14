@@ -379,7 +379,12 @@ final class PACRoutingTableTests: XCTestCase {
         XCTAssertEqual(failed.count, 1)
         XCTAssertTrue(failed.first?.detail?.hasPrefix("target=\(target) upstream=127.0.0.1:\(upstream.port) reason=") ?? false,
                       "\(failed.map { $0.detail ?? "" })")
-        XCTAssertEqual(fixture.detector.probeCount, 1, "the hint probe is the only direct connection")
+        // The hint fires when the probe's connect completes; the origin counts the accept on its own loop.
+        for _ in 0..<5_000 where servers.origin.accepted < 1 {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(fixture.detector.probeCount, 1)
+        XCTAssertEqual(servers.origin.accepted, 1, "the hint probe is the only direct connection")
         XCTAssertEqual(servers.origin.requests, 0, "the failed request was not retried directly")
         await fixture.stop()
     }
