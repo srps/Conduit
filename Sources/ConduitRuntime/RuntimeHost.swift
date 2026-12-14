@@ -1331,8 +1331,10 @@ package final class RuntimeHost {
         networkPathSettleSerial &+= 1
     }
 
-    /// The refresh for a burst that has settled on `path`.
+    /// The refresh for a burst that has settled on `path`, after asking the VPN monitor for a reading: a path change can come with a
+    /// tunnel change whose notification never arrived.
     private func settleNetworkPath(_ path: NetworkPathState) async {
+        vpnStatusMonitor.requestReconcile(.networkPath)
         await NetworkPathReports.receive(
             path, orchestrator: orchestrator,
             act: { [orchestrator] change in await orchestrator.handleNetworkChange(change) },

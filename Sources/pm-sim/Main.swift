@@ -63,6 +63,8 @@ enum PMSim {
               vpn-audit-corrects-dropped-notification  a dropped store notification is corrected by the 60 s audit (0048)
               vpn-blind-flap-recovery a failed read mid-flap withholds the entry files; the recovery after it is a flap recovery, not a connect
               vpn-tunnel-removed-while-stopped  a tunnel removed while stopped gets no entry file from the stop's verdict on the next Start
+              vpn-wake-reads-store    with the listener stopped, a wake reads the store: an unnotified recovery ends the flap, an unnotified removal disconnects
+              vpn-path-change-reads-store  a settled path change reads the store: an unnotified removal disconnects before the audit
               transparent-direct      intercepted SNI client relays direct on VPN-down, upstream otherwise
               relay-reassert-after-stop  a stop while the relay reassert probe is out is not followed by a fresh relay start (#199)
               vpn-reconnect-routing   intercepted client uses upstream while reconnect probe is held
@@ -295,6 +297,8 @@ enum PMSim {
         "vpn-audit-corrects-dropped-notification",
         "vpn-blind-flap-recovery",
         "vpn-tunnel-removed-while-stopped",
+        "vpn-wake-reads-store",
+        "vpn-path-change-reads-store",
         "transparent-direct",
         "relay-reassert-after-stop",
         "vpn-reconnect-routing",
@@ -493,6 +497,10 @@ enum PMSim {
             return [try await VPNDetectionScenarios.blindFlapRecovery()]
         case "vpn-tunnel-removed-while-stopped":
             return [try await VPNDetectionScenarios.tunnelRemovedWhileStopped()]
+        case "vpn-wake-reads-store":
+            return [try await VPNDetectionScenarios.wakeReadsStore()]
+        case "vpn-path-change-reads-store":
+            return [try await VPNDetectionScenarios.pathChangeReadsStore()]
         case "vpn-reconnect-routing":
             return [try await TransparentProxyScenarios.vpnReconnectRouting(verbose: verbose)]
         case "vpn-reconnect-reprobe":
