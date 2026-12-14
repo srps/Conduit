@@ -7,8 +7,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
-The 0.7.0 notes below are prepared for packaging. 0.6.2 is the latest published
-release.
+Nothing yet.
 
 ## 0.7.0
 
