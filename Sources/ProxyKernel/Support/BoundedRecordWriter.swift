@@ -147,22 +147,41 @@ package final class BoundedRecordWriter: @unchecked Sendable {
     }
 }
 
-/// Keeps a single current generation. Rotation truncates at a record boundary;
-/// it never loads the existing file into memory. The file never exceeds maxBytes.
-/// The destination guard admits the path before anything is created and the opened
-/// descriptor before any truncate or write (#222).
+/// What a rotation keeps of the generation it ends.
+package enum RecordFileRetention: Sendable {
+    /// The ended generation is discarded: the file is emptied.
+    case currentOnly
+    /// The ended generation is renamed to `<file>.1`, replacing the one there, so a rotation never leaves the
+    /// records before it unreadable. At most two generations exist, each at most `maxBytes`.
+    case previousGeneration
+}
+
+/// Writes one current generation and rotates it at a record boundary when the next record would pass `maxBytes`;
+/// `retention` says whether the ended generation survives as `<file>.1`. It never loads a file into memory. A
+/// generation found at open with a torn tail, or larger than `maxBytes`, is discarded rather than kept, whatever
+/// the retention. The destination guard admits each path before anything is created or renamed there, and every
+/// opened descriptor before any truncate or write (#222).
 package final class RotatingRecordFile: @unchecked Sendable {
     private let fileURL: URL
     private let maxBytes: Int
+    private let retention: RecordFileRetention
     private let destinationGuard: any RecordFileDestinationGuarding
     private let counters = NIOLockedValueBox((bytes: UInt64(0), rotations: UInt64(0)))
     package var bytesWritten: UInt64 { counters.withLockedValue { $0.bytes } }
     package var rotationCount: UInt64 { counters.withLockedValue { $0.rotations } }
-    package init(fileURL: URL, maxBytes: Int, destinationGuard: any RecordFileDestinationGuarding) {
+
+    package init(fileURL: URL, maxBytes: Int, retention: RecordFileRetention,
+                 destinationGuard: any RecordFileDestinationGuarding) {
         precondition(maxBytes > 0)
         self.fileURL = fileURL
         self.maxBytes = maxBytes
+        self.retention = retention
         self.destinationGuard = destinationGuard
+    }
+
+    /// Where `.previousGeneration` keeps the generation a rotation ended.
+    package static func previousGenerationURL(of fileURL: URL) -> URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent(fileURL.lastPathComponent + ".1")
     }
 
     // Called only by the owning writer's serial drain.
@@ -170,14 +189,8 @@ package final class RotatingRecordFile: @unchecked Sendable {
         try destinationGuard.admit(destination: fileURL)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            guard FileManager.default.createFile(atPath: fileURL.path, contents: nil) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        }
-        let handle = try FileHandle(forUpdating: fileURL)
+        var handle = try openCurrent()
         do {
-            try destinationGuard.admit(openedDescriptor: handle.fileDescriptor, destination: fileURL)
             var offset = try handle.seekToEnd()
             if offset > 0 {
                 try handle.seek(toOffset: offset - 1)
@@ -195,22 +208,67 @@ package final class RotatingRecordFile: @unchecked Sendable {
             for record in records {
                 precondition(record.count <= maxBytes)
                 if offset + UInt64(buffer.count) + UInt64(record.count) > UInt64(maxBytes) {
-                    // This generation is being discarded; do not write bytes only to truncate them.
-                    buffer.removeAll(keepingCapacity: true)
-                    try handle.truncate(atOffset: 0)
-                    counters.withLockedValue { $0.rotations &+= 1 }
-                    try handle.seek(toOffset: 0)
+                    if let next = try endGeneration(handle, unwritten: &buffer) {
+                        let ended = handle
+                        handle = next
+                        try ended.close()
+                    }
                     offset = 0
                 }
                 buffer.append(record)
             }
-            try handle.write(contentsOf: buffer)
-            counters.withLockedValue { $0.bytes &+= UInt64(buffer.count) }
+            try write(buffer, to: handle)
             try handle.close()
         } catch {
             // Preserve the original failure; closing a failed descriptor is best effort.
             do { try handle.close() } catch { /* Original I/O failure is reported by the writer. */ }
             throw error
+        }
+    }
+
+    private func openCurrent() throws -> FileHandle {
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            guard FileManager.default.createFile(atPath: fileURL.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let handle = try FileHandle(forUpdating: fileURL)
+        do {
+            try destinationGuard.admit(openedDescriptor: handle.fileDescriptor, destination: fileURL)
+        } catch {
+            do { try handle.close() } catch { /* The refusal is the failure to report. */ }
+            throw error
+        }
+        return handle
+    }
+
+    private func write(_ buffer: Data, to handle: FileHandle) throws {
+        guard !buffer.isEmpty else { return }
+        try handle.write(contentsOf: buffer)
+        counters.withLockedValue { $0.bytes &+= UInt64(buffer.count) }
+    }
+
+    /// Ends the current generation. Returns a handle on the next one, empty, when the ended file stays open as
+    /// `<file>.1` and the caller closes it; nil when `handle` was emptied in place and goes on as the next.
+    private func endGeneration(_ handle: FileHandle, unwritten buffer: inout Data) throws -> FileHandle? {
+        defer { buffer.removeAll(keepingCapacity: true) }
+        switch retention {
+        case .currentOnly:
+            // This generation is being discarded; do not write bytes only to truncate them.
+            try handle.truncate(atOffset: 0)
+            try handle.seek(toOffset: 0)
+            counters.withLockedValue { $0.rotations &+= 1 }
+            return nil
+        case .previousGeneration:
+            try write(buffer, to: handle)
+            let previous = Self.previousGenerationURL(of: fileURL)
+            try destinationGuard.admit(destination: previous)
+            guard rename(fileURL.path, previous.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            counters.withLockedValue { $0.rotations &+= 1 }
+            try destinationGuard.admit(destination: fileURL)
+            return try openCurrent()
         }
     }
 }

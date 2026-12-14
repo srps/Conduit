@@ -93,7 +93,7 @@ package final class FileConnectionAuditSink: ConnectionAuditSink, @unchecked Sen
         self.logger = logger
         let gate = RecordFileDestinationGate(sink: .connectionAudit, eventLog: eventLog, logger: logger)
         self.gate = gate
-        let file = RotatingRecordFile(fileURL: fileURL, maxBytes: maxBytes, destinationGuard: destinationGuard)
+        let file = RotatingRecordFile(fileURL: fileURL, maxBytes: maxBytes, retention: .currentOnly, destinationGuard: destinationGuard)
         writer = BoundedRecordWriter(limits: limits, write: { try gate.write($0, to: file) },
             reportFailure: { message in
                 // A refused batch is already reported by its event; logging it again would repeat the loss.

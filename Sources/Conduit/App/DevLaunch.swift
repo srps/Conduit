@@ -210,7 +210,7 @@ struct DevLaunchOptions: Equatable {
         let environment = RuntimeEnvironment.isolated(stateDirectory: stateDirectory)
         return [
             environment.configFile, environment.platformStateFile, environment.platformConfigFile,
-            environment.preferencesFile, environment.snapshotFile, environment.eventsFile,
+            environment.preferencesFile, environment.snapshotFile, environment.eventsFile, environment.previousEventsFile,
             environment.logFile, environment.updateStateFile, environment.legacySavedDNSFile,
             environment.proxyEndpointWitnessFile,
             fakeHome(in: stateDirectory), fakeResolver(in: stateDirectory),

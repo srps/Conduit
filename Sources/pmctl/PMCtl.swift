@@ -78,7 +78,7 @@ enum PMCtl {
           pmctl test <upstream> [--state-dir <path>] [--socket <path>] [--json]
 
         OPTIONS:
-          --events-file <path> Explicit events.ndjson path
+          --events-file <path> Explicit events.ndjson path; its previous generation, <path>.1, is read first
           --follow             Keep streaming new events
           --output <path>      Diagnostics bundle directory
           --state-dir <path>  Directory containing control.sock
@@ -134,9 +134,12 @@ enum PMCtl {
             includedFiles.append(destinationName)
         }
 
-        let events = stateDirectory.appendingPathComponent(ControlEventLog.fileName)
-        if FileManager.default.fileExists(atPath: events.path) {
-            let destinationName = redactedDiagnosticFileName(for: ControlEventLog.fileName)
+        for (fileName, destinationName) in [
+            (ControlEventLog.previousFileName, "events.1.redacted.ndjson"),
+            (ControlEventLog.fileName, redactedDiagnosticFileName(for: ControlEventLog.fileName)),
+        ] {
+            let events = stateDirectory.appendingPathComponent(fileName)
+            guard FileManager.default.fileExists(atPath: events.path) else { continue }
             try copySanitizedNDJSON(
                 from: events,
                 to: bundleURL.appendingPathComponent(destinationName),
@@ -276,11 +279,13 @@ enum PMCtl {
         state: inout EventReadState,
         asJSON: Bool
     ) throws {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            state.lastData = Data()
-            return
+        // The previous generation first: together they are the stream in order, and a rotation between two reads
+        // moves the lines not yet printed into it.
+        var data = Data()
+        for url in [ControlEventLog.previousGeneration(of: fileURL), fileURL]
+        where FileManager.default.fileExists(atPath: url.path) {
+            data.append(try Data(contentsOf: url))
         }
-        let data = try Data(contentsOf: fileURL)
         let chunk: Data
         if !state.lastData.isEmpty, data.starts(with: state.lastData) {
             chunk = Data(data.dropFirst(state.lastData.count))

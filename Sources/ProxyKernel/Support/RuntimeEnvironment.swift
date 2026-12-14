@@ -50,6 +50,9 @@ package struct RuntimeEnvironment: Sendable, Equatable {
         self.logFile = logFile ?? configDirectory.appendingPathComponent("proxy.log")
     }
 
+    /// The generation of `eventsFile` its last rotation ended (#329).
+    package var previousEventsFile: URL { RotatingRecordFile.previousGenerationURL(of: eventsFile) }
+
     /// When the updater last checked and which version last launched (#111).
     package var updateStateFile: URL {
         configDirectory.appendingPathComponent("update-state.json")

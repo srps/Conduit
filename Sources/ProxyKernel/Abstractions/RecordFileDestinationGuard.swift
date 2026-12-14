@@ -26,6 +26,8 @@ package enum ProtectedRecordResource: String, Sendable, CaseIterable {
     case snapshot
     case legacySavedDNS = "legacy_saved_dns"
     case events
+    /// `events.ndjson.1`, the generation the events file's last rotation ended.
+    case previousEvents = "previous_events"
     case ready
     case daemonReady = "daemon_ready"
     case control

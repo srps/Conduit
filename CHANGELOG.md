@@ -19,6 +19,12 @@ release.
   stopped at the challenge's head. The body now has
   `upstreamResponseTimeout` to arrive, and a stalled one fails as a response
   timeout, so the probe slot is given back (#343).
+- `events.ndjson` no longer loses its history when it reaches its 1 MiB cap.
+  A rotation used to empty the file; it now renames it to `events.ndjson.1`,
+  replacing the one there, so the events before the cap stay readable. The
+  two files together hold at most 2 MiB. `pmctl events` reads both, and
+  `pmctl diag` bundles both. The connection audit file keeps one generation
+  (#329).
 
 ## 0.7.0
 
