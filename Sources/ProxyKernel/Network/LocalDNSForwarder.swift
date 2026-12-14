@@ -257,7 +257,13 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             }
         let attempts = port == 0 ? Self.ephemeralPairAttempts : 1
         for attempt in 1...attempts {
-            let udp = try await bootstrap.bind(host: host, port: port).get()
+            let udp: Channel
+            do {
+                udp = try await bootstrap.bindClosingOnFailure(host: host, port: port)
+            } catch {
+                abandonStart(of: core)
+                throw error
+            }
             let actualHost = udp.localAddress?.ipAddress ?? host
             let actualPort = udp.localAddress?.port ?? port
             await willBindTCP(actualPort)
@@ -321,10 +327,16 @@ package final class LocalDNSForwarder: @unchecked Sendable {
                 )
             }
         }
+        abandonStart(of: core)
+        throw DNSForwarderStartError.noEphemeralPortPair(host: host, attempts: attempts)
+    }
+
+    /// Releases what a start that holds no channel built. A `URLSession` keeps its delegate until it is invalidated, so a core left
+    /// behind keeps its sessions, and everything their delegate reaches, for the life of the process.
+    private func abandonStart(of core: DNSResolutionCore) {
         tcpConnections = nil
         self.core = nil
         core.invalidateSessions()
-        throw DNSForwarderStartError.noEphemeralPortPair(host: host, attempts: attempts)
     }
 
     package func stop() async {

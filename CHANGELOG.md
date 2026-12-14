@@ -22,6 +22,12 @@ A patch release of fixes to 0.7.0.
   blocks direct DoH every public lookup failed until something else reset the
   DNS transports. `dns.transports_reset source=proxy_started` now also marks
   this rebuild.
+- A DNS Start that fails because its port is taken no longer leaves its
+  socket and its lookup sessions open until Conduit exits (#348). The
+  failed UDP bind left its channel registered, and the failed start kept its
+  DoH sessions; both held the log and event writers, so the settings folder
+  stayed locked after Quit until the process ended. The tunnel DNS responder
+  had the same bind leak.
 
 ## 0.7.0
 

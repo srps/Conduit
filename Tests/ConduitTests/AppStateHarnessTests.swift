@@ -1008,6 +1008,28 @@ final class AppStateHarnessTests: XCTestCase {
         XCTAssertTrue(log.contains("held authority witness"), "the held write landed before the root came free")
     }
 
+    /// A DNS Start whose forwarder cannot bind its UDP port releases what it opened: after the Quit, the root comes free.
+    func testAFailedDNSStartLeavesNothingHoldingTheRootAfterQuit() async throws {
+        let held = try HeldUDPPort()
+        let harness = try makeHarness { $0.dnsForwarderPort = held.port }
+        weak var released: AppState?
+        do {
+            let state = await harness.ready()
+            released = state
+            state.toggleDNS()
+            await harness.settle("the DNS Start failed") { state.runtime.dnsRunState == .failed }
+            XCTAssertTrue(state.beginQuit())
+            guard case .settled(.completed)? = await state.finishQuit()?.quit else {
+                return XCTFail("the Quit completed")
+            }
+        }
+        harness.dropOwnReferences()
+        await harness.settle("nothing keeps the app after its quit") { released == nil }
+        let reacquired = await harness.rootReacquires(within: AppStateHarness.leaseCloseBound)
+        XCTAssertTrue(reacquired, "the failed Start kept nothing that holds the root")
+        withExtendedLifetime(held) {}
+    }
+
     // MARK: Saves
 
     /// An edit saves once edits pause; its own receipt makes the draft clean, and the file holds it.
