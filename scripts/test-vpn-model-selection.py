@@ -56,6 +56,17 @@ class ShardTests(Case):
         self.assertNotIn("safety-orchestrator", rest)
         self.assertIn("safety-core", rest)
 
+    def test_override_full_tier_slowest_checks_run_alone(self):
+        # TLC took about 40 and 75 minutes on liveness and helper-faults at full bounds, and a release
+        # runner can be 1.5 times slower: together in one 180-minute job they timed out (decision 0057).
+        full = frozenset({"override"})
+        for shard, slow in (("liveness", "override-liveness"), ("helper-faults", "override-helper-faults")):
+            checks, _ = quietly(check.select, spec="override", shard=shard, full_specs=full, mutants=True)
+            self.assertEqual([c.name for c, _ in checks], [slow], shard)
+        rest = names(check.select(spec="override", shard="rest", full_specs=full, mutants=True))
+        self.assertIn("ov-no-per-query-failover", rest)
+        self.assertFalse({"override-liveness", "override-helper-faults"} & set(rest))
+
     def test_every_mutant_is_kept(self):
         full = frozenset(check.SPECS)
         self.assertEqual(sorted(names(check.select(full_specs=full, mutants=True))[len(check.CHECKS):]),

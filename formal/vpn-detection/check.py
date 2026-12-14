@@ -138,7 +138,9 @@ class Spec:
 # `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"},
                  shards=("rest", "orchestrator"), full_shards=("combined",))
-OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {})
+# TLC's full tier of liveness and helper-faults is most of the override's time; each runs beside the rest.
+OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {},
+                shards=("rest", "liveness", "helper-faults"))
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
 SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPublishedAfterStop",
@@ -264,9 +266,10 @@ CHECKS += [
     Check("override-safety-relay", OVERRIDE_RELAY, invariants=OVERRIDE_SAFETY,
           full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE),
     Check("override-liveness", OVERRIDE_LIVE, invariants=["TypeOK"], properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_LIVE, MaxGateFlaps=1, MaxLostReplies=1), spec=OVERRIDE),
+          full=dict(OVERRIDE_LIVE, MaxGateFlaps=1, MaxLostReplies=1), spec=OVERRIDE, shard="liveness"),
     Check("override-helper-faults", OVERRIDE_HELPER_FAULTS, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_HELPER_FAULTS, MaxRelayDeaths=1, MaxIPv4Flaps=1), spec=OVERRIDE),
+          full=dict(OVERRIDE_HELPER_FAULTS, MaxRelayDeaths=1, MaxIPv4Flaps=1), spec=OVERRIDE,
+          shard="helper-faults"),
 ]
 
 CHECK_NAMED = {check.name: check for check in CHECKS}
