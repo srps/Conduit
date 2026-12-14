@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import XCTest
@@ -435,6 +436,38 @@ final class DNSTCPListenerTests: XCTestCase {
         // A clean close surfaces as recv() returning 0 (EOF).
         var scratch = [UInt8](repeating: 0, count: 64)
         return recv(fd, &scratch, scratch.count, 0) == 0
+    }
+
+    /// A transports reset that was building fresh sessions when the core was retired retires those too, rather than installing
+    /// sessions nothing would invalidate (#348).
+    func testAResetThatRacesRetirementInstallsNoLiveSessions() async throws {
+        weak var released: RecordingLogSink?
+        do {
+            let logger = RecordingLogSink()
+            released = logger
+            let core = NIOLockedValueBox<DNSResolutionCore?>(nil)
+            let reads = NIOLockedValueBox(0)
+            let config = ProxyConfig.testFixture()
+            let made = DNSResolutionCore(
+                group: MultiThreadedEventLoopGroup.singleton,
+                logger: logger,
+                configProvider: {
+                    // The first read builds the core's transports; the second is the reset's, and retirement lands during it.
+                    if reads.withLockedValue({ $0 += 1; return $0 }) == 2 { core.withLockedValue { $0 }?.invalidateSessions() }
+                    return config
+                },
+                doHRoute: { .proxyAndDirect },
+                localProxyPort: { nil },
+                pathSatisfied: { true },
+                onMetrics: nil,
+                tuning: DNSForwarderTuning()
+            )
+            core.withLockedValue { $0 = made }
+            made.resetUpstreamTransports()
+            XCTAssertEqual(reads.withLockedValue { $0 }, 2, "the reset read the config once, after the core's own build")
+            core.withLockedValue { $0 = nil }
+        }
+        try await awaitRelease("the logger") { released == nil }
     }
 
     /// A start whose UDP bind fails keeps nothing it built (#348): no channel still registered with its handler, and no DoH session

@@ -602,6 +602,8 @@ private final class DoHTransportsHandle: @unchecked Sendable {
         }
     }
 
+    var isRetired: Bool { lock.withLock { retired } }
+
     /// Marks the handle retired. Invalidates immediately when idle; otherwise
     /// the last `endUse()` performs the invalidation. Idempotent.
     func retire() {
@@ -816,7 +818,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         // snapshotted this handle may still have fetches in flight, and
         // `data(for:)` on an invalidated session aborts the process (see
         // `DoHTransports`). The handle invalidates once those drain.
-        transportsBox.withLockedValue { $0 }.retire()
+        // Under the box's lock, so a reset building fresh transports meanwhile sees the retirement and does not install them.
+        transportsBox.withLockedValue { $0.retire() }
     }
 
     /// Tear down the in-flight DoH `URLSession`s, swap in fresh ones built
@@ -842,10 +845,16 @@ final class DNSResolutionCore: @unchecked Sendable {
             config: configProvider(), boundPort: localProxyPort(), delegate: proxyChallengeDelegate,
             timeout: tuning.dohRequestTimeout
         ))
-        let old = transportsBox.withLockedValue { current -> DoHTransportsHandle in
+        let replaced = transportsBox.withLockedValue { current -> DoHTransportsHandle? in
+            guard !current.isRetired else { return nil }
             let captured = current
             current = fresh
             return captured
+        }
+        // The core was retired while the fresh transports were built: nothing would invalidate them.
+        guard let old = replaced else {
+            fresh.retire()
+            return 0
         }
         // Retire (deferred invalidate), never invalidate directly — in-flight
         // DoH fetches that snapshotted `old` finish against still-valid
