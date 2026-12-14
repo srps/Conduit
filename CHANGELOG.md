@@ -10,6 +10,19 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 The 0.7.0 notes below are prepared for packaging. 0.6.2 is the latest published
 release.
 
+## 0.7.1
+
+A patch release of fixes to 0.7.0.
+
+### Fixed
+
+- After a reload that changes only the proxy's fixed port while DNS runs, DoH
+  lookups through the local proxy dial the new port (#340). Before, the
+  forwarder kept the session it built for the old port, and on a VPN that
+  blocks direct DoH every public lookup failed until something else reset the
+  DNS transports. `dns.transports_reset source=proxy_started` now also marks
+  this rebuild.
+
 ## 0.7.0
 
 This release makes Conduit's VPN on/off verdict, and the split DNS that depends

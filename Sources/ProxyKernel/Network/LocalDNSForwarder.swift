@@ -370,6 +370,10 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     /// The port the DoH local-proxy route dials now, nil without a route or while stopped.
     var doHLocalProxyPort: Int? { core?.doHLocalProxyPort }
 
+    /// Whether the running forwarder's DoH local-proxy route dials another endpoint than the config and the live listener name now;
+    /// false while stopped, since a start builds the route from both.
+    var doHLocalProxyRouteIsStale: Bool { core?.doHLocalProxyRouteIsStale ?? false }
+
     /// The route a DoH lookup starting now races.
     var doHRouteForNewLookups: DoHRoute { doHRoute() }
 
@@ -477,7 +481,7 @@ private struct DoHTransports: @unchecked Sendable {
         self.direct = DoHSessionFactory.session(for: DoHSessionFactory.Route(proxy: nil), delegate: delegate, timeout: timeout)
         let localRoute = DoHSessionFactory.localProxyRoute(config: config, boundPort: boundPort)
         self.localProxyPort = localRoute?.proxy?.port
-        self.localProxyEndpoint = localRoute?.proxy.map { "\($0.host):\($0.port)" }
+        self.localProxyEndpoint = localRoute?.endpoint
         self.localProxy = localRoute.map { DoHSessionFactory.session(for: $0, delegate: delegate, timeout: timeout) }
     }
 
@@ -785,6 +789,11 @@ final class DNSResolutionCore: @unchecked Sendable {
     }
 
     var doHLocalProxyPort: Int? { currentHandle().transports.localProxyPort }
+
+    var doHLocalProxyRouteIsStale: Bool {
+        let wanted = DoHSessionFactory.localProxyRoute(config: configProvider(), boundPort: localProxyPort())?.endpoint
+        return currentHandle().transports.localProxyEndpoint != wanted
+    }
 
     /// Every DoH session of the current transports, so a test can check each
     /// one's challenge handling before it lets a proxy answer 407.

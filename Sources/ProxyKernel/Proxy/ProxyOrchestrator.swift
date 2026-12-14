@@ -1727,7 +1727,6 @@ package final class ProxyOrchestrator {
 
             try ensureStartCurrent(epoch)
             let directCause = snapshot.directModeCause
-            let before = snapshot.bindings
             mutateSnapshot {
                 Self.projectProxyListener(self.localProxyServer, into: &$0.bindings)
                 $0.bindings.localPACHost = self.localPACServer.listeningHost
@@ -1743,7 +1742,7 @@ package final class ProxyOrchestrator {
                     $0.runtimeStatus.lastHealthSummary = directCause.healthSummary
                 }
             }
-            followProxyListenerInDNS(from: before, source: "proxy_started")
+            followProxyListenerInDNS(source: "proxy_started")
 
             reconcileConnectivityMonitors(for: directCause)
             if pacRefetchAfterStart {
@@ -2383,7 +2382,7 @@ package final class ProxyOrchestrator {
         Self.projectProxyListener(localProxyServer, into: &projected)
         guard projected != before else { return }
         mutateSnapshot { $0.bindings = projected }
-        followProxyListenerInDNS(from: before, source: "listener_rebound")
+        followProxyListenerInDNS(source: "listener_rebound")
         if localPACServer.isRunning {
             emitEvent(.routing, "local_pac.updated", detail: "reason=listener_rebound")
             localPACServer.updateScript(localPACScript())
@@ -2391,9 +2390,10 @@ package final class ProxyOrchestrator {
         onEvent?(.proxyListenerRebound)
     }
 
-    private func followProxyListenerInDNS(from before: ProxyOrchestratorBindings, source: String) {
-        guard dnsLifecycle.admitsRunning else { return }
-        guard config.clientProxyPort(bound: before.proxyPort) != config.clientProxyPort(bound: snapshot.bindings.proxyPort) else { return }
+    /// Compares the route the forwarder holds, not the previous binding: a stop clears the binding, so a restart on a new fixed port
+    /// would compare the new port with itself.
+    private func followProxyListenerInDNS(source: String) {
+        guard dnsLifecycle.admitsRunning, dnsForwarder.doHLocalProxyRouteIsStale else { return }
         resetDNSTransportsForRecovery(source: source)
     }
 

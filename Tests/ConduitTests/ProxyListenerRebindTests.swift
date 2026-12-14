@@ -101,6 +101,26 @@ final class ProxyListenerRebindTests: XCTestCase {
         XCTAssertEqual(orchestrator.dnsForwarder.doHLocalProxyPort, orchestrator.snapshot.bindings.proxyPort, "and keeps dialling it")
     }
 
+    @RuntimeActor func testAFixedPortChangeWhileDNSRunsMovesTheDoHRoute() async throws {
+        let first = try reserveLoopbackPort()
+        let orchestrator = makeOrchestrator(port: first, dns: true)
+        try await orchestrator.startProxy()
+        await orchestrator.startDNS()
+        XCTAssertEqual(orchestrator.snapshot.dnsRunState, .running, "DNS forwarder must bind for this test")
+        defer { Task { @RuntimeActor in await orchestrator.stopDNS(); await orchestrator.stopProxy() } }
+        XCTAssertEqual(orchestrator.dnsForwarder.doHLocalProxyPort, first)
+
+        var moved = orchestrator.config
+        moved.localPort = try reserveLoopbackPort()
+        XCTAssertNotEqual(moved.localPort, first)
+        await orchestrator.applyConfigChange(moved)
+
+        XCTAssertEqual(orchestrator.snapshot.bindings.proxyPort, moved.localPort, "the reload restarted the proxy on the new port")
+        XCTAssertEqual(orchestrator.snapshot.dnsRunState, .running, "and left DNS running")
+        XCTAssertEqual(transportResets(orchestrator), ["source=proxy_started"], "the DoH route is rebuilt once for the new port")
+        XCTAssertEqual(orchestrator.dnsForwarder.doHLocalProxyPort, moved.localPort, "DoH dials the new fixed port")
+    }
+
     @RuntimeActor func testAPortZeroStartWhileDNSRunsRebuildsTheRoute() async throws {
         let orchestrator = makeOrchestrator(dns: true)
         await orchestrator.startDNS()
