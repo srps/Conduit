@@ -123,7 +123,7 @@ enum KerberosScenarios {
     static func fallbackFlood() async throws -> ScenarioResult {
         let name = "kerberos-fallback-flood"
         let start = Date()
-        let host = "rb-proxy-de.sim.example"
+        let host = "proxy-a.sim.example"
         let clock = SimulatedClock()
         let logger = RecordingLogSink()
         let orchestrator = ProxyOrchestrator(
