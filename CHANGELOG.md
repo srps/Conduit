@@ -7,7 +7,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
-Nothing yet.
+The 0.7.1 notes below are prepared for packaging. 0.7.0 is the latest published release.
 
 ## 0.7.1
 
@@ -39,6 +39,25 @@ A patch release of fixes to 0.7.0.
   two files together hold at most 2 MiB. `pmctl events` reads both, and
   `pmctl diag` bundles both. The connection audit file keeps one generation
   (#329).
+- A Conduit built from source is now offered the published release of its own
+  version. Every build had `VERSION` as its bundle version, so the updater
+  never offered a local 0.7.0 the published 0.7.0. Only the published package
+  keeps `VERSION`; every other build appends `local` (for example
+  `0.7.0local`), which the updater orders just below that release and above
+  every earlier one. The version shown in the app is unchanged.
+
+### Changed
+
+- The release's TLC check of the 0049 override model runs in three jobs,
+  `rest`, `liveness` and `helper-faults`, instead of one that a slower runner
+  timed out at 180 minutes. Every release still runs every check on tlx and
+  TLC (decision 0057).
+- `pm-sim multi-100`, the perf gate's scenario, no longer fails about one
+  local run in six with connection resets (#366). A burst of half-open
+  loopback connections switched a listener to SYN cookies; the scenario now
+  opens at most 32 tunnels at once, and all 100 streams still run together.
+- The compiler warnings in Conduit's own sources and tests are fixed, except
+  the handler-isolation canary that CI requires (decision 0056).
 
 ## 0.7.0
 
