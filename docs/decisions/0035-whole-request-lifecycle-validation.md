@@ -2,7 +2,7 @@
 
 - Date: 2026-10-26
 - Decision: accepted (owner, 2026-10-26, #186)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -87,6 +87,8 @@ explicitly refused as one request. This does not weaken whole-request revision
 validation or add an alternate writer. Ordinary saved Start and client-facing
 diagnostics remain implementation obligations before AppState activation.
 
+
+Completed (2026-12-14 audit, #369): the app adopted the host's whole-request validation through [`RuntimeEditorSession`](../../Sources/Conduit/App/RuntimeEditorSession.swift) and `PrivateEditorClient` (#258). When the host refuses a configuration or preferences save as `staleRevision` or `queueFull`, it has recorded nothing. The session keeps the draft and submits it whole again on the next snapshot, which carries fresh revisions, at most `staleRetryLimit` (3) times in a row, then stops and reports the refusal. This is a resubmission by the client of a draft the user still wants, not the re-staging inside the host that this decision deferred. The host still validates every request whole. The resubmission covers only configuration and preferences saves, so it never replays a module Start; a held or refused Start still needs a new explicit Start. The host's whole-request refusal is covered by [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift) and [`RuntimeHostInteractiveTests`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift), and the draft kept after a refusal by [`AppStateEditorModelTests`](../../Tests/ConduitTests/AppStateEditorModelTests.swift). Does not prove: the session's resubmission limit, which no test exercises directly.
 
 ## Open questions
 

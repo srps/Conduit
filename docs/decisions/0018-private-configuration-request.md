@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 private configuration checkpoint)
-- Implementation: implemented
+- Implementation: partial
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -168,7 +168,9 @@ only and is not production code.
 
 The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) now uses [`PrivateEditorClient`](../../Sources/ConduitShared/PrivateConfiguration/PrivateEditorClient.swift) and [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift) for memory observations and frozen updates through the actual framed transport and sole store. Mapping/encoding occurs inside the reserved transfer. Final measurements and AppState adoption remain open.
 
-Completed (2026-12-14 audit, #369): AppState adoption is done. The app sends every configuration and preferences update through [`RuntimeEditorSession`](../../Sources/Conduit/App/RuntimeEditorSession.swift) over `PrivateEditorClient` (#258, decision 0031), so the frozen request, private codec and secret-free surfaces of decisions 1 to 4 are the only path. Decisions 5 to 7 are met by the one store and workflow that [`RuntimeHost.open`](../../Sources/ConduitRuntime/RuntimeHost.swift) builds under the state-root session (#244): [`RuntimeConfigurationWorkflow`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) saves and verifies before admission, admits only on receipts the store issues, and fences Stop before any save. Tests: [`ConfigurationWorkflowPhaseTests.swift`](../../Tests/ConduitTests/ConfigurationWorkflowPhaseTests.swift), [`ConfigurationWorkflowModelTests.swift`](../../Tests/ConduitTests/ConfigurationWorkflowModelTests.swift) and [`RuntimePrivateEditorAuthorityModelTests.swift`](../../Tests/ConduitTests/RuntimePrivateEditorAuthorityModelTests.swift). The memory measurements are not obligations of this record; their budgets are 0019 and 0021.
+Completed (2026-12-14 audit, #369): AppState adoption is done. The app sends every configuration and preferences update through [`RuntimeEditorSession`](../../Sources/Conduit/App/RuntimeEditorSession.swift) over `PrivateEditorClient` (#258, decision 0031), so the frozen request, private codec and secret-free surfaces of decisions 1 to 4 are the only path. Decisions 6 and 7, and decision 5's final receipts, are met by the one store and workflow that [`RuntimeHost.open`](../../Sources/ConduitRuntime/RuntimeHost.swift) builds under the state-root session (#244): [`RuntimeConfigurationWorkflow`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) saves and verifies before admission, admits only on receipts the store issues, and fences Stop before any save. Tests: [`ConfigurationWorkflowPhaseTests.swift`](../../Tests/ConduitTests/ConfigurationWorkflowPhaseTests.swift), [`ConfigurationWorkflowModelTests.swift`](../../Tests/ConduitTests/ConfigurationWorkflowModelTests.swift) and [`RuntimePrivateEditorAuthorityModelTests.swift`](../../Tests/ConduitTests/RuntimePrivateEditorAuthorityModelTests.swift). The memory measurements are not obligations of this record; their budgets are 0019 and 0021.
+
+Remaining (2026-12-14 audit, #369): decision 5's lookup does not yet tell the active phases apart. `ControlOperationLookup` reports only `pending`, `finished` and `unknown`, and `RuntimeServiceCore.operationLookup` returns `pending` through saving and applying alike. Owned by [#375](https://github.com/srps/Conduit/issues/375).
 
 ## Open questions
 

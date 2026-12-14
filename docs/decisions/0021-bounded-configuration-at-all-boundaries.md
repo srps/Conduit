@@ -149,6 +149,8 @@ working-memory maxima, actual write quiescence or real-machine behavior.
 
 Runtime-file replacement read-back (2026-10-24): the package `ConfigurationFileReader.read(at:limit:)` lets the verified replacement's pre-read and read-back use the same reader, with the approved 8 MiB ceiling as the pre-read limit. The read-back limit is `max(staged length, observed prior length)`, and the reader adds its single probe byte. A larger unchanged prior therefore reads back in full after a failed write. The store core now consumes the conditional replacement through StateRootSession (PRs232/242). Sidecar reads/replacements use their separately selected 128 KiB budget under0026; app/daemon startup takes the OS lease under0028. Actual host/store adoption and complete shutdown/writer accounting remain open. See [the verification note](../archive/verification-runtime-file-replacement-2026-10-24.md).
 
+Remaining (2026-12-14 audit, #369): the supported-case measurement this record asks for before adoption was never run. It is owned by [#374](https://github.com/srps/Conduit/issues/374): peak and idle memory and update latency of configurations at these limits, on a release build.
+
 ## Open questions
 
 The field inventory is completed by accepted [0022](0022-configuration-identity-path-and-host-bounds.md); its implementation is partial. Persistence precision/schema policy in #224 is

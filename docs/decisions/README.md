@@ -41,7 +41,7 @@ Each record carries three statuses, because merged does not mean it works:
 | [0015](0015-save-before-apply.md) | Save durable intent before apply, with Stop and Quit exceptions | accepted | implemented | none |
 | [0016](0016-isolated-development-bundle.md) | Isolated ad-hoc development app bundle | accepted | implemented | passed |
 | [0017](0017-exclusive-state-directory-writer.md) | Exclusive writer authority per state directory | accepted | implemented | none |
-| [0018](0018-private-configuration-request.md) | Private configuration request with frozen explicit values | accepted | implemented | none |
+| [0018](0018-private-configuration-request.md) | Private configuration request with frozen explicit values | accepted | partial | none |
 | [0019](0019-private-configuration-frame-budget.md) | One private configuration frame capped at eight MiB | superseded | partial | none |
 | [0020](0020-canonical-runtime-writer-root.md) | Keep runtime persistence within one canonical writer root | superseded | implemented | none |
 | [0021](0021-bounded-configuration-at-all-boundaries.md) | Bound configuration resources at update and startup boundaries | accepted | partial | none |
@@ -58,7 +58,7 @@ Each record carries three statuses, because merged does not mean it works:
 | [0032](0032-explicit-reload-and-reconcile.md) | Explicit configuration reload adopts and reconciles eligible changes | accepted | implemented | none |
 | [0033](0033-headless-real-host-simulation.md) | Headless real-host simulation with explicit effect injection | accepted | implemented | none |
 | [0034](0034-private-editor-reply-frame-cap.md) | Complete private editor replies capped at eight MiB | accepted | implemented | none |
-| [0035](0035-whole-request-lifecycle-validation.md) | Validate combined editor lifecycle intent as one request | accepted | partial | none |
+| [0035](0035-whole-request-lifecycle-validation.md) | Validate combined editor lifecycle intent as one request | accepted | implemented | none |
 | [0036](0036-conditional-dns-activation.md) | Explicit host-checked conditional DNS activation | accepted | implemented | none |
 | [0037](0037-saved-command-preparation-capture.md) | Capture saved command input once at preparation | accepted | implemented | passed |
 | [0038](0038-bounded-runtime-collection-capture.md) | Bound complete runtime collection captures independently of live connections | accepted | implemented | none |
