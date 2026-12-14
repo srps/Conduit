@@ -10,7 +10,8 @@ import XCTest
 
 final class ScriptedUpstream: @unchecked Sendable {
     /// `openStream`: a chunked 200 with one chunk, then nothing, so the response never ends.
-    enum Answer { case ok, status(Int), silent, openStream }
+    /// `stalledChallenge`: a 407 head that announces a body which never arrives.
+    enum Answer { case ok, status(Int), silent, openStream, stalledChallenge }
 
     private let script: @Sendable (_ connection: Int, _ requestLine: String) -> Answer
     private let connections = NIOLockedValueBox(0)
@@ -39,6 +40,8 @@ final class ScriptedUpstream: @unchecked Sendable {
                     case .ok where requestLine.hasPrefix("CONNECT "): response = "HTTP/1.1 200 Connection established\r\n\r\n"
                     case .ok: response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
                     case .openStream: response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n"
+                    case .stalledChallenge:
+                        response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 64\r\n\r\n"
                     }
                     channel.writeAndFlush(channel.allocator.buffer(string: response), promise: nil)
                 })
@@ -309,6 +312,49 @@ final class UpstreamSilenceTests: XCTestCase {
         XCTAssertEqual(status(pool)?.circuitState, .open, "the fresh retry's silence on the check origin counted with a.test")
         XCTAssertEqual(counted().count, 1, "the idle silence did not count on its own: \(counted())")
         XCTAssertEqual(counted().first?.hasSuffix("origins=a.test:80,check.test:80"), true, counted().description)
+    }
+
+    /// #343. The half-open probe meets a 407 whose body never arrives. It times out as a one-origin silence, which
+    /// gives the probe slot back, so the next request probes again.
+    func testAProbeWhoseChallengeBodyStallsGivesItsSlotBack() async throws {
+        let subject = try await startUpstream { _, line in
+            if line.hasPrefix("CONNECT ") { return .status(502) }
+            return line.contains("/challenge") ? .stalledChallenge : .ok
+        }
+        let pool = makePool(port: subject.port)
+        defer { pool.closeAll() }
+        await assertAnswered(exchange(pool, "http://warm.test/warm"))
+        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+
+        var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "http://a.test/challenge")
+        head.headers.add(name: "Host", value: "a.test")
+        let probe = pool.exchange(head: head, body: nil)
+        let result = await settled(within: .seconds(5)) { () -> Result<Int, Error> in
+            do { return .success(Int(try await probe.get().head.status.code)) } catch { return .failure(error) }
+        }
+        guard let result else { return XCTFail("the probe is still waiting on the challenge's body 5 s after a 0.2 s response timeout") }
+        assertTimedOut(result)
+        XCTAssertEqual(released(), ["upstream=quiet endpoint=127.0.0.1:\(subject.port) origin=a.test:80 ending=silence"])
+        XCTAssertEqual(status(pool)?.circuitState, .halfOpen)
+        await assertAnswered(exchange(pool, "http://b.test/ok"), "the released slot let the next request probe")
+        XCTAssertEqual(status(pool)?.circuitState, .closed)
+    }
+
+    /// `operation`'s value, or nil if it has not returned within `limit`. An overrunning operation is left running;
+    /// the fixture's teardown closes what it holds.
+    private func settled<T: Sendable>(within limit: Duration, _ operation: @escaping @Sendable () async -> T) async -> T? {
+        let resumed = NIOLockedValueBox(false)
+        return await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let resume: @Sendable (T?) -> Void = { value in
+                let first = resumed.withLockedValue { done in defer { done = true }; return !done }
+                if first { continuation.resume(returning: value) }
+            }
+            Task { resume(await operation()) }
+            Task {
+                do { try await Task.sleep(for: limit) } catch { XCTFail("the deadline's sleep was cancelled: \(error)") }
+                resume(nil)
+            }
+        }
     }
 
     private func tripOnAnAnswerAndWaitForTheProbe(_ pool: ConnectionPool) async throws {

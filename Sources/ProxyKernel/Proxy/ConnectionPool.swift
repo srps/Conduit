@@ -2036,7 +2036,8 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         case .head(let head):
             responseHead = head
             if head.status == .proxyAuthenticationRequired {
-                cancelResponseTimeout()
+                // The challenge cannot be answered before its body ends, so the body gets a deadline of its own.
+                resetResponseTimeout(context: context)
                 challengeHeaders = head.headers["Proxy-Authenticate"]
             } else {
                 finishAuthHandshake()
@@ -2185,6 +2186,8 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             return
         }
 
+        // The answer's own send arms the next deadline; computing it (a Kerberos ticket) is not the upstream's wait.
+        cancelResponseTimeout()
         switch phase {
         case .awaitingChallenge:
             guard let auth = self.authenticator else {
