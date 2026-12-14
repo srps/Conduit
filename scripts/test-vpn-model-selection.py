@@ -49,7 +49,7 @@ class ShardTests(Case):
     def test_orchestrator_shard_holds_its_check_and_mutants(self):
         got = names(check.select(spec="detection", shard="orchestrator", mutants=True))
         self.assertIn("safety-orchestrator", got)
-        for mutant in ("b3-failure-before-stop-dropped", "wake-recovers-blind", "blinded-keeps-sweeps",
+        for mutant in ("b3-failure-before-stop-dropped", "blinded-keeps-sweeps",
                        "orchestrator-before-files", "orchestrator-order-unchecked"):
             self.assertIn(mutant, got)
         rest = names(check.select(spec="detection", shard="rest", mutants=True))

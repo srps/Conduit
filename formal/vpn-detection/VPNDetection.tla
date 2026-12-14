@@ -21,7 +21,7 @@ CONSTANTS
     MaxCancelFailures,   \* a subscription cancel the store refuses
     MaxHelperOutages,    \* the privileged helper stops answering
     MaxCallbackRestarts, \* a consumer restarts the monitor from onEvent
-    MaxSystemWakes,      \* the Mac wakes and the orchestrator probes
+    MaxPrompts,          \* the host asks the monitor for a reading: a wake, or a settled path change
     GatewayUnderManagedDomain, \* the VPN gateway's name falls under a split-DNS domain
     WithOrchestrator     \* model ProxyOrchestrator's reactions (checked on their own, smaller bounds)
 
@@ -37,7 +37,7 @@ VARIABLES
     budget,    \* what the environment may still do
     lc,        \* VPNStatusMonitor.lifecycleBox: started, generation, subscription
     wakeTask,  \* LifecycleState.wake: the one pending wake-up Task, while it sleeps
-    monQ,      \* monitorQueue: start blocks, store callbacks, fired wake-ups
+    monQ,      \* monitorQueue: start blocks, store callbacks, fired wake-ups, requested reads
     pendingCb, \* subscriptions with a store callback queued (configd coalesces)
     liveSubs,  \* subscriptions whose store session can still call back
     sess,      \* VPNStatusMonitor.session (lives on monitorQueue)
@@ -137,8 +137,8 @@ Notify == LET new == SeqOf(liveSubs \ pendingCb) IN
 \* (`wake` compares `wakeID`), so arming a new one drops it from the queue here.
 StaleWakes(q) == SelectSeq(q, LAMBDA it : it.kind # "wake")
 
-\* Once the generation moves past them, a queued start block or wake-up does nothing when it
-\* runs: StartItem and Attempt check isCurrent first, and the generation never comes back.
+\* Once the generation moves past them, a queued start block, wake-up or requested read does
+\* nothing when it runs: StartItem and Attempt check isCurrent first, and the generation never comes back.
 \* So a Stop or a restart drops them from the queue. A store callback stays: running it
 \* clears its subscription's mark in pendingCb.
 DropObsolete(q) == SelectSeq(q, LAMBDA it : it.kind = "store")
@@ -180,6 +180,10 @@ StoreItem(g) ==
     THEN /\ Decide(g, sess, Read) /\ UNCHANGED <<sess, lc, liveSubs>>
     ELSE UNCHANGED <<sess, mon, lc, liveSubs>>
 
+\* The block VPNStatusMonitor.requestReconcile queues: its session check, then attempt, which checks
+\* isCurrent. Attempt's `s.gen # g` is that session check.
+PromptItem(g) == Attempt(g, sess) /\ UNCHANGED sess
+
 \* VPNStatusMonitor.wake
 WakeItem(it) ==
     IF it.cur
@@ -194,9 +198,12 @@ MonStep ==
        /\ CASE it.kind = "start" -> StartItem(it.gen)
             [] it.kind = "store" -> StoreItem(it.gen)
             [] it.kind = "wake"  -> WakeItem(it)
+            [] it.kind = "prompt" -> PromptItem(it.gen)
        /\ monQ' = Tail(monQ)
        /\ pendingCb' = IF it.kind = "store" THEN pendingCb \ {it.gen} ELSE pendingCb
-    /\ UNCHANGED <<wakeTask, stamp, inbox, lastPub, store, budget, hostVars, orchVars, ghost>>
+    \* A reading of the prompted session serves the prompt, whatever queued it.
+    /\ ghost' = [ghost EXCEPT !.prompt = IF mon'.pc = "decided" /\ mon'.gen = @ THEN 0 ELSE @]
+    /\ UNCHANGED <<wakeTask, stamp, inbox, lastPub, store, budget, hostVars, orchVars>>
 
 \* VPNStatusMonitor.arm: replaces the pending wake-up, if still current.
 Arm(g) ==
@@ -618,14 +625,23 @@ SweepsDone ==
     /\ orch' = [orch EXCEPT !.sweeps = "idle"]
     /\ UNCHANGED <<store, budget, monVars, hostVars, ghost>>
 
-\* handleSystemWake: a reachable upstream ends a stale flap, only while the monitor can read.
-WakeSeesStore == ~orch.blind
-SystemWake ==
-    /\ budget.wakes > 0 /\ host.started /\ orch.definite = "reasserting" /\ WakeSeesStore
-    /\ budget' = [budget EXCEPT !.wakes = @ - 1]
-    /\ orch' = [orch EXCEPT !.definite = "connected", !.sweeps = "running"]
-    /\ ghost' = [ghost EXCEPT !.blindRecover = ghost.blindRecover \/ orch.blind]
-    /\ UNCHANGED <<store, monVars, hostVars>>
+\* The host asks the monitor for a reading: on a wake (startWakeObserver's callback) and when a path
+\* change settles (settleNetworkPath). VPNStatusMonitor.requestReconcile reads the lifecycle under its
+\* lock and queues the read for that generation, unless one of that generation is queued and has not
+\* begun (`requestQueued`), which serves this request too; while stopped it does nothing. The wake observer runs
+\* from open until the quit and the path observer while lc.started, through a Stop of the proxy alone,
+\* so a started monitor can be prompted whatever the proxy does. ProxyOrchestrator.handleSystemWake
+\* writes no VPN state. As with `WakeFire`, a prompt only comes once the store or the clock moved since
+\* the last reading this session published: a read of a store already read as it is changes nothing.
+PromptQueued == \E i \in 1..Len(monQ) : monQ[i].kind = "prompt" /\ monQ[i].gen = lc.generation
+Prompt ==
+    /\ budget.prompts > 0 /\ lc.started /\ ~ghost.fresh
+    /\ budget' = [budget EXCEPT !.prompts = @ - 1]
+    /\ monQ' = IF PromptQueued THEN monQ
+              ELSE Append(monQ, [kind |-> "prompt", gen |-> lc.generation, cur |-> FALSE])
+    /\ ghost' = [ghost EXCEPT !.prompt = lc.generation]
+    /\ orch' = orch
+    /\ UNCHANGED <<store, lc, wakeTask, pendingCb, liveSubs, sess, mon, stamp, inbox, lastPub, hostVars>>
 
 -----------------------------------------------------------------------------
 
@@ -650,7 +666,7 @@ Init ==
     /\ store \in [tunnel : {"none", "up"}, ok : {TRUE}]
     /\ budget = [drops |-> MaxTunnelDrops, silent |-> MaxSilentChanges, breaks |-> MaxStoreBreaks,
                  cancelFails |-> MaxCancelFailures, outages |-> MaxHelperOutages,
-                 restarts |-> MaxCallbackRestarts, wakes |-> MaxSystemWakes, proxyStops |-> MaxProxyStops,
+                 restarts |-> MaxCallbackRestarts, prompts |-> MaxPrompts, proxyStops |-> MaxProxyStops,
                  connects |-> MaxTunnelDrops + MaxSilentChanges + 1]
     /\ lc = [started |-> FALSE, generation |-> 0, sub |-> 0]
     /\ wakeTask = [sleeping |-> FALSE, gen |-> 0]
@@ -663,17 +679,17 @@ Init ==
     /\ platQ = <<>> /\ done = {} /\ files = FALSE /\ helperUp = TRUE
     /\ repair = [pending |-> FALSE, inFlight |-> FALSE, generation |-> 0, queued |-> 0]
     /\ orch = [definite |-> "none", blind |-> FALSE, sweeps |-> "idle", seq |-> 0, last |-> "unknown"]
-    /\ ghost = [late |-> FALSE, fresh |-> FALSE, blindRecover |-> FALSE, staleApply |-> FALSE,
-                orchEarly |-> FALSE, forgot |-> FALSE]
+    /\ ghost = [late |-> FALSE, fresh |-> FALSE, staleApply |-> FALSE,
+                orchEarly |-> FALSE, forgot |-> FALSE, prompt |-> 0]
 
 HostTakesReport == \E r \in inbox : HostDeliver(r)
 HStopFinish == \E f \in BOOLEAN : HStopEnd(f)
 HostRecords == \E o \in done : RecordOutcome(o)
 
-MonitorNext == MonStep \/ Enter \/ VerdictCheck \/ Call \/ WakeFire \/ CallbackRestart
+MonitorNext == MonStep \/ Enter \/ VerdictCheck \/ Call \/ WakeFire \/ CallbackRestart \/ Prompt
 HostNext == HostTakesReport \/ HostRecords \/ HStartBegin \/ HStartObservers
             \/ (\E w \in BOOLEAN : HStopBegin(w)) \/ HStopFinish \/ PlatformRun \/ Retry
-OrchNext == SweepsDone \/ SystemWake
+OrchNext == SweepsDone
 EnvNext == VPNConnect \/ (\E t \in Tunnels : TunnelDrop(t) \/ SilentChange(t))
            \/ StoreBreak \/ StoreHeal \/ AgeLoss \/ HelperDown \/ HelperUp
 
@@ -729,8 +745,18 @@ GateFollowsLastPublished ==
 \* Harm: an obsolete verdict turns the retained gate and writes entry files.
 NothingPublishedAfterStop == ~ghost.late
 
-\* S4. A wake never ends a flap the monitor cannot see. Harm: VPNReactionHistory.recoverFlap's assert.
-WakeRecoversOnlyWhenSeeing == ~ghost.blindRecover
+\* S4. Nothing but a reading writes the orchestrator's VPN state: while it can see, its definite verdict
+\* is the one the last report it applied carried (U5, #314). Harm: a wake that guesses connected ends a
+\* flap the tunnel never recovered from, and resets breakers and runs sweeps for a path that is not there.
+OrchestratorOnlyFromReadings ==
+    (WithOrchestrator /\ ~orch.blind /\ orch.last # "unknown") => orch.last = orch.definite
+
+\* S9. A prompted session reads the store: until a reading of that session is decided, its requested
+\* read is still queued, or the session is gone. The audit reads anyway, so without this a prompt that
+\* read nothing would pass every other property, only later.
+PromptRead ==
+    IsCurrent(ghost.prompt) =>
+        \E i \in 1..Len(monQ) : monQ[i].kind = "prompt" /\ monQ[i].gen = ghost.prompt
 
 \* S5. A definite connected or disconnected verdict the orchestrator can see never leaves the
 \* stranded-socket sweeps held. Harm: clients stall on sockets whose path is gone.
