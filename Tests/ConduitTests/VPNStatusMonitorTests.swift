@@ -138,6 +138,148 @@ final class VPNStatusMonitorTests: XCTestCase {
         XCTAssertEqual(store.readCount, reads + 1, "the signal queued for the stopped session read nothing")
     }
 
+    // MARK: - A reading on request (wake, path change)
+
+    func testARequestReadsAChangeWhoseNotificationNeverCame() {
+        let queue = DispatchQueue(label: "VPNStatusMonitorTests.request")
+        let monitor = VPNStatusMonitor(store: store, clock: clock.clock, queue: queue)
+        let seen = Seen(monitor)
+        defer { monitor.stop() }
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        XCTAssertNotNil(clock.awaitSleep())
+        store.notifications = .dropped
+        store.setInterface("utun6", ipv4: nil, ipv6: nil)
+
+        monitor.requestReconcile(.systemWake)
+        queue.sync {}
+
+        XCTAssertEqual(seen.states(2), [.connected, .disconnected(reason: .userInitiated)], "read before the audit")
+        XCTAssertEqual(seen.events(1), ["vpn.reconcile_requested reason=system_wake"])
+        let reads = store.readCount
+        monitor.requestReconcile(.networkPath)
+        queue.sync {}
+        XCTAssertEqual(seen.events(2).last, "vpn.reconcile_requested reason=network_path")
+        XCTAssertEqual(store.readCount, reads + 1, "each request reads")
+        XCTAssertEqual(seen.states(0).count, 2, "a reading that changes nothing delivers nothing")
+    }
+
+    /// A burst of requests while one is queued shares its reading, so at most one waits.
+    func testRequestsWhileOneIsQueuedShareItsReading() {
+        let queue = DispatchQueue(label: "VPNStatusMonitorTests.burst")
+        let monitor = VPNStatusMonitor(store: store, clock: clock.clock, queue: queue)
+        let seen = Seen(monitor)
+        defer { monitor.stop() }
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        queue.sync {}
+        let reads = store.readCount
+
+        queue.suspend()
+        for _ in 0..<5 { monitor.requestReconcile(.systemWake) }
+        queue.resume()
+        queue.sync {}
+        monitor.requestReconcile(.networkPath)
+        queue.sync {}
+
+        XCTAssertEqual(store.readCount, reads + 2, "one read for the burst, one for the request after it began")
+        XCTAssertEqual(seen.events(0), ["vpn.reconcile_requested reason=system_wake", "vpn.reconcile_requested reason=network_path"])
+    }
+
+    /// #314: the tunnel got its address back while asleep and no notification came. The request ends the flap.
+    func testARequestEndsAFlapWhoseRecoveryWasNotNotified() {
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        store.setInterface("utun6", ipv4: nil, ipv6: ["fe80::1"])
+        XCTAssertNotNil(clock.awaitSleep(matching: { $0.seconds == 1 }))
+        clock.fire()
+        XCTAssertEqual(seen.states(2), [.connected, .reasserting])
+        store.notifications = .dropped
+        store.setInterface("utun6", ipv4: ["192.0.2.10"], ipv6: ["fe80::1"])
+
+        monitor.requestReconcile(.systemWake)
+
+        XCTAssertEqual(seen.states(3), [.connected, .reasserting, .connected])
+        XCTAssertEqual(clock.awaitSleep(matching: { $0.seconds == 60 })?.seconds, 60, "the flap's deadline gave way to the audit")
+    }
+
+    /// The clock counts through sleep, so a grace that ran out while asleep is over at the request's reading.
+    func testARequestPastTheGraceWithTheAddressStillMissingIsALossAtOnce() {
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        store.setInterface("utun6", ipv4: nil, ipv6: ["fe80::1"])
+        XCTAssertNotNil(clock.awaitSleep(matching: { $0.seconds == 1 }))
+        clock.fire()
+        XCTAssertEqual(seen.states(2), [.connected, .reasserting])
+        XCTAssertNotNil(clock.awaitSleep(matching: { $0.seconds == 5 }))
+        clock.advance(by: 30)
+
+        monitor.requestReconcile(.systemWake)
+
+        XCTAssertEqual(seen.states(3), [.connected, .reasserting, .disconnected(reason: .networkLost)])
+    }
+
+    /// A wake inside the grace finds the address still missing: the flap goes on to its own deadline.
+    func testARequestInsideTheGraceKeepsTheFlap() {
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        store.setInterface("utun6", ipv4: nil, ipv6: ["fe80::1"])
+        XCTAssertNotNil(clock.awaitSleep(matching: { $0.seconds == 1 }))
+        clock.fire()
+        XCTAssertEqual(seen.states(2), [.connected, .reasserting])
+        clock.advance(by: 2)
+
+        monitor.requestReconcile(.systemWake)
+
+        XCTAssertEqual(seen.events(1), ["vpn.reconcile_requested reason=system_wake"])
+        XCTAssertEqual(clock.awaitSleep(matching: { abs($0.seconds - 3) < 1e-9 })?.seconds ?? 0, 3, accuracy: 1e-9,
+                       "the grace keeps its deadline")
+        XCTAssertEqual(seen.states(2), [.connected, .reasserting])
+        clock.fire()
+        XCTAssertEqual(seen.states(3), [.connected, .reasserting, .disconnected(reason: .networkLost)])
+    }
+
+    func testARequestWhileStoppedReadsNothing() {
+        connect()
+        monitor.requestReconcile(.systemWake)
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        monitor.stop()
+        let reads = store.readCount
+
+        monitor.requestReconcile(.networkPath)
+
+        XCTAssertEqual(store.readCount, reads)
+        XCTAssertEqual(seen.events(0), [])
+    }
+
+    func testARequestOvertakenByAStopReadsNothing() {
+        let queue = DispatchQueue(label: "VPNStatusMonitorTests.request")
+        let monitor = VPNStatusMonitor(store: store, clock: clock.clock, queue: queue)
+        let seen = Seen(monitor)
+        defer { monitor.stop() }
+        connect()
+        monitor.start()
+        XCTAssertEqual(seen.states(1), [.connected])
+        let reads = store.readCount
+
+        queue.suspend()
+        monitor.requestReconcile(.systemWake)
+        monitor.stop()
+        monitor.start()
+        queue.resume()
+
+        XCTAssertEqual(seen.states(2), [.connected, .connected], "the new session's first reading")
+        queue.sync {}
+        XCTAssertEqual(store.readCount, reads + 1, "the stopped session's request read nothing")
+        XCTAssertEqual(seen.events(0), [])
+    }
+
     // MARK: - A store that cannot be read (decision 0048)
 
     func testAFailedReadIsUnknownRetriedOnTheScheduleAndReportedUntilItRecovers() {

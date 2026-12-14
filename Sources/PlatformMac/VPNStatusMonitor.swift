@@ -8,8 +8,9 @@ import ProxyKernel
 /// (`docs/design-vpn-detection-level-triggered.md`, unit U3).
 ///
 /// Every prompt reads the whole store and reconciles: a store notification,
-/// a start, a flap deadline, a retry after a failed reading and the audit
-/// read every 60 s while healthy. The verdict is `VPNFlapTimer`'s, from the
+/// a start, a flap deadline, a retry after a failed reading, the audit read
+/// every 60 s while healthy, and `requestReconcile` on a wake or a settled
+/// path change. The verdict is `VPNFlapTimer`'s, from the
 /// reading, the clock and the timer's memory, so a missed prompt costs
 /// latency, never correctness.
 ///
@@ -55,6 +56,9 @@ package final class VPNStatusMonitor: VPNStatusObserving, @unchecked Sendable {
         /// it is still the newest.
         var wake: Task<Void, Never>?
         var wakeID: UInt64 = 0
+        /// A requested read is queued and has not begun: a later request of
+        /// the same generation shares it, so at most one waits.
+        var requestQueued = false
     }
 
     /// What one start has seen. Lives on `monitorQueue`.
@@ -111,6 +115,7 @@ package final class VPNStatusMonitor: VPNStatusObserving, @unchecked Sendable {
             guard !state.started else { return nil }
             state.started = true
             state.generation &+= 1
+            state.requestQueued = false
             return state.generation
         }
         guard let generation else { return }
@@ -130,12 +135,36 @@ package final class VPNStatusMonitor: VPNStatusObserving, @unchecked Sendable {
                     state.generation &+= 1
                     state.subscription = nil
                     state.wake = nil
+                    state.requestQueued = false
                 }
                 return (state.subscription, state.wake)
             }
         }
         teardown.1?.cancel()
         if let subscription = teardown.0 { reportCancel(subscription.cancel()) }
+    }
+
+    /// Queues an `attempt` for the current session, the same read a wake-up
+    /// makes, unless one is already queued and not begun, which serves this
+    /// request too. The session check drops a request that a stop, or a start
+    /// whose own first read is still queued, overtook.
+    package func requestReconcile(_ reason: VPNReconcileReason) {
+        let generation = lifecycleBox.withLockedValue { state -> UInt64? in
+            guard state.started, !state.requestQueued else { return nil }
+            state.requestQueued = true
+            return state.generation
+        }
+        guard let generation else { return }
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            lifecycleBox.withLockedValue { if $0.generation == generation { $0.requestQueued = false } }
+            guard session?.generation == generation else { return }
+            barrier.deliver {
+                guard isCurrent(generation) else { return }
+                emit(RuntimeEvent(kind: .vpn, event: "vpn.reconcile_requested", detail: "reason=\(reason.rawValue)"), .info)
+            }
+            attempt(generation)
+        }
     }
 
     /// The event for a subscription released without a cancel. The monitor
