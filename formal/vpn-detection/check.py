@@ -165,6 +165,10 @@ CORE = dict(BASE, MaxCancelFailures=1, MaxCallbackRestarts=1)
 LOST_NOTIFICATION = dict(BASE, MaxTunnelDrops=0, MaxSilentChanges=1, MaxPrompts=1)
 HELPER = dict(BASE, MaxHelperOutages=1)
 ORCHESTRATOR = dict(BASE, WithOrchestrator="TRUE")
+# A request for a reading carried through to the orchestrator: an unnotified change and two requests,
+# so two can share one queued reading, beside a Stop of the proxy alone. No notified drop or store
+# outage, so it stays small.
+ORCHESTRATOR_PROMPTS = dict(ORCHESTRATOR, MaxTunnelDrops=0, MaxSilentChanges=1, MaxStoreBreaks=0, MaxPrompts=2)
 SAFETY_BOUNDS = BASE
 LIVENESS_BOUNDS = BASE
 
@@ -223,6 +227,7 @@ CHECKS = [
     # costliest interleavings: one Start by default, two with `--full`.
     Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER),
     Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY, shard="orchestrator"),
+    Check("orchestrator-prompts", ORCHESTRATOR_PROMPTS, invariants=SAFETY, shard="orchestrator"),
     Check("liveness", LIVENESS_BOUNDS, invariants=["TypeOK"], properties=LIVENESS),
     # By default one Start and no store outage. `--full` adds the store outage: the repair must
     # then remove the files while the proxy runs and the gate stays .unknown.
@@ -351,7 +356,7 @@ MUTANTS = [
            [("    /\\ orch' = orch\n",
              "    /\\ orch' = IF host.started /\\ orch.definite = \"reasserting\" /\\ ~orch.blind\n"
              "              THEN [orch EXCEPT !.definite = \"connected\", !.sweeps = \"running\"] ELSE orch\n")],
-           "OrchestratorOnlyFromReadings", bounds=dict(ORCHESTRATOR, MaxPrompts=1)),
+           "OrchestratorOnlyFromReadings", check="orchestrator-prompts"),
     Mutant("u5-prompt-reads-nothing",
            "VPNStatusMonitor.requestReconcile: returns without queuing `attempt`, so a wake or a settled path change "
            "leaves the verdict to the next notification or the 60 s audit (#314)",

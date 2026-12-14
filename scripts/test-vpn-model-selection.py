@@ -49,11 +49,13 @@ class ShardTests(Case):
     def test_orchestrator_shard_holds_its_check_and_mutants(self):
         got = names(check.select(spec="detection", shard="orchestrator", mutants=True))
         self.assertIn("safety-orchestrator", got)
-        for mutant in ("b3-failure-before-stop-dropped", "blinded-keeps-sweeps",
+        self.assertIn("orchestrator-prompts", got)
+        for mutant in ("b3-failure-before-stop-dropped", "blinded-keeps-sweeps", "u5-wake-guesses-connected",
                        "orchestrator-before-files", "orchestrator-order-unchecked"):
             self.assertIn(mutant, got)
         rest = names(check.select(spec="detection", shard="rest", mutants=True))
         self.assertNotIn("safety-orchestrator", rest)
+        self.assertNotIn("orchestrator-prompts", rest)
         self.assertIn("safety-core", rest)
 
     def test_override_full_tier_slowest_checks_run_alone(self):
