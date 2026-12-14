@@ -512,7 +512,7 @@ struct RuntimeServiceHarness {
         var source = core.pageSource(request)
         for _ in 0..<4 {
             guard case .awaitingCapture(let wait) = source else { break }
-            _ = await awaitState { scheduling.pendingCount > 0 }
+            _ = await scheduling.hopQueued()
             scheduling.drainAll()
             source = core.pageSource(request, resuming: wait)
         }
