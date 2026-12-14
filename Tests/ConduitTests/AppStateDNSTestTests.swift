@@ -173,7 +173,8 @@ final class AppStateDNSTestTests: XCTestCase {
     }
 
     /// The first press's probe is held and set aside by a relay warning; the second press gets an answer of its own, from a probe made
-    /// after it, not the first probe's.
+    /// after it, not the first probe's. The second press goes out once the warning has cleared: the host's own snapshots carry no
+    /// warning, so one landing after a press made under the shown warning would set that press aside too.
     func testASecondPressGetsItsOwnProbesAnswer() async throws {
         let (state, port) = try await runningDNS()
         try show(state, port: port)
@@ -184,6 +185,8 @@ final class AppStateDNSTestTests: XCTestCase {
 
         try show(state, port: port) { $0.dnsError = "DNS pipeline unresponsive" }
         XCTAssertEqual(state.dnsTest, .idle)
+        try show(state, port: port)
+        XCTAssertEqual(state.dnsTest, .idle, "the warning clearing does not bring the first press back")
         state.testDNS()
         XCTAssertTrue(state.dnsTest.isTesting, "the second press is out")
         await harness.settle("the host took the second press while the first probe is held") {
