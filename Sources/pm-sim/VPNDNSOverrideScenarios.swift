@@ -64,7 +64,7 @@ enum VPNDNSOverrideScenarios {
             stage.machine.vpnDNSStore.clientRemove(service)
             check("a removed VPN key withdraws the own key at once", stage.ownKey == nil)
             stage.publish()
-            check("the reading without the tunnel disarms", try await stage.until { stage.disarms == 1 })
+            check("the reading without the tunnel disarms", try await stage.disarmed(1))
             try await stage.report(.disconnected(reason: .userInitiated), live: [])
             try await stage.pass()
             check("the disconnect has nothing left to disarm", stage.disarms == 1)
@@ -73,7 +73,7 @@ enum VPNDNSOverrideScenarios {
             check("a reconnect publishes again", try await stage.landed(2))
             stage.publish()
             try await stage.report(.disconnected(reason: .networkLost), live: [])
-            check("the gate turning off disarms and withdraws", try await stage.until { stage.disarms == 2 && stage.ownKey == nil })
+            check("the gate turning off disarms and withdraws", try await stage.disarmed(2) && stage.ownKey == nil)
         } verify: { events, check in
             let lines = names(events)
             check("the removed key disarms as not_in_use, the gate as gate",
@@ -529,6 +529,14 @@ enum VPNDNSOverrideScenarios {
             let seen = try await until {
                 ownKey != nil && events.filter { $0.event == "dns.vpn_override_published" }.count >= count
             }
+            try await pass()
+            return seen
+        }
+
+        /// The helper took `count` disarms, and the pass that sent the last one has settled: the helper counts a disarm before the
+        /// app reads its reply, and a Stop that starts before then sends a disarm of its own.
+        func disarmed(_ count: Int) async throws -> Bool {
+            let seen = try await until { disarms == count }
             try await pass()
             return seen
         }
