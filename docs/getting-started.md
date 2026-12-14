@@ -166,11 +166,11 @@ Conduit/
     └── ConduitTests/ — 1,100+ tests
 ```
 
-See [`docs/architecture.md`](docs/architecture.md) for the full module graph and design rationale.
+See [`docs/architecture.md`](architecture.md) for the full module graph and design rationale.
 
 ## Next Steps
 
-- [`docs/architecture.md`](docs/architecture.md) — module graph, dependency invariants
-- [`docs/STYLE.md`](docs/STYLE.md) — engineering discipline
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — how to contribute
-- [`ROADMAP.md`](ROADMAP.md) — what's planned next
+- [`docs/architecture.md`](architecture.md) — module graph, dependency invariants
+- [`docs/STYLE.md`](STYLE.md) — engineering discipline
+- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — how to contribute
+- [`ROADMAP.md`](../ROADMAP.md) — what's planned next

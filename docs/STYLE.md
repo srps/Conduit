@@ -122,23 +122,18 @@ Leaks are assertion failures. A counter of "live sessions" that never returns to
 
 ### 8. Side effects gated behind protocols
 
-System proxy, env variables, `/etc/resolver`, login items, helper daemons, Keychain — **none of these are called directly from `ProxyKernel`**. All go through a `PlatformIntegration`-shaped protocol, mocked in tests and in `pm-proxy`'s headless mode.
+System proxy, env variables, `/etc/resolver`, login items, helper daemons, Keychain — **none of these are called directly from `ProxyKernel`**. All live in `PlatformMac` behind narrow protocols, with fakes in `PlatformFakes.swift` for tests and `pm-proxy`'s headless mode.
 
 **Current abstractions:**
 
 - `ProxyAuthenticator` (protocol) — authenticator strategies.
 - `PrivilegeClient` (protocol) — helper daemon IPC.
 - `RuntimeEnvironment` — persistence paths (file locations only).
-
-**Shipped additions (module split + security hardening):**
-
-- `CredentialProvider` — Keychain access.
+- `CredentialProvider` and `SecretStore` — Keychain access.
 - `PacEvaluator` — PAC resolver (CFNetwork-backed, Safari-parity).
-
-**Planned additions:**
-
-- `PlatformIntegration` — system proxy, env, `/etc/resolver`, login items, notifications.
-- `NotificationSink` — user notifications.
+- `RuntimeReconcilerHost` — system proxy, env, `/etc/resolver` and login-item surfaces driven by config changes.
+- `UserNotifying` — user notifications.
+- `VPNStatusObserving`, `NetworkPathObserving` and `TunnelResolverApplying` — VPN, path and tunnel-resolver effects.
 
 **Rationale:** `pm-proxy --state-dir /tmp/... --port 0` must be a pure function of its arguments. No ambient process state; no machine state mutations; no Keychain prompts. This is what makes the binary safe for CI, agents, and fault-injection testing.
 
