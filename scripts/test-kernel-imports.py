@@ -88,6 +88,10 @@ with tempfile.TemporaryDirectory(prefix='conduit-import-fence-') as directory:
         result = subprocess.run([sys.executable, str(script), str(sources), '--objects', *objects],
                                 capture_output=True, text=True)
         assert (result.returncode == 0) == accepted, (code, result.stdout, result.stderr)
+        if not accepted:
+            # Every failure says how to fix it, why the fence exists and which record owns that reason.
+            for line in ('\n  fix: ', '\n  why: ', '\n  see: docs/decisions/0005-kernel-import-fence.md'):
+                assert line in result.stderr, (code, 'failure does not explain itself', line, result.stderr)
     source.unlink()
     assert subprocess.run([sys.executable, str(script), str(sources), '--objects'], capture_output=True).returncode != 0
 
@@ -98,6 +102,8 @@ for label, runtime_files, accepted, reason in runtime_cases:
     else:
         assert result.returncode != 0, (label, 'was accepted', result.stdout)
         assert reason in result.stderr, (label, 'failed for another reason', result.stderr)
+        for line in ('\n  fix: ', '\n  why: ', '\n  see: '):
+            assert line in result.stderr, (label, 'failure does not explain itself', line, result.stderr)
 
 # The directory itself: an empty or missing RuntimeEvents directory fails rather than passing vacuously.
 with tempfile.TemporaryDirectory(prefix='conduit-runtime-fence-') as directory:

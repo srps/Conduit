@@ -48,6 +48,63 @@ SECTIONS = ['Context', 'Decision', 'Alternatives', 'Consequences', 'Invariants a
             'Implementation evidence', 'Open questions']
 NOT_RECORDS = {'README.md', 'template.md'}
 
+README = 'docs/decisions/README.md'
+# Why each rule exists, where its reasoning is recorded, and the fix when a failure gives none of its own. Every failure
+# prints these, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    'record-format': (
+        'Each record carries three statuses because merged does not mean it works (#185), and only one fixed layout '
+        'lets CI catch the drift #177 describes: an index that stops matching its records, one-way supersession and '
+        'evidence that moved.',
+        f'{README} (Status); docs/decisions/template.md; #177',
+        'make the record match docs/decisions/template.md: the "# NNNN: Title" line, the six front-matter fields in '
+        'order with allowed values, and the seven sections in order'),
+    'authorization': (
+        'A decision is the owner\'s. The record names who authorized it, when, and the issue, PR or commit that '
+        'records it, so a reader can check it; a chat session is never a source.',
+        f'{README} (Status); #185',
+        'write it as "accepted (owner, YYYY-MM-DD, #N)", with a real date and the issue, PR or commit that records it'),
+    'supersession': (
+        'Replacing an accepted decision takes a new record with links both ways, so a reader who lands on either record '
+        'finds the current decision; a one-way or circular link strands them (#177).',
+        f'{README} (Status, Rules); #177',
+        'make Supersedes and Superseded by name existing records and each other, and mark the old record superseded'),
+    'evidence': (
+        'Merged does not mean it works. A partial or implemented record links the code, tests, scripts or pm-sim '
+        'scenarios that carry it out and says what they do not prove; a passed validation links where the owner or '
+        'real-machine result is recorded (#185).',
+        f'{README} (Status); #185',
+        'link the evidence in Implementation evidence, or lower the status to what the evidence supports'),
+    'index': (
+        'The README index is how a reader finds a record and its state at a glance; #177 found indexes drifting from '
+        'their records.',
+        f'{README} (Index); #177',
+        f'update the row in {README} to the record\'s link, title and statuses, one row per record'),
+    'ids': (
+        'IDs are never reused and records are never deleted, so decision NNNN in a commit, issue or code comment always '
+        'means the same decision; a rejected or superseded record stays.',
+        f'{README} (Rules); #177',
+        'give a new decision the next free number and leave existing records in place'),
+    'links': (
+        'Records point at the code, tests and designs that carry them out; a link that no longer resolves hides that '
+        'the evidence moved (#177).',
+        f'{README} (Rules); #177',
+        'point the link at the file\'s current path inside the repository, or remove it with the claim it supports'),
+}
+
+CHANGE_THE_RULE = (
+    f'These rules check the record format in {README} mechanically; review still judges whether the evidence is '
+    'enough. If one no longer serves those rules, change the README, template.md and this script together, in a PR '
+    'that says why. Do not get past it by deleting or renumbering a record, or by linking evidence that does not '
+    'carry the claim.'
+)
+
+
+def problem(rule, what, fix=None):
+    why, see, default_fix = WHY[rule]
+    return f'[{rule}] {what}\n  fix: {fix or default_fix}\n  why: {why}\n  see: {see}'
+
+
 FILENAME = re.compile(r'^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$')
 TITLE = re.compile(r'^# (\d{4}): (\S.*)$')
 FIELD = re.compile(r'^- ([A-Za-z ]+): (.*)$')
@@ -182,7 +239,7 @@ def parse(path, problems):
     lines = path.read_text().splitlines()
     title = TITLE.match(lines[0]) if lines else None
     if title is None:
-        problems.append(f'{name}: first line is not "# NNNN: Title"')
+        problems.append(problem('record-format', f'{name}: first line is not "# NNNN: Title"'))
         return None
     fields = {}
     index = 1
@@ -191,25 +248,25 @@ def parse(path, problems):
     while index < len(lines) and lines[index].startswith('- '):
         field = FIELD.match(lines[index])
         if field is None:
-            problems.append(f'{name}: front-matter line is not "- Field: value": {lines[index]!r}')
+            problems.append(problem('record-format', f'{name}: front-matter line is not "- Field: value": {lines[index]!r}'))
         elif field.group(1) in fields:
-            problems.append(f'{name}: field {field.group(1)!r} appears twice')
+            problems.append(problem('record-format', f'{name}: field {field.group(1)!r} appears twice'))
         else:
             fields[field.group(1)] = field.group(2).strip()
         index += 1
     if list(fields) != FIELDS:
-        problems.append(f'{name}: front matter must be exactly {", ".join(FIELDS)} in that order; found {", ".join(fields) or "nothing"}')
+        problems.append(problem('record-format', f'{name}: front matter must be exactly {", ".join(FIELDS)} in that order; found {", ".join(fields) or "nothing"}'))
     sections, current = {}, None
     for line in lines[index:]:
         if line.startswith('## '):
             current = line[3:].strip()
             if current in sections:
-                problems.append(f'{name}: section {current!r} appears twice')
+                problems.append(problem('record-format', f'{name}: section {current!r} appears twice'))
             sections[current] = []
         elif current is not None:
             sections[current].append(line)
     if list(sections) != SECTIONS:
-        problems.append(f'{name}: sections must be {", ".join(SECTIONS)} in that order; found {", ".join(sections) or "none"}')
+        problems.append(problem('record-format', f'{name}: sections must be {", ".join(SECTIONS)} in that order; found {", ".join(sections) or "none"}'))
     return {'id': title.group(1), 'title': title.group(2).strip(), 'fields': fields,
             'sections': {k: '\n'.join(v) for k, v in sections.items()}, 'text': '\n'.join(lines)}
 
@@ -220,28 +277,28 @@ def check_fields(name, record, problems):
     try:
         datetime.date.fromisoformat(date)
     except ValueError:
-        problems.append(f'{name}: Date {date!r} is not YYYY-MM-DD')
+        problems.append(problem('record-format', f'{name}: Date {date!r} is not YYYY-MM-DD', 'write the date the decision was made as YYYY-MM-DD'))
     decision = DECISION.match(fields.get('Decision', ''))
     record['decision'] = decision.group(1) if decision else None
     if decision is None or decision.group(1) not in DECISIONS:
-        problems.append(f'{name}: Decision must be one of {sorted(DECISIONS)}, optionally with "(source)"; found {fields.get("Decision")!r}')
+        problems.append(problem('record-format', f'{name}: Decision must be one of {sorted(DECISIONS)}, optionally with "(source)"; found {fields.get("Decision")!r}'))
     elif decision.group(1) in ('accepted', 'superseded'):
         source = decision.group(2) or ''
         if not (SOURCE_DATE.search(source) and SOURCE_REFERENCE.search(source)):
-            problems.append(f'{name}: an {decision.group(1)} decision names its authorization with a date and an issue, PR or commit, as "(owner, YYYY-MM-DD, #N)"')
+            problems.append(problem('authorization', f'{name}: an {decision.group(1)} decision names its authorization with a date and an issue, PR or commit; found {fields.get("Decision")!r}'))
         for source_date in SOURCE_DATE.findall(source):
             try:
                 datetime.date.fromisoformat(source_date)
             except ValueError:
-                problems.append(f'{name}: authorization date {source_date!r} is not a real date')
+                problems.append(problem('authorization', f'{name}: authorization date {source_date!r} is not a real date'))
     if fields.get('Implementation') not in IMPLEMENTATIONS:
-        problems.append(f'{name}: Implementation must be one of {sorted(IMPLEMENTATIONS)}; found {fields.get("Implementation")!r}')
+        problems.append(problem('record-format', f'{name}: Implementation must be one of {sorted(IMPLEMENTATIONS)}; found {fields.get("Implementation")!r}'))
     if fields.get('Validation') not in VALIDATIONS:
-        problems.append(f'{name}: Validation must be one of {sorted(VALIDATIONS)}; found {fields.get("Validation")!r}')
+        problems.append(problem('record-format', f'{name}: Validation must be one of {sorted(VALIDATIONS)}; found {fields.get("Validation")!r}'))
     for field in ('Supersedes', 'Superseded by'):
         value = fields.get(field, '')
         if value != 'none' and not ID_LIST.match(value):
-            problems.append(f'{name}: {field} must be "none" or IDs like "0001, 0002"; found {value!r}')
+            problems.append(problem('supersession', f'{name}: {field} must be "none" or IDs like "0001, 0002"; found {value!r}'))
             fields[field] = 'none'
 
 
@@ -252,17 +309,20 @@ def check_supersession(records, problems):
         successors = ids(record['fields']['Superseded by'])
         for other in supersedes + successors:
             if other == record_id:
-                problems.append(f'{name}: names itself in its supersession links')
+                problems.append(problem('supersession', f'{name}: names itself in its supersession links'))
             elif other not in records:
-                problems.append(f'{name}: names {other}, which has no record')
+                problems.append(problem('supersession', f'{name}: names {other}, which has no record'))
         for other in supersedes:
             if other in records and record_id not in ids(records[other]['fields']['Superseded by']):
-                problems.append(f'{name}: supersedes {other}, but {other} is not "Superseded by: {record_id}"')
+                problems.append(problem('supersession', f'{name}: supersedes {other}, but {other} is not "Superseded by: {record_id}"',
+                                        f'set "Superseded by: {record_id}" and "Decision: superseded" in {other}'))
         for other in successors:
             if other in records and record_id not in ids(records[other]['fields']['Supersedes']):
-                problems.append(f'{name}: is superseded by {other}, but {other} does not list it in Supersedes')
+                problems.append(problem('supersession', f'{name}: is superseded by {other}, but {other} does not list it in Supersedes',
+                                        f'add {record_id} to the Supersedes field of {other}'))
         if (record['decision'] == 'superseded') != bool(successors):
-            problems.append(f'{name}: a record is superseded exactly when it names its successor in "Superseded by"')
+            problems.append(problem('supersession', f'{name}: a record is superseded exactly when it names its successor in "Superseded by"',
+                                    'set Decision to superseded and name the successor together, or neither'))
     state = {}
 
     def visit(record_id, trail):
@@ -271,7 +331,8 @@ def check_supersession(records, problems):
             if other not in records or other == record_id:
                 continue
             if state.get(other) == 'visiting':
-                problems.append(f'supersession cycle: {" -> ".join(trail + [record_id, other])}')
+                problems.append(problem('supersession', f'supersession cycle: {" -> ".join(trail + [record_id, other])}',
+                                        'a newer record supersedes an older one only; remove the link that points back'))
             elif other not in state:
                 visit(other, trail + [record_id])
         state[record_id] = 'done'
@@ -300,8 +361,10 @@ def check_validation(root, path, record, problems):
         if resolved is not None and resolved.is_file():
             recorded.append(target)
     if not recorded:
-        problems.append(f'{path.name}: Validation passed needs a "Validation: ..." paragraph in Implementation '
-                        'evidence linking where the result is recorded (a GitHub issue, PR or comment, or a file)')
+        problems.append(problem('evidence', f'{path.name}: Validation passed needs a "Validation: ..." paragraph in '
+                                'Implementation evidence linking where the result is recorded',
+                                'add a paragraph starting "Validation:" that links the GitHub issue, PR or comment, or '
+                                'the repository file, holding the result; or set Validation to pending'))
 
 
 def check_evidence(root, path, record, problems):
@@ -317,15 +380,17 @@ def check_evidence(root, path, record, problems):
         if resolved is not None and resolved.is_file() and docs not in resolved.parents:
             outside.append(target)
     if not outside:
-        problems.append(f'{name}: {record["fields"]["Implementation"]} needs an Implementation evidence link to a file outside docs/')
+        problems.append(problem('evidence', f'{name}: {record["fields"]["Implementation"]} needs an Implementation evidence link to a file outside docs/',
+                                'link the code, test, script or pm-sim scenario that carries the decision out, or set Implementation to planned'))
     if not re.search(r'^Does not prove: \S', evidence, re.MULTILINE):
-        problems.append(f'{name}: Implementation evidence needs a "Does not prove: ..." line')
+        problems.append(problem('evidence', f'{name}: Implementation evidence needs a "Does not prove: ..." line',
+                                'add a line starting "Does not prove:" that says what the linked evidence leaves unchecked'))
 
 
 def check_index(directory, records, problems):
     readme = directory / 'README.md'
     if not readme.is_file():
-        problems.append('docs/decisions/README.md is missing')
+        problems.append(problem('index', 'docs/decisions/README.md is missing', 'restore the README with its index table'))
         return
     rows = {}
     for line in readme.read_text().splitlines():
@@ -334,13 +399,13 @@ def check_index(directory, records, problems):
             continue
         record_id, link, title, decision, implementation, validation = row.groups()
         if record_id in rows:
-            problems.append(f'README.md: {record_id} has more than one index row')
+            problems.append(problem('index', f'README.md: {record_id} has more than one index row'))
         rows[record_id] = (link, title, decision, implementation, validation)
     for record_id in sorted(set(rows) - set(records)):
-        problems.append(f'README.md: index row {record_id} has no record')
+        problems.append(problem('index', f'README.md: index row {record_id} has no record'))
     for record_id, record in sorted(records.items()):
         if record_id not in rows:
-            problems.append(f'README.md: no index row for {record["file"]}')
+            problems.append(problem('index', f'README.md: no index row for {record["file"]}'))
             continue
         link, title, decision, implementation, validation = rows[record_id]
         expected = (record['file'], record['title'], record['decision'],
@@ -348,7 +413,7 @@ def check_index(directory, records, problems):
         labels = ('link', 'title', 'decision', 'implementation', 'validation')
         for label, found, wanted in zip(labels, (link, title, decision, implementation, validation), expected):
             if found != wanted:
-                problems.append(f'README.md: index {label} for {record_id} is {found!r}, record says {wanted!r}')
+                problems.append(problem('index', f'README.md: index {label} for {record_id} is {found!r}, record says {wanted!r}'))
 
 
 def git(root, *arguments):
@@ -365,14 +430,15 @@ def check_history(root, require_history):
     if (top is None or top.returncode != 0 or Path(top.stdout.strip()).resolve() != root.resolve()
             or shallow.returncode != 0 or shallow.stdout.strip() != 'false'):
         if require_history:
-            return ['no full git history to check that IDs are never reused (CI needs fetch-depth: 0)']
+            return [problem('ids', 'no full git history to check that IDs are never reused',
+                            'run from a full clone; CI checks out with fetch-depth: 0')]
         return []
     # -m with --full-history diffs a merge against each parent, so a record
     # dropped while merging counts too; %P names the parents to read it from.
     log = git(root, 'log', '--full-history', '-m', '--no-renames', '--diff-filter=D', '--format=@%H %P',
               '--name-only', '--', 'docs/decisions')
     if log.returncode != 0:
-        return [f'git log failed: {log.stderr.strip()}']
+        return [problem('ids', f'git log failed: {log.stderr.strip()}', 'run from a full clone of the repository')]
     problems, reported, commit, parents = [], set(), None, []
     for line in log.stdout.splitlines():
         if line.startswith('@'):
@@ -404,8 +470,8 @@ def check_history(root, require_history):
                 break
         if title is None or restored != title.group(2).strip():
             was = f' ("{title.group(2).strip()}")' if title else ''
-            problems.append(f'{line}{was} was deleted in {commit[:7]}; records are never deleted and '
-                            f'ID {name.group(1)} must not be reused, so restore it')
+            problems.append(problem('ids', f'{line}{was} was deleted in {commit[:7]}, and ID {name.group(1)} must not be reused',
+                                    'restore the record with its ID and title; a rejected or superseded record stays'))
     return problems
 
 
@@ -425,23 +491,25 @@ def check(root, require_history=False):
     problems = []
     directory = root / 'docs' / 'decisions'
     if not directory.is_dir():
-        return ['docs/decisions/ is missing']
+        return [problem('record-format', 'docs/decisions/ is missing', 'run from the repository root, or pass it as ROOT')]
     records = {}
     for path in sorted(directory.iterdir()):
         if path.name in NOT_RECORDS or path.name.startswith('.'):
             continue
         name_match = FILENAME.match(path.name)
         if not path.is_file() or name_match is None:
-            problems.append(f'{path.name}: not a record; records are NNNN-lowercase-slug.md')
+            problems.append(problem('record-format', f'{path.name}: not a record',
+                                    'name records NNNN-lowercase-slug.md, or move the file out of docs/decisions/'))
             continue
         record = parse(path, problems)
         if record is None:
             continue
         if record['id'] != name_match.group(1):
-            problems.append(f'{path.name}: title ID {record["id"]} does not match the file name')
+            problems.append(problem('ids', f'{path.name}: title ID {record["id"]} does not match the file name',
+                                    'make the title\'s ID and the file name\'s ID the same'))
         record_id = name_match.group(1)
         if record_id in records:
-            problems.append(f'{path.name}: ID {record_id} is already used by {records[record_id]["file"]}')
+            problems.append(problem('ids', f'{path.name}: ID {record_id} is already used by {records[record_id]["file"]}'))
             continue
         record['file'] = path.name
         check_fields(path.name, record, problems)
@@ -449,7 +517,7 @@ def check(root, require_history=False):
         records[record_id] = record
     expected = [f'{n:04d}' for n in range(1, len(records) + 1)]
     if sorted(records) != expected:
-        problems.append(f'record IDs must run from 0001 with no gap; found {", ".join(sorted(records))}')
+        problems.append(problem('ids', f'record IDs must run from 0001 with no gap; found {", ".join(sorted(records))}'))
     check_supersession(records, problems)
     check_index(directory, records, problems)
     problems.extend(check_history(root, require_history))
@@ -457,9 +525,9 @@ def check(root, require_history=False):
         for target in relative_links(path.read_text()):
             resolved = resolve(root, path, target)
             if resolved is None:
-                problems.append(f'{path.name}: link {target!r} leaves the repository')
+                problems.append(problem('links', f'{path.name}: link {target!r} leaves the repository'))
             elif not resolved.exists():
-                problems.append(f'{path.name}: link {target!r} does not resolve')
+                problems.append(problem('links', f'{path.name}: link {target!r} does not resolve'))
     return problems
 
 
@@ -469,8 +537,9 @@ if __name__ == '__main__':
     arguments = [a for a in arguments if a != '--require-history']
     root = Path(arguments[0] if arguments else Path(__file__).resolve().parent.parent)
     problems = check(root, require_history=require_history)
-    for problem in problems:
-        print(f'FAIL: {problem}', file=sys.stderr)
+    for found in problems:
+        print(f'FAIL {found}', file=sys.stderr)
     if problems:
+        print(f'\n{CHANGE_THE_RULE}', file=sys.stderr)
         sys.exit(1)
     print('PASS: decision records, index and supersession links are consistent')
