@@ -2,7 +2,7 @@
 
 - Date: 2026-10-25
 - Decision: accepted (owner, 2026-10-25, #186: selected “64 KiB replies/stream frames (Recommended)”)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -85,7 +85,17 @@ profile or actual RuntimeHost/AppState adoption.
 
 The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) exercises the actual host through [`RuntimeInMemoryTransport`](../../Sources/ConduitRuntime/RuntimeInMemoryTransport.swift) under the selected 64 KiB reply cap. [`RuntimeServiceLimits`](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift) accounts for its structural Quit/Stop lanes and operation partitions. The module-stamp extension raises the measured populated baseline by 96 bytes to 49,472; production profile selection and AppState composition remain open.
 
-Does not prove: selected production capacities/deadlines, AppState activation, RuntimeActor isolation, installed-app behavior or release readiness.
+Completed (2026-12-14 audit, #369): [`RuntimeServiceProfile.swift`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift)
+is the one shipping profile of the in-process app. It pins `maxReplyBytes` at 65,536,
+hands the same cap to the framed client as `clientFrameLimits`, and is checked by
+`RuntimeServiceLimits.init`; the app composes its clients from it
+([`AppState.swift`](../../Sources/Conduit/App/AppState.swift), `RuntimeServiceProfile.inProcessApp()`)
+since #258, which also activated the single AppState and RuntimeActor isolation.
+[`RuntimeServiceShippingProfileTests.swift`](../../Tests/ConduitTests/RuntimeServiceShippingProfileTests.swift)
+asserts the selected caps, that the profile constructs at exactly its budget and refuses
+one byte less, and that the latest snapshot is the largest frame a baseline carries.
+
+Does not prove: a production v2 socket or daemon (#48), installed-app behavior, actual-host Stop/status latency or release readiness.
 
 ## Open questions
 

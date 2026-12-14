@@ -2,7 +2,7 @@
 
 - Date: 2026-10-25
 - Decision: accepted (owner, 2026-10-25, #186: selected “Reload and reconcile eligible changes (Recommended)”)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -112,6 +112,17 @@ results and retained dirty-client token tests. Private editor integration is mer
 combined review/profile acceptance and final AppState activation remain open. No
 production daemon socket or v1 reload endpoint is introduced. The [review proposal](../design-runtime-reload-review.md)
 retains the alternatives; code/test evidence does not imply release readiness.
+
+Completed (2026-12-14 audit, #369): PR #258 made the app compose the shared host and use its framed clients, which closes the
+AppState activation left open above. The app's labelled "Reload from Disk" action
+([`OverviewView`](../../Sources/Conduit/Views/OverviewView.swift), with help text saying it discards unsaved edits and applies the files)
+calls `reloadConfigurationFromDisk` in [`AppState`](../../Sources/Conduit/App/AppState.swift), which sends the host's reload command
+and then rebuilds clean drafts from one fresh editor read. [`AppStateHarnessTests`](../../Tests/ConduitTests/AppStateHarnessTests.swift)
+cover single-flight reload and the launch-option hold; [`AppStateActivationParityTests`](../../Tests/ConduitTests/AppStateActivationParityTests.swift)
+cover an external edit that refuses a save until reload adopts it; [`RuntimeHostReloadCommandTests`](../../Tests/ConduitTests/RuntimeHostReloadCommandTests.swift)
+cover reload writing nothing and a newer Stop or Start superseding it. The `runtime-host-effects` pm-sim scenario
+([`RuntimeHostEffectsScenarios.swift`](../../Sources/pm-sim/RuntimeHostEffectsScenarios.swift)) reloads through the client, refusing
+a malformed file whole and adopting an external edit with no write. As decided, no daemon reload endpoint is added.
 
 Does not prove: installed-app behavior, real VPN/auth/PAC operation or daemon handoff.
 

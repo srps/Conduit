@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: superseded (owner, 2026-10-24, #186 canonical writer-root checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: 0028
@@ -139,6 +139,8 @@ by the link, not its target. A store that writes a link-named file must write th
 resolved `path`, as the verification note records.
 
 The verified runtime-file replacement writes only the resolved `StateRootFile.path`. A symbolic-link config is therefore written at its target, and the link is kept. It refuses any role other than the runtime configuration, and any path outside the leased root, before I/O. The evidence is in [the verification note](../archive/verification-runtime-file-replacement-2026-10-24.md), with no change to the root rules above.
+
+Completed (2026-12-14 audit, #369): what this record set out to do is done under its successor 0028. [`StateRootBootstrap`](../../Sources/PlatformMac/StateRootSession.swift) resolves the root and takes its lease before any migration or recovery in the app and [`ConduitDaemon`](../../Sources/ConduitDaemon/ConduitDaemon.swift); an outside `--config` with a separate root is refused before any write ([`RuntimeStartupOwnershipTests.swift`](../../Tests/ConduitTests/RuntimeStartupOwnershipTests.swift), `testSplitRootRefusesAnOutsideConfigurationBeforeAnyWrite`). The configuration store, sidecar migration and platform journal all write the session's resolved paths, through the store and workflow that [`RuntimeHost.open`](../../Sources/ConduitRuntime/RuntimeHost.swift) builds (#244, then the app's adoption in #258). 0028 replaced this record's custom in-root names with fixed ones; installed-version handoff and deployment-storage behavior are validation items there.
 
 ## Open questions
 

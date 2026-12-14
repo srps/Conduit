@@ -126,6 +126,14 @@ remain separate from identity checks; this changes no writable-layout decision.
 
 The startup handoff correction for [#237](https://github.com/srps/Conduit/issues/237) restores a synchronous GUI entry while keeping actual bootstrap effects on `PlatformWork`, before AppState composition. Real built-entry busy/name/root refusal probes preserve original bytes, and a separate FakeMachine dev launch delivers the background file-log failure and a network-path callback. The prior window-only smoke missed the async-main starvation. See [the scoped startup handoff evidence](../archive/verification-gui-startup-handoff-2026-10-25.md). This does not complete store/workflow adoption, bounded shutdown or installed-version handoff.
 
+Remaining (2026-12-14 audit, #369): the configuration files are now written through the
+session's conditional replacement in [`ConfigurationStore.swift`](../../Sources/ConduitRuntime/ConfigurationStore.swift),
+and the app composes the shared host (#258). The platform recovery journal still writes
+its file directly in [`PlatformStateJournal.swift`](../../Sources/PlatformMac/PlatformStateJournal.swift),
+not through the session's guarded writer, and installed-version handoff to a production
+owner is not built. Both belong to the production ownership work in
+[#48](https://github.com/srps/Conduit/issues/48).
+
 ## Open questions
 
 Revisit only for a demonstrated writable layout/sharing workflow that one

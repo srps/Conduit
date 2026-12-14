@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: superseded (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: 0031
@@ -87,6 +87,8 @@ At the extraction checkpoint, AppState adoption, the in-memory client/stream eng
 
 Does not prove: production daemon ownership, real-session auth/PAC behavior or
 machine-side concurrency safety.
+
+Completed (2026-12-14 audit, #369): PR #258 finished the open parts, as its successor [0031](0031-incremental-runtime-development-single-activation.md) records. [`AppComposition`](../../Sources/Conduit/App/AppComposition.swift) opens the shared [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift), AppState holds only the framed clients, and its duplicate lifecycle, reconciler and writer paths are deleted. The whole control-owner cluster runs on [`RuntimeActor`](../../Sources/ProxyKernel/Abstractions/RuntimeActor.swift); [`RuntimeActorPlacementTests`](../../Tests/ConduitTests/RuntimeActorPlacementTests.swift) and [`RuntimeActorFairnessTests`](../../Tests/ConduitTests/RuntimeActorFairnessTests.swift) cover placement and Status/Stop responsiveness under load. In [`Package.swift`](../../Package.swift), `ConduitUpdater` depends only on `ConduitShared`, `PlatformMac` and Sparkle, and `ConduitShared` has no first-party dependency. Production daemon ownership stays with [0002](0002-daemon-first-ownership.md) and #48.
 
 ## Open questions
 

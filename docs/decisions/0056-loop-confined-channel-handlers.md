@@ -66,6 +66,10 @@ Unit 1 is in progress:
 
 Units 2 to 8 remain.
 
+Remaining (2026-12-14 audit, #369): unit 1 landed in PR #358 (commit c11ba1bd and the gate commits), with the canary in
+[`HandlerIsolationCanary.swift`](../../Sources/ProxyKernel/Support/HandlerIsolationCanary.swift). Units 2 to 8 have not: the gate's
+`UNCONVERTED_HANDLERS` still lists 19 handlers in 12 kernel files and `UNSAFE_CONTEXT_BINDINGS` 26 bindings in 6. Open issue #361 owns them.
+
 Does not prove: that the remaining conversions are as mechanical as the prototype's reading of the call sites suggests, or that the region-isolation checks the compiler had not reached add no new errors.
 
 ## Open questions

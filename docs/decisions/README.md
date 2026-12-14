@@ -27,7 +27,7 @@ Each record carries three statuses, because merged does not mean it works:
 | [0001](0001-one-runtime-host.md) | One runtime host for the app and the daemon | superseded | planned | none |
 | [0002](0002-daemon-first-ownership.md) | Daemon-first runtime ownership | accepted | partial | pending |
 | [0003](0003-thin-appstate-harness.md) | Thin AppState harness over FakeMachine | accepted | implemented | none |
-| [0004](0004-staged-host-policy-sharing.md) | Share app and daemon platform policy piece by piece | superseded | partial | none |
+| [0004](0004-staged-host-policy-sharing.md) | Share app and daemon platform policy piece by piece | superseded | implemented | none |
 | [0005](0005-kernel-import-fence.md) | Kernel import fence, Linux paused | accepted | implemented | none |
 | [0006](0006-module-boundaries.md) | Module boundaries for the helper, shared contracts, Keychain codec, spool and paths | accepted | partial | none |
 | [0007](0007-kernel-file-split-first.md) | Split large kernel files before any target split | accepted | planned | none |
@@ -36,30 +36,30 @@ Each record carries three statuses, because merged does not mean it works:
 | [0010](0010-self-update.md) | Self-update with a nested Sparkle updater | accepted | implemented | pending |
 | [0011](0011-vpn-path-based-socket-sweeps.md) | Path-based socket sweeps for VPN transitions | accepted | implemented | pending |
 | [0012](0012-commit-attribution.md) | Optional attribution trailers, no session URLs | accepted | implemented | none |
-| [0013](0013-runtime-module-isolation.md) | Shared runtime modules and control isolation | superseded | partial | none |
-| [0014](0014-runtime-client-stream.md) | Async runtime client and bounded observation contract | accepted | partial | none |
-| [0015](0015-save-before-apply.md) | Save durable intent before apply, with Stop and Quit exceptions | accepted | partial | none |
+| [0013](0013-runtime-module-isolation.md) | Shared runtime modules and control isolation | superseded | implemented | none |
+| [0014](0014-runtime-client-stream.md) | Async runtime client and bounded observation contract | accepted | implemented | none |
+| [0015](0015-save-before-apply.md) | Save durable intent before apply, with Stop and Quit exceptions | accepted | implemented | none |
 | [0016](0016-isolated-development-bundle.md) | Isolated ad-hoc development app bundle | accepted | implemented | passed |
-| [0017](0017-exclusive-state-directory-writer.md) | Exclusive writer authority per state directory | accepted | partial | none |
-| [0018](0018-private-configuration-request.md) | Private configuration request with frozen explicit values | accepted | partial | none |
+| [0017](0017-exclusive-state-directory-writer.md) | Exclusive writer authority per state directory | accepted | implemented | none |
+| [0018](0018-private-configuration-request.md) | Private configuration request with frozen explicit values | accepted | implemented | none |
 | [0019](0019-private-configuration-frame-budget.md) | One private configuration frame capped at eight MiB | superseded | partial | none |
-| [0020](0020-canonical-runtime-writer-root.md) | Keep runtime persistence within one canonical writer root | superseded | partial | none |
+| [0020](0020-canonical-runtime-writer-root.md) | Keep runtime persistence within one canonical writer root | superseded | implemented | none |
 | [0021](0021-bounded-configuration-at-all-boundaries.md) | Bound configuration resources at update and startup boundaries | accepted | partial | none |
-| [0022](0022-configuration-identity-path-and-host-bounds.md) | Complete identity, path and host configuration bounds | accepted | partial | none |
-| [0023](0023-exact-schema-two-persistence.md) | Keep schema two and refuse inexact committed durations | accepted | partial | none |
+| [0022](0022-configuration-identity-path-and-host-bounds.md) | Complete identity, path and host configuration bounds | accepted | implemented | none |
+| [0023](0023-exact-schema-two-persistence.md) | Keep schema two and refuse inexact committed durations | accepted | implemented | none |
 | [0024](0024-strict-configuration-file-grammar.md) | Strict syntax and Unicode throughout configuration files | accepted | implemented | none |
-| [0025](0025-hold-mixed-configuration-apply.md) | Hold a mixed configuration apply until required inputs verify | accepted | partial | none |
+| [0025](0025-hold-mixed-configuration-apply.md) | Hold a mixed configuration apply until required inputs verify | accepted | implemented | none |
 | [0026](0026-bounded-platform-and-preferences-files.md) | Bound platform and preferences files through the shared file contract | accepted | implemented | none |
-| [0027](0027-refuse-external-configuration-edits.md) | Refuse ordinary saves over changed configuration files | accepted | partial | none |
+| [0027](0027-refuse-external-configuration-edits.md) | Refuse ordinary saves over changed configuration files | accepted | implemented | none |
 | [0028](0028-fixed-writable-state-filenames.md) | Fixed writable state filenames within the canonical root | accepted | partial | none |
-| [0029](0029-bound-runtime-display-text.md) | Bound runtime display text with explicit notices | accepted | partial | none |
-| [0030](0030-ordinary-runtime-reply-frame-cap.md) | Ordinary v2 replies and stream frames capped at 64 KiB | accepted | partial | none |
+| [0029](0029-bound-runtime-display-text.md) | Bound runtime display text with explicit notices | accepted | implemented | none |
+| [0030](0030-ordinary-runtime-reply-frame-cap.md) | Ordinary v2 replies and stream frames capped at 64 KiB | accepted | implemented | none |
 | [0031](0031-incremental-runtime-development-single-activation.md) | Incremental runtime development with one AppState activation | accepted | implemented | passed |
-| [0032](0032-explicit-reload-and-reconcile.md) | Explicit configuration reload adopts and reconciles eligible changes | accepted | partial | none |
+| [0032](0032-explicit-reload-and-reconcile.md) | Explicit configuration reload adopts and reconciles eligible changes | accepted | implemented | none |
 | [0033](0033-headless-real-host-simulation.md) | Headless real-host simulation with explicit effect injection | accepted | implemented | none |
-| [0034](0034-private-editor-reply-frame-cap.md) | Complete private editor replies capped at eight MiB | accepted | partial | none |
+| [0034](0034-private-editor-reply-frame-cap.md) | Complete private editor replies capped at eight MiB | accepted | implemented | none |
 | [0035](0035-whole-request-lifecycle-validation.md) | Validate combined editor lifecycle intent as one request | accepted | partial | none |
-| [0036](0036-conditional-dns-activation.md) | Explicit host-checked conditional DNS activation | accepted | partial | none |
+| [0036](0036-conditional-dns-activation.md) | Explicit host-checked conditional DNS activation | accepted | implemented | none |
 | [0037](0037-saved-command-preparation-capture.md) | Capture saved command input once at preparation | accepted | implemented | passed |
 | [0038](0038-bounded-runtime-collection-capture.md) | Bound complete runtime collection captures independently of live connections | accepted | implemented | none |
 | [0039](0039-total-app-quit-budget.md) | Bound the in-process app's complete Quit wait to ten seconds | accepted | implemented | passed |

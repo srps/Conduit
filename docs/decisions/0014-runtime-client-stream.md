@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -120,6 +120,8 @@ No summary or endpoint enters the new typed payload. The same
 adds saved Start receipts, admitted helper observations, credential cache
 invalidation and injected, coalesced wake observation. It records the focused,
 workflow and actual-adapter evidence separately from AppState activation.
+
+Completed (2026-12-14 audit, #369): PR #258 adopted the contract in the app. AppState sends commands through the framed clients composed in [`AppComposition`](../../Sources/Conduit/App/AppComposition.swift), and [`RuntimeObserver`](../../Sources/Conduit/App/RuntimeObserver.swift) consumes the bounded live subscription with bounded resubscription. The measured queue, retention and frame values are one shipping profile in [`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift), checked by [`RuntimeServiceShippingProfileTests`](../../Tests/ConduitTests/RuntimeServiceShippingProfileTests.swift) and [`RuntimeServiceProfilePressureTests`](../../Tests/ConduitTests/RuntimeServiceProfilePressureTests.swift). The decision excludes a production v2 socket from this slice; that socket and separate command and observation connections belong to the daemon transport under [0002](0002-daemon-first-ownership.md) and #48.
 
 ## Open questions
 

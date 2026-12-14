@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -124,6 +124,8 @@ records failing witnesses, executed mutations and remaining checks. Neither esta
 The [shared module owner checkpoint](../archive/verification-runtime-module-owner-2026-10-27.md) now uses that sole store for module Starts and owed DNS Stop saves. [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) preserves a disable displaced by an unverified Start, fulfils it through matching verified writes and retains a newer Stop over late completion. [`Actual-host tests`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift) and strict source mutations cover these cases. The reserved final editor flush and AppState writer deletion remain incomplete.
 
 The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) adds [`RuntimeClientQuit`](../../Sources/ConduitShared/PrivateConfiguration/RuntimeClientQuit.swift), request-bound final saves and causal DNS-disable write facts over the same store. Logical deadline and physical cleanup remain distinct. AppState's old writers remain until its single activation; current focused verification is not release acceptance.
+
+Completed (2026-12-14 audit, #369): PR #258 deleted AppState's own writers, so [`ConfigurationStore`](../../Sources/ConduitRuntime/ConfigurationStore.swift) under [`RuntimeConfigurationWorkflow`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) is the one ordered writer, and AppState saves through the editor client. Stop sets its fence before its acknowledgement and saves the disable afterwards ([`RuntimeServiceWorkTests`](../../Tests/ConduitTests/RuntimeServiceWorkTests.swift), [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift), [`ConfigurationWorkflowAdmissionTests`](../../Tests/ConduitTests/ConfigurationWorkflowAdmissionTests.swift)). Quit fences the runtime and flushes the final edit save within the total budget of [0039](0039-total-app-quit-budget.md) ([`RuntimeQuitFlush`](../../Sources/ConduitRuntime/RuntimeQuitFlush.swift), [`AppStateHarnessTests`](../../Tests/ConduitTests/AppStateHarnessTests.swift)). Cross-process exclusion is the lease of [0017](0017-exclusive-state-directory-writer.md). Daemon-mode Quit, which only disconnects, follows the daemon client under #48.
 
 ## Open questions
 

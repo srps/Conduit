@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 writer-authority checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -109,6 +109,8 @@ coverage. [Verification and limits](../archive/verification-protected-log-2026-1
 This does not establish complete non-owning-tool coverage or production shutdown.
 
 The startup handoff correction for [#237](https://github.com/srps/Conduit/issues/237) restores a synchronous GUI entry while keeping actual bootstrap effects on `PlatformWork`, before AppState composition. Real built-entry busy/name/root refusal probes preserve original bytes, and a separate FakeMachine dev launch delivers the background file-log failure and a network-path callback. The prior window-only smoke missed the async-main starvation. See [the scoped startup handoff evidence](../archive/verification-gui-startup-handoff-2026-10-25.md). This does not complete store/workflow adoption, bounded shutdown or installed-version handoff.
+
+Completed (2026-12-14 audit, #369): the store and workflow adoption that remained open is done. [`RuntimeHost.open`](../../Sources/ConduitRuntime/RuntimeHost.swift) builds the one [`ConfigurationStore`](../../Sources/ConduitRuntime/ConfigurationStore.swift) and [`RuntimeConfigurationWorkflow`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) over the held `StateRootSession`, and its platform journal uses the session's resolved environment, so configuration, platform-preference and journal writers all run under the one lease (#244). The app ([`AppState.swift`](../../Sources/Conduit/App/AppState.swift)) and [`ConduitDaemon`](../../Sources/ConduitDaemon/ConduitDaemon.swift) both open that host after `StateRootBootstrap`, and the app's old writers and second host were removed when the single activation landed (#254, #258, decision 0031). Stop fencing and a started write that outlives Stop are covered in [`ConfigurationWorkflowPhaseTests.swift`](../../Tests/ConduitTests/ConfigurationWorkflowPhaseTests.swift). `pm-proxy`, `pm-dns` and `pm-tunnel` still take no lease; they write no configuration, platform-preference or journal file, and 0020 and 0028 keep them as read-only inputs.
 
 ## Open questions
 

@@ -2,7 +2,7 @@
 
 - Date: 2026-10-26
 - Decision: accepted (owner, 2026-10-26, #186)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -83,7 +83,7 @@ implements the host-side rule in
 [`Actual-host reference/model and ordering tests`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift)
 and [executed guard mutations](../experiments/runtime-module-guards/README.md)
 cover the selected authority and freshness rules. The client integration follows below; AppState activation remains open.
-Does not prove: actual framed-client/private-editor adoption, AppState activation, RuntimeActor isolation, production service-profile selection or release readiness.
+Does not prove: installed-app behavior or release readiness.
 
 The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) carries the exact client-observed DNS revision through ordinary Restart and the private Start's conditional DNS slot. [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift) uses the same host lifecycle primitive and reports its companion result separately. It adds no DNS-enable write or fence-clearing shortcut. Complete-source review and AppState activation remain open.
 
@@ -94,6 +94,15 @@ adds an unshipped v2 saved Start through the same admission, preparation and
 settlement primitive. It does not add launch auto-start, alter v1/the daemon CLI
 or make a private Start follow saved input. The original conditional DNS policy
 and exact companion precondition remain unchanged.
+
+Completed (2026-12-14 audit, #369): PR #258 activated AppState over the shared host. The app's proxy Start and menu Restart in
+[`AppState`](../../Sources/Conduit/App/AppState.swift) send the observed DNS revision as the conditional companion, through the same host
+primitive as the private Start's slot. [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift)
+cover the companion starting configured DNS from the same pair, the typed no-op for disabled, running or fenced DNS, a moved revision
+refused whole, and a failed DNS bind that leaves the proxy up; [`AppStateActivationParityTests`](../../Tests/ConduitTests/AppStateActivationParityTests.swift)
+cover a Restart overtaken by a Stop. The `runtime-host-effects` pm-sim scenario
+([`RuntimeHostEffectsScenarios.swift`](../../Sources/pm-sim/RuntimeHostEffectsScenarios.swift)) exercises the companion and its fence on the
+actual host. The production service profile is [`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift).
 
 ## Open questions
 

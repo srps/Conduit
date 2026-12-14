@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 external-file edit checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -140,11 +140,20 @@ Evidence is separate by kind, and each kind covers only what it names:
 
 Counts, seeds and limits are in [the verification note](../archive/verification-configuration-store-2026-10-25.md).
 
+Completed (2026-12-14 audit, #369): the app's saves now reach this store only as private
+updates through [`RuntimeEditorSession.swift`](../../Sources/Conduit/App/RuntimeEditorSession.swift)
+and the shared host (#254, #258); `pm-proxy` only reads its configuration
+([`PMProxy.swift`](../../Sources/pm-proxy/PMProxy.swift)). [`AppStateActivationParityTests.swift`](../../Tests/ConduitTests/AppStateActivationParityTests.swift)
+(`testAnExternalEditRefusesTheSaveAndAnExplicitReloadRecovers`) asserts an external edit
+refuses the app's save with its bytes kept, and that an explicit reload recovers. A
+Stop proceeds when its disable cannot be saved
+([`RuntimeHostInteractiveTests.swift`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift),
+`testABusyStoreHoldsTheOwedDisableWithItsTypedStopCauseAndKeepsTheFence`), and the
+mixed-apply hold is 0025's.
+
 Does not prove: a nonparticipating editor racing after the check (the check is not
 compare-and-swap), including a sidecar changed between the preservation check and the
-runtime replacement, power-loss durability, cross-process exclusion, the Stop, Quit or
-incarnation fences, or the mixed-apply hold of 0025. The daemon now consumes this store through the shared workflow (PR244); AppState and `pm-proxy` do not.
-The private client and app writer convergence remain open. Owner validation is none.
+runtime replacement, power-loss durability, or cross-process exclusion. Owner validation is none.
 
 ## Open questions
 
