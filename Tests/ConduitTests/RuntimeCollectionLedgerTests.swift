@@ -394,7 +394,8 @@ final class RuntimeCollectionLedgerTests: XCTestCase {
     @RuntimeActor func testACountMismatchIsAnOwnerInvariantFaultWithNoPartialCaptureAndPreservedRetention() async throws {
         let harness = try RuntimeServiceHarness(limits: try RuntimeServiceFixtures.limits())
         try publish(harness, revision: 1, hosts: ["a"])
-        _ = await page(harness)
+        let held = await page(harness)
+        guard case .rows(_, _, _, .current) = held else { return XCTFail("revision 1 is captured before revision 2 is published, got \(held)") }
         let heldBytes = harness.core.collectionRetention(kind).retainedBytes
         try publish(harness, revision: 2, hosts: ["x", "y"])
         harness.owner.projectionOverride = { _, _ in

@@ -19,11 +19,13 @@ final class ObserverDeliveriesTests: XCTestCase {
 
     /// The delivery is counted when `deliver` returns, before its task has
     /// run, so a `drain()` that follows straight away cannot slip past it.
-    func testDrainWaitsForADeliveryThatHasNotStartedYet() async {
+    /// The test holds the owner until it drains, so the delivery cannot start first.
+    @RuntimeActor func testDrainWaitsForADeliveryThatHasNotStartedYet() async {
         let deliveries = ObserverDeliveries()
         let ran = NIOLockedValueBox(false)
 
         deliveries.deliver { ran.withLockedValue { $0 = true } }
+        XCTAssertFalse(ran.withLockedValue { $0 }, "the delivery runs on the owner, which this test holds")
         XCTAssertEqual(deliveries.inFlightCount, 1)
         await deliveries.drain()
 

@@ -47,9 +47,9 @@ final class SnapshotCoalescingTests: XCTestCase {
             orchestrator.triggerCoalescedSnapshotEmitForTesting()
         }
 
-        // Wait past the 100ms coalesce window plus generous slack for the
-        // dispatch timer to fire and its flush to hop to the owner.
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { counter.withLockedValue { $0 } - initial >= 1 }
+        // Past one more 100 ms window: nothing further fires on its own.
+        try await Task.sleep(for: .milliseconds(150))
 
         let total = counter.withLockedValue { $0 }
         let coalesced = total - initial
@@ -106,7 +106,9 @@ final class SnapshotCoalescingTests: XCTestCase {
         // After the immediate emission, no timer is pending.
 
         orchestrator.triggerCoalescedSnapshotEmitForTesting()
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { counter.withLockedValue { $0 } - initial >= 2 }
+        // Past one more 100 ms window: nothing further fires on its own.
+        try await Task.sleep(for: .milliseconds(150))
 
         let total = counter.withLockedValue { $0 }
         let net = total - initial
@@ -169,7 +171,9 @@ final class SnapshotCoalescingTests: XCTestCase {
             orchestrator.triggerCoalescedSnapshotEmitForTesting()
         }
 
-        try await Task.sleep(for: .milliseconds(250))
+        try await waitUntil { counter.withLockedValue { $0 } - initial >= 2 }
+        // Past one more 100 ms window: nothing further fires on its own.
+        try await Task.sleep(for: .milliseconds(150))
 
         let total = counter.withLockedValue { $0 }
         let net = total - initial

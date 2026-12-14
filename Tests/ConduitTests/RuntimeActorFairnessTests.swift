@@ -585,7 +585,7 @@ final class RuntimeActorFairnessTests: XCTestCase {
         try Self.publish(harness, revision: 1, hosts: ["a.example"])
         let request = ControlPageRequest(expectedIncarnation: Self.flightIncarnation, collection: .tunnelDNSHosts)
         guard case .awaitingCapture(let ended) = harness.core.pageSource(request) else { return XCTFail("the first flight started") }
-        let completed = await awaitState { harness.scheduling.pendingCount > 0 }
+        let completed = await harness.scheduling.hopQueued()
         XCTAssertTrue(completed)
         harness.scheduling.drainAll()
         XCTAssertNil(harness.core.captureFlightWaitCount, "the first flight ended")
@@ -593,7 +593,7 @@ final class RuntimeActorFairnessTests: XCTestCase {
         guard case .awaitingCapture(let current) = harness.core.pageSource(request) else { return XCTFail("a new flight started") }
         harness.core.releaseCaptureWait(ended.token)
         XCTAssertEqual(harness.core.captureFlightWaitCount, 1, "the ended flight's late cleanup left the new flight's wait")
-        let next = await awaitState { harness.scheduling.pendingCount > 0 }
+        let next = await harness.scheduling.hopQueued()
         XCTAssertTrue(next)
         harness.scheduling.drainAll()
         guard case .rows(let revision, _, _, .current) = harness.core.pageSource(request, resuming: current) else {
