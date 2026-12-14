@@ -84,6 +84,7 @@ COVERED = [
     "Sources/PlatformMac/PlatformWork.swift",
     "Sources/PlatformMac/ObserverDeliveries.swift",
     "Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift",
+    "Sources/ConduitRuntime/RuntimeHostWake.swift",
 ]
 MODEL = ["formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/check.py",
          ".claude/skills/vpn-detection-model/"]
@@ -144,8 +145,8 @@ OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, 
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
 SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPublishedAfterStop",
-          "WakeRecoversOnlyWhenSeeing", "SweepsNotHeldWhenDefinite", "OrchestratorAfterEntryFiles",
-          "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession"]
+          "OrchestratorOnlyFromReadings", "SweepsNotHeldWhenDefinite", "OrchestratorAfterEntryFiles",
+          "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession", "PromptRead"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
 OVERRIDE_SAFETY = ["TypeOK", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
                    "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn"]
@@ -157,12 +158,17 @@ TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
 # each adds one more kind of trouble, because all of them at once is more states than a CI
 # run affords.
 BASE = dict(MaxStarts=2, MaxProxyStops=1, MaxTunnelDrops=1, MaxSilentChanges=0, MaxStoreBreaks=1, MaxCancelFailures=0,
-            MaxHelperOutages=0, MaxCallbackRestarts=0, MaxSystemWakes=0, WithOrchestrator="FALSE")
+            MaxHelperOutages=0, MaxCallbackRestarts=0, MaxPrompts=0, WithOrchestrator="FALSE")
 CORE = dict(BASE, MaxCancelFailures=1, MaxCallbackRestarts=1)
-# Here the one tunnel change is the one whose notification is lost.
-LOST_NOTIFICATION = dict(BASE, MaxTunnelDrops=0, MaxSilentChanges=1)
+# Here the one tunnel change is the one whose notification is lost, and the host may ask for a reading
+# (a wake or a settled path change, U5) that finds it.
+LOST_NOTIFICATION = dict(BASE, MaxTunnelDrops=0, MaxSilentChanges=1, MaxPrompts=1)
 HELPER = dict(BASE, MaxHelperOutages=1)
-ORCHESTRATOR = dict(BASE, WithOrchestrator="TRUE", MaxSystemWakes=1)
+ORCHESTRATOR = dict(BASE, WithOrchestrator="TRUE")
+# A request for a reading carried through to the orchestrator: an unnotified change and two requests,
+# so two can share one queued reading, beside a Stop of the proxy alone. No notified drop or store
+# outage, so it stays small.
+ORCHESTRATOR_PROMPTS = dict(ORCHESTRATOR, MaxTunnelDrops=0, MaxSilentChanges=1, MaxStoreBreaks=0, MaxPrompts=2)
 SAFETY_BOUNDS = BASE
 LIVENESS_BOUNDS = BASE
 
@@ -221,6 +227,7 @@ CHECKS = [
     # costliest interleavings: one Start by default, two with `--full`.
     Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER),
     Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY, shard="orchestrator"),
+    Check("orchestrator-prompts", ORCHESTRATOR_PROMPTS, invariants=SAFETY, shard="orchestrator"),
     Check("liveness", LIVENESS_BOUNDS, invariants=["TypeOK"], properties=LIVENESS),
     # By default one Start and no store outage. `--full` adds the store outage: the repair must
     # then remove the files while the proxy runs and the gate stays .unknown.
@@ -343,10 +350,19 @@ MUTANTS = [
            "RuntimeHost.handleVPNStateChange: the gate takes every report, without splitDNSGateOrder.admit (#155)",
            [("GateAdmitsAt(r, applied) == r.seq > applied", "GateAdmitsAt(r, applied) == TRUE")],
            "GateFollowsLastPublished"),
-    Mutant("wake-recovers-blind",
-           "ProxyOrchestrator.handleSystemWake: `!vpn.blind` dropped from the recovery guard",
-           [("WakeSeesStore == ~orch.blind", "WakeSeesStore == TRUE")],
-           "WakeRecoversOnlyWhenSeeing", check="safety-orchestrator"),
+    Mutant("u5-wake-guesses-connected",
+           "ProxyOrchestrator.handleSystemWake: put back recoverStaleReassertingAfterWake, which wrote `.connected` over a "
+           "stale `.reasserting` when the upstream answered while the monitor could read (before U5, #314)",
+           [("    /\\ orch' = orch\n",
+             "    /\\ orch' = IF host.started /\\ orch.definite = \"reasserting\" /\\ ~orch.blind\n"
+             "              THEN [orch EXCEPT !.definite = \"connected\", !.sweeps = \"running\"] ELSE orch\n")],
+           "OrchestratorOnlyFromReadings", check="orchestrator-prompts"),
+    Mutant("u5-prompt-reads-nothing",
+           "VPNStatusMonitor.requestReconcile: returns without queuing `attempt`, so a wake or a settled path change "
+           "leaves the verdict to the next notification or the 60 s audit (#314)",
+           [("              ELSE Append(monQ, [kind |-> \"prompt\", gen |-> lc.generation, cur |-> FALSE])\n",
+             "              ELSE monQ\n")],
+           "PromptRead", check="lost-notification"),
     Mutant("blinded-keeps-sweeps",
            "VPNReactionHistory.record: `wasBlind ||` dropped from the confirmed guard, so the same definite "
            "verdict after a blind reading returns nil and the held sweeps never resume",

@@ -22,12 +22,15 @@ struct SystemWakeDeliveries: Sendable {
 
 /// System wake. The host observes wake from open until the quit: a module Stop, even one that leaves every module down, keeps
 /// observing, and only the quit's fence stops it (`admitQuit`). The app names the workspace adapter; the daemon names the inert one. A
-/// wake adds no event of its own and schedules no retry; each repair it asks for keeps its own guard.
+/// wake adds no event of its own beyond the VPN monitor's `vpn.reconcile_requested` and schedules no retry; each repair it asks for
+/// keeps its own guard.
 extension RuntimeHost {
-    /// Called once, from `init`. The callback runs on the source's thread and only hands each repair to its coalescer, which hops onto the
-    /// owner through `deliveries`, in order with the other observers.
+    /// Called once, from `init`. The callback runs on the source's thread. It first asks the VPN monitor for a reading, which the monitor
+    /// ignores while stopped, then hands each repair to its coalescer, which hops onto the owner through `deliveries`, in order with the
+    /// other observers.
     func startWakeObserver() {
-        systemWakeObserver.start(onWake: { [weak self, deliveries, wakeDeliveries] in
+        systemWakeObserver.start(onWake: { [weak self, deliveries, wakeDeliveries, vpnStatusMonitor] in
+            vpnStatusMonitor.requestReconcile(.systemWake)
             wakeDeliveries.systemProxy.deliver(using: deliveries) { await self?.repairAfterWake(.systemProxy) }
             wakeDeliveries.kernel.deliver(using: deliveries) { await self?.repairAfterWake(.kernel) }
             wakeDeliveries.systemDNS.deliver(using: deliveries) { await self?.repairAfterWake(.systemDNS) }

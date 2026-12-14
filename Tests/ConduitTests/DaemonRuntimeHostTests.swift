@@ -2754,6 +2754,58 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertEqual(events.filter { $0 == "vpn.connected" }.count, 1, "only the first connect is one: \(events)")
     }
 
+    /// #314: with the client listener stopped and the monitor kept running, a wake asks the monitor for a reading. The reading that
+    /// finds the VPN back ends the stale flap, which closes the tunnel pool's breakers; the wake itself guesses nothing.
+    @RuntimeActor func testAWakeWithTheListenerStoppedEndsAStaleFlapThroughTheMonitorsReading() async throws {
+        var config = GenericDefaults.shared.makeConfig()
+        config.localPort = 0
+        config.dnsForwarderPort = 0
+        config.dnsForwarderEnabled = true
+        config.circuitBreakerWindowSeconds = 0
+        config.upstreams = [UpstreamProxy(name: "Synthetic", host: "127.0.0.1", port: try await releasedLoopbackPort(), priority: 0)]
+        config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["192.0.2.53"])]
+        harness = try DaemonHarness(config: config, platformConfig: PlatformIntegrationConfig(manageDNSResolvers: true))
+        let host = try await harness.makeHost()
+        await host.awaitLaunchRecovery()
+        try await host.startRuntime()
+        await host.deliveries.drain()
+        let pool = host.orchestrator.tunnelConnectionPool
+        await pool.failTunnels(through: config.upstreams[0], count: config.circuitFailureThreshold)
+        harness.vpn.emit(.reasserting)
+        await host.deliveries.drain()
+        _ = await host.stopProxy()
+        await host.deliveries.drain()
+        XCTAssertEqual(host.orchestrator.snapshot.runtimeStatus.state, .stopped, "precondition: the listener is stopped")
+        XCTAssertEqual(host.orchestrator.snapshot.vpnState, .reasserting)
+
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(harness.vpn.reconcileRequests.last, .systemWake)
+        XCTAssertEqual(host.orchestrator.snapshot.vpnState, .reasserting, "a reading that delivers nothing leaves the flap")
+        XCTAssertEqual(pool.upstreamStatuses().map(\.circuitState), [.open])
+
+        harness.vpn.reconciledState = .connected
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(host.orchestrator.snapshot.vpnState, .connected)
+        XCTAssertEqual(pool.upstreamStatuses().map(\.circuitState), [.closed])
+        await host.stopRuntime()
+    }
+
+    /// A settled path change asks the VPN monitor for a reading before the path's own refresh.
+    @RuntimeActor func testASettledPathChangeAsksTheVPNMonitorForAReading() async throws {
+        let host = try await launch(platform: PlatformIntegrationConfig())
+        await host.awaitLaunchRecovery()
+        try await host.startRuntime()
+        let before = harness.vpn.reconcileRequests.count
+
+        harness.pathObserver.emit(Self.wifi(gateway: "192.0.2.1"))
+        await host.deliveries.drain()
+        try await until("the settled path asked for a reading") { self.harness.vpn.reconcileRequests.count == before + 1 }
+        XCTAssertEqual(harness.vpn.reconcileRequests.last, .networkPath)
+        await host.stopRuntime()
+    }
+
     // MARK: - System wake (twin of `AppState.handleSystemWake`)
 
     /// How many times the kernel's wake path ran: it records one DNS transport reset for each, before it awaits anything.

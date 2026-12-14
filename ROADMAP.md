@@ -84,9 +84,7 @@ follow-ups, each in its own issue; none gates a release:
 5. **Liveness-audit follow-ups:** the direct-connect cache
    ([#196](https://github.com/srps/Conduit/issues/196)), the DNS cache
    generation check and origin-cache clear
-   ([#200](https://github.com/srps/Conduit/issues/200)), and a wake with the
-   client listener stopped ([#314](https://github.com/srps/Conduit/issues/314);
-   the monitor half shipped in 0.7.0).
+   ([#200](https://github.com/srps/Conduit/issues/200)).
 6. **DNS follow-ups:** the Settings toggle for VPN-pushed resolvers (0044 unit
    4, [#290](https://github.com/srps/Conduit/issues/290)); the network
    fingerprint with `dnsFollowVPNResolvers` off

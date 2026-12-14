@@ -26,6 +26,12 @@ package protocol VPNStatusObserving: AnyObject, Sendable {
     /// timers). Idempotent.
     func stop()
 
+    /// Read the tunnels now and deliver the verdict as any reading would. A
+    /// wake or a path change can hide a change no notification reported; the
+    /// verdict comes from a reading, never a guess. Any thread. Does nothing
+    /// while stopped, and a request a stop overtakes reads nothing.
+    func requestReconcile(_ reason: VPNReconcileReason)
+
     /// The utun carrying the observer's current `.connected` verdict, or nil
     /// when the state is anything else or the observer cannot name one.
     /// Consumers read it inside their `onChange` handler, where it describes
@@ -36,6 +42,13 @@ package protocol VPNStatusObserving: AnyObject, Sendable {
     /// Every utun the observer has not declared gone, flapping ones included,
     /// in name order. Read inside `onChange`, like `connectedInterfaceName`.
     var liveInterfaceNames: [String] { get }
+}
+
+/// What asked the VPN observer for a reading outside its own schedule
+/// (`vpn.reconcile_requested reason=`).
+package enum VPNReconcileReason: String, Sendable {
+    case systemWake = "system_wake"
+    case networkPath = "network_path"
 }
 
 extension VPNStatusObserving {
@@ -56,6 +69,8 @@ package final class FakeVPNStatusObserver: VPNStatusObserving, @unchecked Sendab
     private let liveInterfacesBox = NIOLockedValueBox<[String]>([])
     private let primedBox = NIOLockedValueBox<VPNObservedState?>(nil)
     private let deliveredAsStoppedBox = NIOLockedValueBox<VPNObservedState?>(nil)
+    private let requestsBox = NIOLockedValueBox<(count: Int, last: VPNReconcileReason?)>((0, nil))
+    private let reconciledBox = NIOLockedValueBox<VPNObservedState?>(nil)
 
     package init() {}
 
@@ -112,6 +127,23 @@ package final class FakeVPNStatusObserver: VPNStatusObserving, @unchecked Sendab
             onChangeBox.withLockedValue { $0 }?(state)
         }
         startedBox.withLockedValue { $0 = false }
+    }
+
+    /// How many `requestReconcile` calls came while started, and the last one's reason.
+    package var reconcileRequests: (count: Int, last: VPNReconcileReason?) { requestsBox.withLockedValue { $0 } }
+
+    /// The state a `requestReconcile` reads, the way the production monitor
+    /// reads the store when asked. `nil`, the default, reports nothing.
+    package var reconciledState: VPNObservedState? {
+        get { reconciledBox.withLockedValue { $0 } }
+        set { reconciledBox.withLockedValue { $0 = newValue } }
+    }
+
+    package func requestReconcile(_ reason: VPNReconcileReason) {
+        guard startedBox.withLockedValue({ $0 }) else { return }
+        requestsBox.withLockedValue { $0 = ($0.count + 1, reason) }
+        guard let state = reconciledState else { return }
+        onChangeBox.withLockedValue { $0 }?(state)
     }
 
     /// Drive a synthetic state event. Only delivered if `start()` was called and
