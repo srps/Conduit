@@ -865,7 +865,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
     private func refreshInBackgroundIfNeeded(for config: ProxyConfig) {
         // Pre-check only: `startRefresh` claims the slot. Silent, since
         // this runs on every routing decision.
-        let (shouldKickOff, retired) = lock.withLock { () -> (Bool, Bool) in
+        let shouldKickOff = lock.withLock { () -> Bool in
             // A superseded PAC must not keep routing while its replacement
             // loads; routes fall back to the non-PAC behaviour until then.
             let configured = ExactText.same(cachedPACURL, config.pacURL)
@@ -876,10 +876,10 @@ package final class PACRoutingEngine: @unchecked Sendable {
                 routeCacheOrder.removeAll()
                 proxyHosts?.clear()
             }
-            guard runningRefresh == nil else { return (false, retired) }
+            guard runningRefresh == nil else { return false }
             let needsRefresh = jsEvaluator == nil || !configured || refreshExpired(at: lastRefreshAt)
-            guard needsRefresh else { return (false, retired) }
-            return (!ExactText.same(lastAttemptedPACURL, config.pacURL) || backoffRemainingLocked(now: Date()) == nil, retired)
+            guard needsRefresh else { return false }
+            return !ExactText.same(lastAttemptedPACURL, config.pacURL) || backoffRemainingLocked(now: Date()) == nil
         }
 
         guard shouldKickOff else { return }

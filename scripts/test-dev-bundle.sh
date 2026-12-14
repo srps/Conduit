@@ -130,6 +130,8 @@ expect "production identifier" "io.github.srps.Conduit" "$(plist "$prod" CFBundl
 expect "production display name" "Conduit" "$(plist "$prod" CFBundleDisplayName)"
 expect "production update feed kept" "https://github.com/srps/Conduit/releases/latest/download/appcast.xml" "$(plist "$prod" SUFeedURL)"
 expect "production preflight key kept" "1" "$(plist "$prod" ConduitUpdatePreflightVersion)"
+expect "production short version is VERSION" "$version" "$(plist "$prod" CFBundleShortVersionString)"
+expect "a local production build orders below its version's release" "${version}local" "$(plist "$prod" CFBundleVersion)"
 expect "production updater identifier" "io.github.srps.Conduit.Updater" "$(plist "$prod/Contents/Helpers/Conduit Updater.app" CFBundleIdentifier)"
 if [ -x "$prod/Contents/Library/LaunchServices/io.github.srps.Conduit.Helper" ]; then
     ok "production helper keeps its name"
@@ -161,6 +163,7 @@ expect "dev display name" "Conduit Dev" "$(plist "$dev" CFBundleDisplayName)"
 expect "dev bundle name" "Conduit Dev" "$(plist "$dev" CFBundleName)"
 expect "dev executable keeps the product name" "Conduit" "$(plist "$dev" CFBundleExecutable)"
 expect "dev version comes from VERSION, not bumped" "$version" "$(plist "$dev" CFBundleShortVersionString)"
+expect "dev bundle version is a local build's" "${version}local" "$(plist "$dev" CFBundleVersion)"
 expect "dev updater identifier" "io.github.srps.Conduit.dev.Updater" "$(plist "$dev/Contents/Helpers/Conduit Updater.app" CFBundleIdentifier)"
 expect "dev has no update feed" "" "$(plist "$dev" SUFeedURL)"
 expect "dev has no update key" "" "$(plist "$dev" SUPublicEDKey)"
@@ -197,6 +200,39 @@ if grep -q -- 'check-third-party-notices' "$calls"; then
     ok "dev bundles keep the third-party notice check"
 else
     bad "dev build skipped the third-party notice check"
+fi
+
+# Only the published package carries VERSION as its bundle version; a shared
+# test build is a local build.
+for flags in "--share" "--share --published"; do
+    clean_products
+    read -r -a args <<<"$flags"
+    run_bundle "${args[@]}"
+    shared="$fixture/.build/share/Conduit.app"
+    want="${version}local"
+    if [ "$flags" = "--share --published" ]; then want="$version"; fi
+    if [ "$rc" -eq 0 ] && [ -d "$shared" ]; then
+        expect "$flags bundle version" "$want" "$(plist "$shared" CFBundleVersion)"
+        expect "$flags updater bundle version" "$want" "$(plist "$shared/Contents/Helpers/Conduit Updater.app" CFBundleVersion)"
+        expect "$flags short version" "$version" "$(plist "$shared" CFBundleShortVersionString)"
+    else
+        bad "$flags build (exit $rc): $out"
+    fi
+done
+for combo in "--published" "--release --published" "--published --install"; do
+    clean_products
+    read -r -a flags <<<"$combo"
+    run_bundle "${flags[@]}"
+    if [ "$rc" -ne 0 ] && [[ "$out" == *"--published marks the package"* ]] && [ ! -s "$calls" ]; then
+        ok "refused before any effect: $combo"
+    else
+        bad "$combo (exit $rc): $out; calls: $(cat "$calls")"
+    fi
+done
+if grep -q -- '--share --published' "$repo/scripts/package-release.sh"; then
+    ok "package-release.sh builds the published package"
+else
+    bad "scripts/package-release.sh no longer passes --share --published to bundle-app.sh"
 fi
 
 # Build-time flags that conflict with --dev are refused before anything runs.

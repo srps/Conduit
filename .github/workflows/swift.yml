@@ -82,6 +82,8 @@ jobs:
       run: bash ./scripts/test-probe-network.sh
     - name: Dev bundle packaging (stand-in tools, nothing signed or installed)
       run: bash ./scripts/test-dev-bundle.sh
+    - name: Local builds order below their release for the updater
+      run: zsh ./scripts/test-bundle-version-order.sh
     - name: Signing identity script keeps the key secret
       run: bash ./scripts/test-create-signing-identity.sh
     - name: Self-update end to end (stand-in host, local feed)
@@ -375,8 +377,11 @@ jobs:
     name: vpn-model reference (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # TLC sets the time: about 10 minutes for the default tier's slowest
-    # shard, 80 to 130 for the full tier's on a 4-core runner.
-    timeout-minutes: 180
+    # shard on a 4-core runner. In the full tier (override, helper-faults)
+    # is the slowest, TLC about 80 minutes, then (override, liveness) about
+    # 45 and (detection, rest) about 60; one runner can be 1.5 times slower
+    # than another.
+    timeout-minutes: 240
     concurrency:
       group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-reference-${{ matrix.spec }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

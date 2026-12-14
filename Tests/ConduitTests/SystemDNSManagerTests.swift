@@ -247,7 +247,7 @@ final class SystemDNSManagerTests: XCTestCase {
         )
         try manager.saveCurrentDNS(logger: nil)
         try manager.apply(forwarderPort: 5353, logger: nil)
-        stopDuringProbe.set { try? manager.clear(logger: nil) }
+        stopDuringProbe.set { _ = try? manager.clear(logger: nil) }
 
         XCTAssertEqual(manager.restartRelayIfManaged(forwarderPort: 5353, logger: nil), .notManaged)
     }

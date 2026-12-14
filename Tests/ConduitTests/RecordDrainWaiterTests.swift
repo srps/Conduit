@@ -115,7 +115,7 @@ final class RecordDrainWaiterTests: XCTestCase {
         var waiter: RecordDrainWaiter? = RecordDrainWaiter(
             group: group, onCleanup: { cleaned.signal() }, onTimerReleased: { timerReleased.signal() },
             onRegistered: { registered.signal() })
-        weak var sentinel = waiter
+        weak let sentinel = waiter
         group.enter()
         let waiting = Task { [weak waiter] in await waiter?.drain(until: deadline(in: 10)) }
         XCTAssertEqual(registered.wait(timeout: .now() + 10), .success)
@@ -136,7 +136,7 @@ final class RecordDrainWaiterTests: XCTestCase {
         let cleaned = DispatchSemaphore(value: 0)
         var waiter: RecordDrainWaiter? = RecordDrainWaiter(
             group: group, onCleanup: { cleaned.signal() }, onTimerReleased: { timerReleased.signal() })
-        weak var sentinel = waiter
+        weak let sentinel = waiter
         group.enter()
         let timedOut = await waiter?.drain(until: deadline(in: 0.05))
         XCTAssertEqual(timedOut, .timedOut)
@@ -471,7 +471,7 @@ final class RecordDrainWaiterTests: XCTestCase {
             group: group, timerSlots: 2, onCleanup: { cleaned.signal() },
             onTimerReleased: { timerReleased.signal() }, onRegistered: { registered.signal() },
             sleep: { try await bodies.sleep(until: $0) })
-        weak var sentinel = waiter
+        weak let sentinel = waiter
 
         for _ in 0..<2 {
             group.enter()

@@ -30,12 +30,14 @@ INSTALL=false
 SHARE=false
 DEV=false
 RELEASE=false
+PUBLISHED=false
 for arg in "$@"; do
     case "$arg" in
         --install) INSTALL=true ;;
         --release) BUILD_CONFIG="release"; RELEASE=true ;;
         --share) SHARE=true ;;
         --dev) DEV=true ;;
+        --published) PUBLISHED=true ;;
         *) echo "Unknown argument: $arg" >&2; exit 1 ;;
     esac
 done
@@ -45,6 +47,22 @@ done
 if $DEV && ($INSTALL || $SHARE || $RELEASE); then
     echo "--dev builds $DEV_DISPLAY_NAME.app for local testing; it cannot be combined with --install, --share or --release." >&2
     exit 1
+fi
+
+if $PUBLISHED && ! $SHARE; then
+    echo "--published marks the package scripts/package-release.sh publishes; it needs --share." >&2
+    exit 1
+fi
+# The updater (Sparkle) compares CFBundleVersion. Only the published package
+# carries VERSION itself; every other build appends a letter suffix, which
+# Sparkle orders below the release of the same VERSION and above every
+# earlier one, so a local build is offered its own version's release.
+# Not '-': Sparkle ignores everything from a '-' on, so "0.7.0-local"
+# equals 0.7.0 (scripts/test-bundle-version-order.sh).
+if $PUBLISHED; then
+    BUNDLE_VERSION="$APP_VERSION"
+else
+    BUNDLE_VERSION="${APP_VERSION}local"
 fi
 
 if $SHARE; then
@@ -128,7 +146,7 @@ cat > "$UPDATER_APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
-    <string>$APP_VERSION</string>
+    <string>$BUNDLE_VERSION</string>
     <key>CFBundleShortVersionString</key>
     <string>$APP_VERSION</string>
     <key>LSMinimumSystemVersion</key>
@@ -202,7 +220,7 @@ $PREFLIGHT_KEYS
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
-    <string>$APP_VERSION</string>
+    <string>$BUNDLE_VERSION</string>
     <key>CFBundleShortVersionString</key>
     <string>$APP_VERSION</string>
     <key>CFBundleIconFile</key>

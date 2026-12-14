@@ -44,6 +44,7 @@ The owner authorized the migration: tlx pinned and verified, in `-tlc` mode, on 
 - Pull requests that change no model file wait for tlx alone. Measured times are under Implementation evidence.
 - Pull requests that change a model file also run the TLC reference and two platform jobs. Their wall time stays bounded by TLC, as before, and they cost one macOS and one Linux arm64 job more.
 - The nightly and manual runs add the tlx full tier and the combined shard beside the TLC full tier. The release adds the tlx runs to each TLC shard and the combined shard. A release still waits for TLC.
+- TLC's full tier of the override spec grew to about 140 minutes as one job, and a slower release runner timed it out at 180. The override spec is now three shards, `rest`, `liveness` and `helper-faults`, so its two slowest TLC checks each run in a job of their own, and the release and reference jobs allow 240 minutes. Every release still runs every check on both engines.
 - CI downloads a third-party binary from GitHub on each model job. Only the pinned digests are trusted; the release carries no build attestation (`gh attestation verify` finds none). tlx is a tool, not a `Package.swift` dependency, and nothing it builds ships.
 - tlx compiles generated C with the system `cc` in the background; without one it keeps its JIT, with the same results. Its native-code cache lives in `formal/.tools/tlx-cache` and tlx keeps it under 1 GiB.
 - On a platform without a tlx build, `check.py` runs TLC and says so; the CI jobs name their engine, so a runner image change cannot switch it silently.
@@ -52,7 +53,7 @@ The owner authorized the migration: tlx pinned and verified, in `-tlc` mode, on 
 
 - Each gating job passes only with tlx's verdict for every check and every mutant it selects; a selection that runs nothing fails.
 - Each reference job passes only when both engines give the expected verdicts and agree on them, and on the states and depth of every completed search.
-- `scripts/test-vpn-model-engine.py` runs stand-in checkers through `check.py`'s own code. It fails if a pass without the final statistics or with states left on the queue, a verdict without its exit status, a resource stop, a timeout, a count mismatch, or a mutant caught by another property is accepted. It also fails if a wrong archive or binary digest, or an archive without the binary, is installed. `scripts/test-vpn-model-selection.py` checks the shard partition of each tier, the full-only shard and the reference matrix.
+- `scripts/test-vpn-model-engine.py` runs stand-in checkers through `check.py`'s own code. It fails if a pass without the final statistics or with states left on the queue, a verdict without its exit status, a resource stop, a timeout, a count mismatch, or a mutant caught by another property is accepted. It also fails if a wrong archive or binary digest, or an archive without the binary, is installed. `scripts/test-vpn-model-selection.py` checks the shard partition of each tier, the full-only shard, the reference matrix and that the override spec's two slowest full-tier checks run alone.
 - What would disprove the design: any reference run where the engines disagree, or a mutant that tlx misses and TLC catches.
 
 ## Implementation evidence
@@ -75,6 +76,11 @@ CI on #357, four-core GitHub runners:
 
 - [Pull-request run 48138201983](https://github.com/srps/Conduit/actions/runs/48138201983), default tier: the tlx gating jobs took 33 s (`vpn-model shard (detection, rest)`), 69 s (`(detection, orchestrator)`, `safety-orchestrator` 53 s against TLC's 579 s before this change) and 44 s (`vpn-model (override)`). The reference jobs (10 to 12 minutes, TLC-bound) and the platform jobs on `macos-26` and `ubuntu-24.04-arm` found no difference between the engines.
 - [Manual run 48139986119](https://github.com/srps/Conduit/actions/runs/48139986119), full tier: tlx gated in 1.5 minutes (orchestrator shard), 2.7 (rest), 4.5 (override) and 9 (combined: `liveness-restart-helper-store-outage` 431 s, the same counts as locally, with 85 GB free before `free-runner-disk.sh`). The TLC reference jobs took 11, 60 and 93 minutes. Every one of the 11 checks TLC can finish agreed with tlx on generated and distinct states and depth (for example `override-safety-relay` 361,085,425 generated, 56,293,468 distinct, depth 37: 74 s on tlx, 630 s on TLC). Both engines caught all 41 full-tier mutants with the expected property.
+
+Override shards, after the full tier timed out on a release:
+
+- [Release run 49048871950](https://github.com/srps/Conduit/actions/runs/49048871950): attempt 1 ran TLC about 1.5 times slower than the nightly reference (relay 1272 s, liveness 4037 s against 821 s and 2513 s) and was cancelled at 180 minutes in `override-helper-faults`; attempt 2 passed in 126 minutes. The nightly reference of the override spec as one job took about 140 minutes: TLC 111 s client, 115 s process, 821 s relay, 2513 s liveness, 4637 s helper faults, and tlx about 5 minutes in all.
+- [`formal/vpn-detection/check.py`](../../formal/vpn-detection/check.py) splits the override spec into the `rest`, `liveness` and `helper-faults` shards; at the nightly times its slowest job is about 80 minutes. The release's `vpn-model full` and swift.yml's `vpn-model reference` jobs allow 240 minutes.
 
 Does not prove: that tlx and TLC agree beyond the checks and mutants run here, or on a model change still to come; the timings of a runner image other than the one measured; that the Swift code matches the models (their skills' coverage records do that).
 

@@ -144,10 +144,8 @@ package enum ConfigValidationError: Error, LocalizedError, Sendable {
             let message = "\(Self.fieldPath(field)): the remote host is not a host name or IP address, which a proxied tunnel needs for its CONNECT."
             do {
                 try DomainNameSyntax.validate(TunnelDefinition.hostNameForValidation(value))
-            } catch let error as DomainNameError {
-                return "\(message) \(Self.reasonWithoutValue(error))"
             } catch {
-                return message
+                return "\(message) \(Self.reasonWithoutValue(error))"
             }
             return message
         case .invalidInterceptPattern(let index, let pattern, let reason):

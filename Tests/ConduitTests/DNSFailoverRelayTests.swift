@@ -134,7 +134,7 @@ private final class StandInDNS: @unchecked Sendable {
             }
             guard count > 0 else { return }
             guard let (reply, delay) = answer(Array(buffer[0..<count])) else { continue }
-            let send = { [udp] in
+            let send: @Sendable () -> Void = { [udp, from, length] in
                 var to = from
                 _ = withUnsafePointer(to: &to) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(udp, reply, reply.count, 0, $0, length) }

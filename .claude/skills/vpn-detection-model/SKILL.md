@@ -66,7 +66,7 @@ Measured at 745a08a on an 18-core M5 Max shared with other work (decision 0057),
 | `liveness` (default) | 0.7M | 4 s | 133 s |
 | `liveness-restart-helper-store-outage` (full, 4 workers, `-maxmem 6G`) | 28.4M | 275 s | does not finish |
 
-The whole default tier with both engines took 15 minutes, nearly all of it TLC. On a four-core GitHub runner TLC took 579 s for `safety-orchestrator`; the CI runs of decision 0057 record tlx's times there. TLC's full tier took 80 to 130 minutes for this spec as one job on such a runner, and the shard jobs allow 120 minutes, the reference jobs 180.
+The whole default tier with both engines took 15 minutes, nearly all of it TLC. On a four-core GitHub runner TLC took 579 s for `safety-orchestrator`; the CI runs of decision 0057 record tlx's times there. TLC's full tier took 80 to 130 minutes for this spec as one job on such a runner, and the shard jobs allow 120 minutes, the reference jobs 240.
 
 After the kept-Stop correction (#359), TLC explored 8.7M distinct states for full-tier `liveness-helper-outage`, 43.9M for `safety-helper-outage` and 50.1M for `safety-orchestrator`. The table above measures the earlier model.
 

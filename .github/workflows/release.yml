@@ -118,6 +118,8 @@ jobs:
           zsh -n "$verification_dir/Conduit.app/Contents/Resources/install-helper.sh"
           test -d "$verification_dir/Conduit.app/Contents/Resources/Conduit_ProxyKernel.bundle"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$verification_dir/Conduit.app/Contents/Info.plist")" = "$version"
+          # The published package alone carries VERSION as its bundle version (bundle-app.sh --published).
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$verification_dir/Conduit.app/Contents/Info.plist")" = "$version"
           bin_dir="$(xcrun swift build -c release --show-bin-path)"
           "$bin_dir/pm-sim" pac-preview
           "$bin_dir/pm-sim" pac-fetch-bounds
@@ -163,9 +165,10 @@ jobs:
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.matrix) }}
     name: vpn-model full (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # TLC sets the time: 80 to 130 minutes for detection as one job on a
-    # 4-core runner (see swift.yml).
-    timeout-minutes: 180
+    # TLC sets the time. The slowest shard is (override, helper-faults):
+    # about 80 minutes on a 4-core runner, and release runners have been
+    # up to 1.5 times slower than the nightly ones (see swift.yml).
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
