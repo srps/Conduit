@@ -14,7 +14,7 @@ final class KerberosMechDiagnoserTests: XCTestCase {
     private let badMech: OM_uint32 = 0x0001_0000
     private let failure: OM_uint32 = 0x000D_0000
     private let principalUnknown = OM_uint32(bitPattern: -1_765_328_377)
-    private let de = "rb-proxy-de.corp.example"
+    private let de = "proxy-a.corp.example"
 
     private final class ProbeRecorder: @unchecked Sendable {
         private let lock = NIOLock()
@@ -47,14 +47,14 @@ final class KerberosMechDiagnoserTests: XCTestCase {
         XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure(de))))
         clock.withLockedValue { $0.addTimeInterval(30) }
         XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure(de))), "cached cause, no extra TGS request")
-        XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure("rb-proxy-tr.corp.example"))),
+        XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure("proxy-c.corp.example"))),
                         "each host has its own interval")
         clock.withLockedValue { $0.addTimeInterval(29) }
         XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure(de))))
         clock.withLockedValue { $0.addTimeInterval(1) }
         XCTAssertNotNil(mech(of: diagnoser.annotate(serviceTicketFailure(de))), "a failure that lasts is probed again")
 
-        XCTAssertEqual(recorder.calls, [de, "rb-proxy-tr.corp.example", de])
+        XCTAssertEqual(recorder.calls, [de, "proxy-c.corp.example", de])
     }
 
     func testOnlyServiceTicketFailuresAreProbed() {

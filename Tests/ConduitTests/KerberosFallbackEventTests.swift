@@ -12,7 +12,7 @@ import XCTest
 /// carry the GSS codes so the failure can be diagnosed from the log.
 final class KerberosFallbackEventTests: XCTestCase {
     private let badMech: OM_uint32 = 0x0001_0000
-    private let host = "rb-proxy-de.corp.example:8080"
+    private let host = "proxy-a.corp.example:8080"
     private let codes = "major=65536 minor=-1765328377 krb5_error=KRB5KDC_ERR_S_PRINCIPAL_UNKNOWN"
     /// The orchestrator's snapshot emissions: one when the callback is wired, then one per `reportAuthOutcome` hop.
     private let emissions = NIOLockedValueBox(0)
@@ -100,13 +100,13 @@ final class KerberosFallbackEventTests: XCTestCase {
 
         orchestrator.reportAuthOutcome(.ntlmFallback, host: host, reason: "service_ticket_unavailable")
         orchestrator.reportAuthOutcome(.ntlmFallback, host: host, reason: "service_ticket_unavailable")
-        orchestrator.reportAuthOutcome(.ntlmFallback, host: "rb-proxy-tr.corp.example:8080", reason: "service_ticket_unavailable")
+        orchestrator.reportAuthOutcome(.ntlmFallback, host: "proxy-c.corp.example:8080", reason: "service_ticket_unavailable")
         orchestrator.reportAuthOutcome(.ntlmFallback, host: host, reason: "bad_mech")
         await awaitHops(4)
 
         XCTAssertEqual(fallbackEvents(orchestrator).map(\.detail), [
             "host=\(host) reason=service_ticket_unavailable suppressed=0",
-            "host=rb-proxy-tr.corp.example:8080 reason=service_ticket_unavailable suppressed=0",
+            "host=proxy-c.corp.example:8080 reason=service_ticket_unavailable suppressed=0",
             "host=\(host) reason=bad_mech suppressed=0",
         ])
         XCTAssertEqual(fallbackLines(logger).count, 3)
@@ -120,7 +120,7 @@ final class KerberosFallbackEventTests: XCTestCase {
         let orchestrator = makeOrchestrator(clock: clock, logger: RecordingLogSink())
 
         orchestrator.reportAuthOutcome(.ntlmFallback, host: host, reason: "service_ticket_unavailable")
-        orchestrator.reportAuthOutcome(.kerberos, host: "rb-proxy-tr.corp.example:8080")
+        orchestrator.reportAuthOutcome(.kerberos, host: "proxy-c.corp.example:8080")
         orchestrator.reportAuthOutcome(.ntlmFallback, host: host, reason: "service_ticket_unavailable")
         await awaitHops(3)
 
@@ -218,13 +218,13 @@ final class KerberosFallbackEventTests: XCTestCase {
 
     func testServiceTicketFailureCarriesTheGSSCodesAndTheKerberosErrorName() {
         let error = KerberosAuthError.serviceTicketUnavailable(
-            host: "rb-proxy-de.corp.example", major: badMech, minor: OM_uint32(bitPattern: -1_765_328_377)
+            host: "proxy-a.corp.example", major: badMech, minor: OM_uint32(bitPattern: -1_765_328_377)
         )
         XCTAssertEqual(error.diagnosticDetail, codes)
     }
 
     func testMinorZeroCarriesTheCodesWithoutAName() {
-        let error = KerberosAuthError.serviceTicketUnavailable(host: "rb-proxy-de.corp.example", major: badMech, minor: 0)
+        let error = KerberosAuthError.serviceTicketUnavailable(host: "proxy-a.corp.example", major: badMech, minor: 0)
         XCTAssertEqual(error.diagnosticDetail, "major=65536 minor=0 krb5_probe=unavailable")
         XCTAssertEqual(
             KerberosAuthError.initSecContextFailed(0x000D_0000, 12345).diagnosticDetail,
@@ -237,7 +237,7 @@ final class KerberosFallbackEventTests: XCTestCase {
         let minor = OM_uint32(bitPattern: -1_765_328_228)
         let fallbacks = NIOLockedValueBox<[String?]>([])
         let failures = NIOLockedValueBox<[String?]>([])
-        let error = KerberosAuthError.serviceTicketUnavailable(host: "rb-proxy-de.corp.example", major: badMech, minor: minor)
+        let error = KerberosAuthError.serviceTicketUnavailable(host: "proxy-a.corp.example", major: badMech, minor: minor)
 
         let withNTLM = NegotiateAuthenticator(
             kerberos: KerberosAuthenticator(tokenProvider: RecordingGSSTokenProvider(errorToThrow: error)),
@@ -247,13 +247,13 @@ final class KerberosFallbackEventTests: XCTestCase {
             )),
             onKerberosFallback: { _, _, diagnostics in fallbacks.withLockedValue { $0.append(diagnostics) } }
         )
-        _ = try withNTLM.initialToken(for: "rb-proxy-de.corp.example", allowFallback: true)
+        _ = try withNTLM.initialToken(for: "proxy-a.corp.example", allowFallback: true)
 
         let withoutNTLM = NegotiateAuthenticator(
             kerberos: KerberosAuthenticator(tokenProvider: RecordingGSSTokenProvider(errorToThrow: error)),
             onKerberosFailure: { _, _, diagnostics in failures.withLockedValue { $0.append(diagnostics) } }
         )
-        XCTAssertThrowsError(try withoutNTLM.initialToken(for: "rb-proxy-de.corp.example", allowFallback: true))
+        XCTAssertThrowsError(try withoutNTLM.initialToken(for: "proxy-a.corp.example", allowFallback: true))
 
         let expected = "major=65536 minor=-1765328228 krb5_error=KRB5_KDC_UNREACH"
         XCTAssertEqual(fallbacks.withLockedValue { $0 }, [expected])

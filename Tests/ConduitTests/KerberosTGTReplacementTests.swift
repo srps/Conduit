@@ -74,7 +74,7 @@ final class KerberosTGTReplacementTests: XCTestCase {
         let gate = GSSInitiatorGate(cooldown: cooldown, now: now)
         let retry = AuthCredentialRetry(sleep: { _ in }, now: now)
         let cache = CredentialCache()
-        cache.setTicketable("rb-proxy-tr.corp.example")
+        cache.setTicketable("proxy-c.corp.example")
 
         /// One pooled-connection handshake: a fresh authenticator from the
         /// factory's shape, then the kernel's retry policy.
@@ -86,11 +86,11 @@ final class KerberosTGTReplacementTests: XCTestCase {
             return try await retry.initialToken(from: auth, host: host, outageKey: "\(host):8080")
         }
 
-        let de = "rb-proxy-de.corp.example"
+        let de = "proxy-a.corp.example"
         let first = try await handshake(de)
         XCTAssertTrue(first.hasPrefix("NTLM "), first)
         XCTAssertTrue(retry.isInOutage(host: "\(de):8080"))
-        let peer = try await handshake("rb-proxy-tr.corp.example")
+        let peer = try await handshake("proxy-c.corp.example")
         XCTAssertTrue(peer.hasPrefix("Negotiate "), "another upstream is not held by this one's failure")
 
         // The credential cache gains what `de` needed.
