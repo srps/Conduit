@@ -134,17 +134,13 @@ enum PMCtl {
             includedFiles.append(destinationName)
         }
 
-        for (fileName, destinationName) in [
-            (ControlEventLog.previousFileName, "events.1.redacted.ndjson"),
-            (ControlEventLog.fileName, redactedDiagnosticFileName(for: ControlEventLog.fileName)),
+        let events = try readEventGenerations(stateDirectory.appendingPathComponent(ControlEventLog.fileName))
+        for (data, destinationName) in [
+            (events.previous, "events.1.redacted.ndjson"),
+            (events.current, redactedDiagnosticFileName(for: ControlEventLog.fileName)),
         ] {
-            let events = stateDirectory.appendingPathComponent(fileName)
-            guard FileManager.default.fileExists(atPath: events.path) else { continue }
-            try copySanitizedNDJSON(
-                from: events,
-                to: bundleURL.appendingPathComponent(destinationName),
-                fileKind: .events
-            )
+            guard let data else { continue }
+            try writeSanitizedNDJSON(data, to: bundleURL.appendingPathComponent(destinationName), fileKind: .events)
             includedFiles.append(destinationName)
         }
 
@@ -281,11 +277,8 @@ enum PMCtl {
     ) throws {
         // The previous generation first: together they are the stream in order, and a rotation between two reads
         // moves the lines not yet printed into it.
-        var data = Data()
-        for url in [ControlEventLog.previousGeneration(of: fileURL), fileURL]
-        where FileManager.default.fileExists(atPath: url.path) {
-            data.append(try Data(contentsOf: url))
-        }
+        let generations = try readEventGenerations(fileURL)
+        let data = (generations.previous ?? Data()) + (generations.current ?? Data())
         let chunk: Data
         if !state.lastData.isEmpty, data.starts(with: state.lastData) {
             chunk = Data(data.dropFirst(state.lastData.count))
@@ -448,12 +441,53 @@ enum PMCtl {
         }
     }
 
-    private static func copySanitizedNDJSON(
-        from source: URL,
+    /// How many times `readEventGenerations` reads the pair before it gives up on a writer that keeps rotating.
+    private static let eventGenerationReadAttempts = 4
+
+    /// `events.ndjson.1` and `events.ndjson` as one rotation left them, nil for a file that is not there. A rotation
+    /// between the two reads would pair the generation before it with the one after it and lose the file it renamed,
+    /// so the pair is read again until neither file was replaced during the read.
+    private static func readEventGenerations(_ fileURL: URL) throws -> (previous: Data?, current: Data?) {
+        let previousURL = ControlEventLog.previousGeneration(of: fileURL)
+        for _ in 0..<eventGenerationReadAttempts {
+            let before = (fileNumber(previousURL), fileNumber(fileURL))
+            let previous = try read(previousURL), current = try read(fileURL)
+            guard case .settled(let previousData) = previous, case .settled(let currentData) = current,
+                  (fileNumber(previousURL), fileNumber(fileURL)) == before else { continue }
+            return (previousData, currentData)
+        }
+        throw CocoaError(.fileReadUnknown, userInfo: [
+            NSLocalizedDescriptionKey: "\(fileURL.lastPathComponent) rotated during each of \(eventGenerationReadAttempts) reads; run the command again",
+        ])
+    }
+
+    private static func fileNumber(_ url: URL) -> UInt64? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? UInt64(info.st_ino) : nil
+    }
+
+    private enum GenerationRead {
+        /// The file's bytes, or nil when no file was there.
+        case settled(Data?)
+        /// The file was renamed away between the check and the read.
+        case vanished
+    }
+
+    private static func read(_ url: URL) throws -> GenerationRead {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .settled(nil) }
+        do {
+            return .settled(try Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return .vanished
+        }
+    }
+
+    private static func writeSanitizedNDJSON(
+        _ source: Data,
         to destination: URL,
         fileKind: ControlDiagnosticFileKind
     ) throws {
-        let text = String(decoding: try Data(contentsOf: source), as: UTF8.self)
+        let text = String(decoding: source, as: UTF8.self)
         let lines = try text.split(separator: "\n", omittingEmptySubsequences: true).map { line -> String in
             let data = Data(line.utf8)
             if let object = try? JSONSerialization.jsonObject(with: data) {
