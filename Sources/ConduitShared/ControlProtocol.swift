@@ -407,6 +407,13 @@ public struct ControlRuntimeEvent: Codable, Sendable, Equatable {
 
 public enum ControlEventLog {
     public static let fileName = "events.ndjson"
+    /// The generation `fileName`'s last rotation ended: the events before the oldest in `fileName`.
+    public static let previousFileName = "events.ndjson.1"
+
+    /// Where `eventsFile`'s last rotation left its previous generation.
+    public static func previousGeneration(of eventsFile: URL) -> URL {
+        eventsFile.deletingLastPathComponent().appendingPathComponent(eventsFile.lastPathComponent + ".1")
+    }
 
     public static func path(in stateDirectory: URL) -> String {
         stateDirectory.appendingPathComponent(fileName).path

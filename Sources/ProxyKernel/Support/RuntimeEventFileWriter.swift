@@ -32,7 +32,7 @@ package final class RuntimeEventFileWriter: @unchecked Sendable {
         self.logger = logger
         let gate = RecordFileDestinationGate(sink: .runtimeEvents, eventLog: eventLog, logger: logger)
         self.gate = gate
-        let file = RotatingRecordFile(fileURL: fileURL, maxBytes: maxBytes, destinationGuard: destinationGuard)
+        let file = RotatingRecordFile(fileURL: fileURL, maxBytes: maxBytes, retention: .previousGeneration, destinationGuard: destinationGuard)
         writer = BoundedRecordWriter(limits: limits, write: { try gate.write($0, to: file) },
             reportFailure: { message in
                 guard !gate.isRefused else { return }

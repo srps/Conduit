@@ -56,14 +56,14 @@ final class DiagnosticDestinationGuardTests: XCTestCase {
         }
     }
 
-    /// The closed set: every resource code once, except the opt-in writer lease and, for events, the output itself.
+    /// The closed set: every resource code once, except the opt-in writer lease and, for events, the output itself and its previous generation.
     func testProtectedSetsDifferOnlyByTheEventsOutput() {
         let environment = RuntimeEnvironment(configDirectory: root)
         let audit = protectedDiagnosticResources(for: .connectionAudit, in: environment).map(\.resource)
         let events = protectedDiagnosticResources(for: .runtimeEvents, in: environment).map(\.resource)
 
         XCTAssertEqual(Set(audit), Set(ProtectedRecordResource.allCases).subtracting([.writerLease]))
-        XCTAssertEqual(Set(events), Set(ProtectedRecordResource.allCases).subtracting([.events, .writerLease]))
+        XCTAssertEqual(Set(events), Set(ProtectedRecordResource.allCases).subtracting([.events, .previousEvents, .writerLease]))
         XCTAssertEqual(audit.count, Set(audit).count, "a resource code appears once")
     }
 

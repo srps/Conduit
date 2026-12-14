@@ -8,8 +8,46 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/pm-proxy").resolve()
+
+RECORD = "docs/fix-resource-bounds-2026-09-10.md (Bounded observability writers; PR #29 review follow-ups)"
+# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
+# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
+WHY = {
+    "status-bound": (
+        "The status heartbeat wrote a row on every tick whether or not anything changed, so a tiny --status-interval "
+        "flooded stdout and the owner with timer work (found in review of #29). Status output is emitted only on a "
+        "change and at no more than 10 Hz, the orchestrator's own publication ceiling.",
+        RECORD,
+        "keep the 100 ms minimum interval and the changed-value check in pm-proxy's startStatusStream"),
+    "writer-visible": (
+        "Suppressing unchanged rows must not hide observability loss: writer statistics are how a host exposes dropped "
+        "or failed records, so a writer-only change is still published, and it must not rewrite the runtime snapshot.",
+        RECORD,
+        "compare writer statistics as well as the snapshot before suppressing a row, and submit the snapshot only when "
+        "it changed"),
+}
+
+CHANGE_THE_RULE = (
+    f"These rules carry out {RECORD}. If one no longer serves it, change the rule, this script and that record "
+    "together. Do not get past a rule by raising the row allowance or the rate slack."
+)
+
+guarded = {"rule": None}
+
+
+def guarding(rule):
+    """The assertions that follow guard `rule` until the next call."""
+    guarded["rule"] = rule
+
+
+def explained(error):
+    """The failure's first line, with the fix, reason and record of the rule it broke; the traceback has the rest."""
+    why, see, fix = WHY[guarded["rule"]]
+    what = (str(error).splitlines() or ["assertion failed"])[0][:300]
+    return f"FAIL [{guarded['rule']}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}\n\n{CHANGE_THE_RULE}"
 
 
 def wait_for(predicate, description):
@@ -40,6 +78,7 @@ def main():
                 wait_for(lambda: any(row["kind"] == "ready" for row in rows()), "ready status")
                 # Allow startup logging and its asynchronous writer drain to settle.
                 time.sleep(0.6)
+                guarding("status-bound")
                 before = rows()
                 time.sleep(0.5)
                 assert rows() == before, "Unchanged snapshot and writer statistics emitted more status rows"
@@ -47,6 +86,7 @@ def main():
                 snapshot = before[-1]["snapshot"]
                 previous_written = before[-1]["observability"]["events"]["writtenRecords"]
 
+                guarding("writer-visible")
                 # A rejected reload emits logs/events while keeping the runtime
                 # snapshot intact. Writer-only changes must still be published.
                 config.write_text("{invalid-json")
@@ -57,6 +97,7 @@ def main():
                 assert all(row["snapshot"] == snapshot for row in after[len(before):]), \
                     "Rejected reload unexpectedly changed runtime snapshot"
 
+                guarding("status-bound")
                 # Sustained writer changes still cannot schedule more than 10
                 # heartbeat writes per second, even at a microsecond request.
                 count_before_burst = len(after)
@@ -68,6 +109,7 @@ def main():
                 # Allow one boundary tick and scheduling jitter on busy CI hosts.
                 assert len(rows()) - count_before_burst <= int(elapsed / 0.1) + 2, \
                     "Writer changes bypassed heartbeat rate bound"
+                guarding(None)
                 process.send_signal(signal.SIGTERM)
                 assert process.wait(timeout=8) == 0, "Proxy did not stop normally"
                 print("PASS: microsecond status request stays quiet unchanged, publishes writer-only changes, and respects 10 Hz")
@@ -78,4 +120,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AssertionError as error:
+        if guarded["rule"] is None:
+            raise
+        traceback.print_exc()
+        sys.exit(explained(error))

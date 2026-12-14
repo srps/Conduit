@@ -25,6 +25,7 @@ package func protectedDiagnosticResources(
         ProtectedRecordFile(resource: .snapshot, url: environment.snapshotFile),
         ProtectedRecordFile(resource: .legacySavedDNS, url: environment.legacySavedDNSFile),
         ProtectedRecordFile(resource: .events, url: environment.eventsFile),
+        ProtectedRecordFile(resource: .previousEvents, url: environment.previousEventsFile),
         ProtectedRecordFile(resource: .ready, url: environment.configDirectory.appendingPathComponent("ready.json")),
         ProtectedRecordFile(resource: .daemonReady,
                             url: environment.configDirectory.appendingPathComponent("daemon-ready.json")),
@@ -38,7 +39,7 @@ package func protectedDiagnosticResources(
     }
     switch sink {
     case .connectionAudit: return all
-    case .runtimeEvents: return all.filter { $0.resource != .events }
+    case .runtimeEvents: return all.filter { $0.resource != .events && $0.resource != .previousEvents }
     case .snapshot: return all.filter { $0.resource != .snapshot }
     case .appLog: return all.filter { $0.resource != .log }
     }

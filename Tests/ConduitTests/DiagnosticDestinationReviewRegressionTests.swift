@@ -20,7 +20,7 @@ final class DiagnosticDestinationReviewRegressionTests: XCTestCase {
         let environment = RuntimeEnvironment.isolated(stateDirectory: root)
         let file = RotatingRecordFile(
             fileURL: root.appendingPathComponent("CONFIG.JSON"), maxBytes: 1_024,
-            destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
+            retention: .currentOnly, destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
         XCTAssertThrowsError(try file.append([Data("{\"audit\":true}\n".utf8)])) {
             XCTAssertEqual(($0 as? RecordFileDestinationRefusal)?.resource, .config)
         }
@@ -45,7 +45,7 @@ final class DiagnosticDestinationReviewRegressionTests: XCTestCase {
         let environment = RuntimeEnvironment.isolated(stateDirectory: root)
         let file = RotatingRecordFile(
             fileURL: root.appendingPathComponent("preferenceſ.json"), maxBytes: 1_024,
-            destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
+            retention: .currentOnly, destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
         XCTAssertThrowsError(try file.append([Data("{\"audit\":true}\n".utf8)])) {
             XCTAssertEqual(($0 as? RecordFileDestinationRefusal)?.resource, .preferences)
         }
@@ -64,7 +64,7 @@ final class DiagnosticDestinationReviewRegressionTests: XCTestCase {
         let environment = RuntimeEnvironment.isolated(stateDirectory: root)
         let file = RotatingRecordFile(
             fileURL: environment.configFile.appendingPathComponent("audit.ndjson"), maxBytes: 1_024,
-            destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
+            retention: .currentOnly, destinationGuard: diagnosticDestinationGuard(for: .connectionAudit, in: environment))
         XCTAssertThrowsError(try file.append([Data("{\"audit\":true}\n".utf8)])) {
             XCTAssertEqual(($0 as? RecordFileDestinationRefusal)?.resource, .config)
         }

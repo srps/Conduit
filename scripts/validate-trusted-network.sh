@@ -202,10 +202,14 @@ event_report="$(json '
 import json, sys, collections
 path, t0, expect = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 since, latest_change, recent = collections.Counter(), None, []
-try:
-    lines = open(path, encoding="utf-8", errors="replace").readlines()[-20000:]
-except OSError:
-    lines = []
+lines = []
+# events.ndjson.1 holds the events before the oldest in events.ndjson.
+for generation in (path + ".1", path):
+    try:
+        lines += open(generation, encoding="utf-8", errors="replace").readlines()
+    except OSError:
+        pass
+lines = lines[-20000:]
 for line in lines:
     try: e = json.loads(line)
     except ValueError: continue
