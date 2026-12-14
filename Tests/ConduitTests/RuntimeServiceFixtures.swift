@@ -307,6 +307,23 @@ final class ManualOwnerScheduling: RuntimeOwnerScheduling, @unchecked Sendable {
         }
     }
 
+    /// `untilHopQueued`, bounded: false when no hop is queued within `limit`, so a hop that never comes fails the test instead of
+    /// hanging it. The bound is only for that failure; a hop that comes is waited for without polling.
+    @RuntimeActor
+    func hopQueued(within limit: Duration = .seconds(30)) async -> Bool {
+        let expired = NIOLockedValueBox(false)
+        let bound = Task.detached { [self] in
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            expired.withLockedValue { $0 = true }
+            wakeDriver()
+        }
+        defer { bound.cancel() }
+        while pendingCount == 0, !expired.withLockedValue({ $0 }) {
+            await untilHopQueued { expired.withLockedValue { $0 } }
+        }
+        return pendingCount > 0
+    }
+
     /// Runs the oldest queued hop. It returns false when none is queued.
     @discardableResult
     @RuntimeActor
