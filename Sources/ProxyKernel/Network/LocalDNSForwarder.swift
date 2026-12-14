@@ -257,7 +257,13 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             }
         let attempts = port == 0 ? Self.ephemeralPairAttempts : 1
         for attempt in 1...attempts {
-            let udp = try await bootstrap.bind(host: host, port: port).get()
+            let udp: Channel
+            do {
+                udp = try await bootstrap.bindClosingOnFailure(host: host, port: port)
+            } catch {
+                abandonStart(of: core)
+                throw error
+            }
             let actualHost = udp.localAddress?.ipAddress ?? host
             let actualPort = udp.localAddress?.port ?? port
             await willBindTCP(actualPort)
@@ -321,10 +327,16 @@ package final class LocalDNSForwarder: @unchecked Sendable {
                 )
             }
         }
+        abandonStart(of: core)
+        throw DNSForwarderStartError.noEphemeralPortPair(host: host, attempts: attempts)
+    }
+
+    /// Releases what a start that holds no channel built. A `URLSession` keeps its delegate until it is invalidated, so a core left
+    /// behind keeps its sessions, and everything their delegate reaches, for the life of the process.
+    private func abandonStart(of core: DNSResolutionCore) {
         tcpConnections = nil
         self.core = nil
         core.invalidateSessions()
-        throw DNSForwarderStartError.noEphemeralPortPair(host: host, attempts: attempts)
     }
 
     package func stop() async {
@@ -369,6 +381,10 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     /// from any actor context.
     /// The port the DoH local-proxy route dials now, nil without a route or while stopped.
     var doHLocalProxyPort: Int? { core?.doHLocalProxyPort }
+
+    /// Whether the running forwarder's DoH local-proxy route dials another endpoint than the config and the live listener name now;
+    /// false while stopped, since a start builds the route from both.
+    var doHLocalProxyRouteIsStale: Bool { core?.doHLocalProxyRouteIsStale ?? false }
 
     /// The route a DoH lookup starting now races.
     var doHRouteForNewLookups: DoHRoute { doHRoute() }
@@ -477,7 +493,7 @@ private struct DoHTransports: @unchecked Sendable {
         self.direct = DoHSessionFactory.session(for: DoHSessionFactory.Route(proxy: nil), delegate: delegate, timeout: timeout)
         let localRoute = DoHSessionFactory.localProxyRoute(config: config, boundPort: boundPort)
         self.localProxyPort = localRoute?.proxy?.port
-        self.localProxyEndpoint = localRoute?.proxy.map { "\($0.host):\($0.port)" }
+        self.localProxyEndpoint = localRoute?.endpoint
         self.localProxy = localRoute.map { DoHSessionFactory.session(for: $0, delegate: delegate, timeout: timeout) }
     }
 
@@ -585,6 +601,8 @@ private final class DoHTransportsHandle: @unchecked Sendable {
             transports.invalidate()
         }
     }
+
+    var isRetired: Bool { lock.withLock { retired } }
 
     /// Marks the handle retired. Invalidates immediately when idle; otherwise
     /// the last `endUse()` performs the invalidation. Idempotent.
@@ -786,6 +804,11 @@ final class DNSResolutionCore: @unchecked Sendable {
 
     var doHLocalProxyPort: Int? { currentHandle().transports.localProxyPort }
 
+    var doHLocalProxyRouteIsStale: Bool {
+        let wanted = DoHSessionFactory.localProxyRoute(config: configProvider(), boundPort: localProxyPort())?.endpoint
+        return currentHandle().transports.localProxyEndpoint != wanted
+    }
+
     /// Every DoH session of the current transports, so a test can check each
     /// one's challenge handling before it lets a proxy answer 407.
     var doHSessions: [URLSession] { currentHandle().transports.all }
@@ -795,7 +818,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         // snapshotted this handle may still have fetches in flight, and
         // `data(for:)` on an invalidated session aborts the process (see
         // `DoHTransports`). The handle invalidates once those drain.
-        transportsBox.withLockedValue { $0 }.retire()
+        // Under the box's lock, so a reset building fresh transports meanwhile sees the retirement and does not install them.
+        transportsBox.withLockedValue { $0.retire() }
     }
 
     /// Tear down the in-flight DoH `URLSession`s, swap in fresh ones built
@@ -821,10 +845,16 @@ final class DNSResolutionCore: @unchecked Sendable {
             config: configProvider(), boundPort: localProxyPort(), delegate: proxyChallengeDelegate,
             timeout: tuning.dohRequestTimeout
         ))
-        let old = transportsBox.withLockedValue { current -> DoHTransportsHandle in
+        let replaced = transportsBox.withLockedValue { current -> DoHTransportsHandle? in
+            guard !current.isRetired else { return nil }
             let captured = current
             current = fresh
             return captured
+        }
+        // The core was retired while the fresh transports were built: nothing would invalidate them.
+        guard let old = replaced else {
+            fresh.retire()
+            return 0
         }
         // Retire (deferred invalidate), never invalidate directly — in-flight
         // DoH fetches that snapshotted `old` finish against still-valid

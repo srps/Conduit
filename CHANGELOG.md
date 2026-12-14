@@ -12,7 +12,22 @@ release.
 
 ## 0.7.1
 
+A patch release of fixes to 0.7.0.
+
 ### Fixed
+
+- After a reload that changes only the proxy's fixed port while DNS runs, DoH
+  lookups through the local proxy dial the new port (#340). Before, the
+  forwarder kept the session it built for the old port, and on a VPN that
+  blocks direct DoH every public lookup failed until something else reset the
+  DNS transports. `dns.transports_reset source=proxy_started` now also marks
+  this rebuild.
+- A DNS Start that fails because its port is taken no longer leaves its
+  socket and its lookup sessions open until Conduit exits (#348). The
+  failed UDP bind left its channel registered, and the failed start kept its
+  DoH sessions; both held the log and event writers, so the settings folder
+  stayed locked after Quit until the process ended. The tunnel DNS responder
+  had the same bind leak.
 
 - A `407` from an upstream whose body never arrived held its request, and a
   half-open breaker's probe slot, with no deadline: the response timeout

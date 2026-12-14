@@ -29,6 +29,9 @@ enum DoHSessionFactory {
     /// A network route to a DoH provider. `nil` proxy means "dial directly".
     struct Route: Sendable {
         let proxy: (host: String, port: Int)?
+
+        /// `host:port` of the proxy, nil for direct.
+        var endpoint: String? { proxy.map { "\($0.host):\($0.port)" } }
     }
 
     /// The routes to a public resolver that `route` allows. Callers race them all.

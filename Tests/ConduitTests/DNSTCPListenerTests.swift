@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import XCTest
@@ -436,4 +437,75 @@ final class DNSTCPListenerTests: XCTestCase {
         var scratch = [UInt8](repeating: 0, count: 64)
         return recv(fd, &scratch, scratch.count, 0) == 0
     }
+
+    /// A transports reset that was building fresh sessions when the core was retired retires those too, rather than installing
+    /// sessions nothing would invalidate (#348).
+    func testAResetThatRacesRetirementInstallsNoLiveSessions() async throws {
+        weak var released: RecordingLogSink?
+        do {
+            let logger = RecordingLogSink()
+            released = logger
+            let core = NIOLockedValueBox<DNSResolutionCore?>(nil)
+            let reads = NIOLockedValueBox(0)
+            let config = ProxyConfig.testFixture()
+            let made = DNSResolutionCore(
+                group: MultiThreadedEventLoopGroup.singleton,
+                logger: logger,
+                configProvider: {
+                    // The first read builds the core's transports; the second is the reset's, and retirement lands during it.
+                    if reads.withLockedValue({ $0 += 1; return $0 }) == 2 { core.withLockedValue { $0 }?.invalidateSessions() }
+                    return config
+                },
+                doHRoute: { .proxyAndDirect },
+                localProxyPort: { nil },
+                pathSatisfied: { true },
+                onMetrics: nil,
+                tuning: DNSForwarderTuning()
+            )
+            core.withLockedValue { $0 = made }
+            made.resetUpstreamTransports()
+            XCTAssertEqual(reads.withLockedValue { $0 }, 2, "the reset read the config once, after the core's own build")
+            core.withLockedValue { $0 = nil }
+        }
+        try await awaitRelease("the logger") { released == nil }
+    }
+
+    /// A start whose UDP bind fails keeps nothing it built (#348): no channel still registered with its handler, and no DoH session
+    /// still holding its delegate. Each holds the logger, so the logger outliving its last owner means one of them leaked.
+    func testAFailedUDPBindKeepsNothingItBuilt() async throws {
+        let held = try HeldUDPPort()
+        weak var released: RecordingLogSink?
+        do {
+            let logger = RecordingLogSink()
+            released = logger
+            let forwarder = makeForwarder(logger: logger)
+            do {
+                try await forwarder.start(host: "127.0.0.1", port: held.port)
+                XCTFail("the bind on a held UDP port must fail")
+            } catch {
+                XCTAssertEqual((error as? IOError)?.errnoCode, EADDRINUSE, "\(error)")
+            }
+            XCTAssertNil(forwarder.listeningPort)
+            XCTAssertTrue(forwarder.doHSessions.isEmpty, "the failed start keeps no core")
+        }
+        try await awaitRelease("the logger") { released == nil }
+        withExtendedLifetime(held) {}
+    }
+
+}
+
+/// Waits, up to `limit`, until `released` holds: a closed channel and an invalidated `URLSession` let go of what they hold on their own
+/// queues, after the call that closed them returns. A bound on the proof, not a timing rule.
+func awaitRelease(
+    _ what: String,
+    within limit: Duration = .seconds(5),
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    until released: () -> Bool
+) async throws {
+    let deadline = ContinuousClock.now.advanced(by: limit)
+    while !released(), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(released(), "\(what) was still held \(limit) after its last owner let go", file: file, line: line)
 }

@@ -26,6 +26,25 @@ final class TunnelDNSResponderTests: XCTestCase {
 
     // MARK: - TunnelDNSResponder
 
+    /// A failed bind closes the channel it made, so its handler, and the logger the handler holds, do not outlive the responder.
+    func testAFailedBindKeepsNoChannel() async throws {
+        let held = try HeldUDPPort()
+        weak var released: RecordingLogSink?
+        do {
+            let logger = RecordingLogSink()
+            released = logger
+            let responder = TunnelDNSResponder(group: group, logger: logger)
+            do {
+                try await responder.start(host: "127.0.0.1", port: held.port)
+                XCTFail("the bind on a held UDP port must fail")
+            } catch {
+                XCTAssertEqual((error as? IOError)?.errnoCode, EADDRINUSE, "\(error)")
+            }
+        }
+        try await awaitRelease("the logger") { released == nil }
+        withExtendedLifetime(held) {}
+    }
+
     @MainActor
     func testResponderReturnsARecordForRegisteredHostname() async throws {
         let logger = DiscardingLogSink()

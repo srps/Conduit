@@ -26,7 +26,7 @@ package final class TunnelDNSResponder: @unchecked Sendable {
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
-        let bound = try await bootstrap.bind(host: host, port: port).get()
+        let bound = try await bootstrap.bindClosingOnFailure(host: host, port: port)
         channel = bound
         let actualPort = bound.localAddress?.port ?? port
         logger.log(.notice, "Tunnel DNS responder listening on \(host):\(actualPort).", category: .tunnel)
