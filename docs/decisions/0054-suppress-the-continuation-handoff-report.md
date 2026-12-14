@@ -21,7 +21,7 @@ Observed:
 
 Assumed: the concurrency runtime orders a resume that arrives before the await with its own atomics, which TSan cannot see because the runtime is not instrumented. It is not established whether the cause is the instrumentation or the runtime (#118).
 
-[`verification-nio-concurrency-2026-10-29.md`](../verification-nio-concurrency-2026-10-29.md) recorded that no diagnostic is suppressed to make a gate pass, and #118 added no suppression for this report. A soak that is always red on this report hides new findings: a real cross-loop race in `DirectHTTPResponseForwarder` (fixed in #352) failed the soak on 2026-11-23 and 2026-11-30, and nobody acted on it.
+[`verification-nio-concurrency-2026-10-29.md`](../archive/verification-nio-concurrency-2026-10-29.md) recorded that no diagnostic is suppressed to make a gate pass, and #118 added no suppression for this report. A soak that is always red on this report hides new findings: a real cross-loop race in `DirectHTTPResponseForwarder` (fixed in #352) failed the soak on 2026-11-23 and 2026-11-30, and nobody acted on it.
 
 ## Decision
 

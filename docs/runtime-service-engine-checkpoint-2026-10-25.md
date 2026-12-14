@@ -1,10 +1,10 @@
 # Runtime service engine: checkpoint (2026-10-25)
 
-**Latest status (2026-10-25).** Display bounds and notices (0029) pass all 40 local checks: 3,286 tests, two skips, zero failures; all 100 simulator records and perf pass. Independent Claude review and actual release allocation probes are complete. The owner selected 64 KiB replies/stream frames in [0030](decisions/0030-ordinary-runtime-reply-frame-cap.md); the rest of the shipping profile and actual RuntimeHost/AppState adoption remain open. [Final evidence and exact source provenance](verification-runtime-display-2026-10-25.md).
+**Latest status (2026-10-25).** Display bounds and notices (0029) pass all 40 local checks: 3,286 tests, two skips, zero failures; all 100 simulator records and perf pass. Independent Claude review and actual release allocation probes are complete. The owner selected 64 KiB replies/stream frames in [0030](decisions/0030-ordinary-runtime-reply-frame-cap.md); the rest of the shipping profile and actual RuntimeHost/AppState adoption remain open. [Final evidence and exact source provenance](archive/verification-runtime-display-2026-10-25.md).
 
 Earlier status, kept as the record of that checkpoint: combined local integration, verification pending. The retained-page/service foundation (5920ae6 plus its evidence) and observation/replay work (d963333) are combined over merged PR234. Earlier counts below identify their separate checkpoints. The combined source needed focused checks, independent review and all-workflow gates. The display-text policy then awaited the owner.
 
-Branch: `codex/runtime-service-engine`, based on `ff7d859` over merged PR232. Local checkpoint; nothing pushed or installed. Source identity and parent verification are in [the verification note](verification-runtime-service-pages-2026-10-25.md).
+Branch: `codex/runtime-service-engine`, based on `ff7d859` over merged PR232. Local checkpoint; nothing pushed or installed. Source identity and parent verification are in [the verification note](archive/verification-runtime-service-pages-2026-10-25.md).
 
 ## Verification record
 
@@ -12,12 +12,12 @@ Branch: `codex/runtime-service-engine`, based on `ff7d859` over merged PR232. Lo
 - Filtered `swift test`: **267 tests, 0 failures** (fresh `tests.log`, after the review fixes below). The parent's run before those fixes was 262. The checkpoint before that ran 240, so the earlier net change was +22. `RuntimeCollectionLedgerTests` now runs 32 tests, and `RuntimeServiceTransportTests` runs 12.
 - The build and the test logs contain no warnings. The two unnecessary `try` warnings in `ScenarioRuntimeServiceWire.swift`, which this slice owns, were removed.
 - Imports fence, event catalogue (207 names), decisions check, decisions tests, `pm-sim framed-runtime-client` and `pm-sim runtime-service-wire` all pass under `set -e`.
-- **Parent source-variant runs followed this worker checkpoint.** The gate probe detected under-lock release; a restricted-kind scan hit a production invariant; a reversed eviction tie-break produced a three-action model counterexample. All original source bytes were restored. Exact provenance and limitations are in [the verification note](verification-runtime-service-pages-2026-10-25.md). No historical-commit fail-before claim is made.
+- **Parent source-variant runs followed this worker checkpoint.** The gate probe detected under-lock release; a restricted-kind scan hit a production invariant; a reversed eviction tie-break produced a three-action model counterexample. All original source bytes were restored. Exact provenance and limitations are in [the verification note](archive/verification-runtime-service-pages-2026-10-25.md). No historical-commit fail-before claim is made.
 - Not run in this slice: the full `swift.yml` workflow, `pm-sim all`, `scripts/perf-gate.sh`, and any review gate. The parent's independent recheck and final review follow.
 
 ## Display text bounds (decision 0029, local, 2026-10-25)
 
-Status: implemented locally and verified. All **40 local workflow checks pass** on stable runtime/test source: **3,286 tests, two skips, zero failures; all 100 simulator result records and perf**. Independent subscription-backed Claude review found no remaining semantic blocker after the measured lifetime correction. Two subsequent source/test comment-only corrections passed28 targeted tests; their provenance and the exact full-run fingerprint are in [the final verification note](verification-runtime-display-2026-10-25.md). Production host/client adoption remains open.
+Status: implemented locally and verified. All **40 local workflow checks pass** on stable runtime/test source: **3,286 tests, two skips, zero failures; all 100 simulator result records and perf**. Independent subscription-backed Claude review found no remaining semantic blocker after the measured lifetime correction. Two subsequent source/test comment-only corrections passed28 targeted tests; their provenance and the exact full-run fingerprint are in [the final verification note](archive/verification-runtime-display-2026-10-25.md). Production host/client adoption remains open.
 
 ### What changed
 
@@ -504,4 +504,4 @@ Changed in this slice:
 
 Changed in earlier slices and unchanged here: `RuntimeServiceLimits.swift`, `RuntimeTransportGate.swift` (D1 comments), `RuntimeServiceWorkTests.swift`, `RuntimeServiceAdmissionTests.swift`, `ControlRuntimeCollections.swift` (packer `status:` parameter), `RuntimeInMemoryTransport.swift` (stale status, `internalFailure`).
 
-No file under `docs/architecture-review-2026-09-18.md` or `docs/issue-triage-2026-09-23.md` was touched. No commit, no push, and no install.
+No file under `docs/architecture-review-2026-09-18.md` or `docs/archive/issue-triage-2026-09-23.md` was touched. No commit, no push, and no install.

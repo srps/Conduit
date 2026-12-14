@@ -7,8 +7,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
-The 0.7.0 notes below are prepared for packaging. 0.6.2 is the latest published
-release.
+Nothing yet.
 
 ## 0.7.1
 
@@ -529,7 +528,7 @@ DNS instead of restoring it on its own.
 
 [Published](https://github.com/srps/Conduit/releases/tag/v0.6.1) on 2026-10-29
 at 22:40:28 UTC. The signed bundle is installed and serving after its
-[scoped machine acceptance](./docs/verification-release-0.6.1-2026-10-29.md):
+[scoped machine acceptance](./docs/archive/verification-release-0.6.1-2026-10-29.md):
 Stop/Start/Quit/reopen, HTTPS, Kerberos and helper checks pass, with settings bytes
 unchanged. Hosted and signed-package gates pass. The old 0.6.0 tag/draft remain
 preserved. The separate Swift continuation/TSan finding stays open in #118;
@@ -1564,8 +1563,8 @@ Findings from twelve days of the installed app's `proxy.log` (2026-09-05 to 09-1
 
 ### Security
 
-Fixes from the source review of 2026-09-09 (`docs/review-2026-09-09.md`), recorded in
-`docs/security-fixes-2026-09-09.md` and `docs/fix-resource-bounds-2026-09-10.md`.
+Fixes from the source review of 2026-09-09 (`docs/archive/review-2026-09-09.md`), recorded in
+`docs/archive/security-fixes-2026-09-09.md` and `docs/fix-resource-bounds-2026-09-10.md`.
 
 - Credentials go only to configured upstreams. The authenticator is built for the upstream
   the request is going to, matched by host (case-insensitive) and port against the enabled

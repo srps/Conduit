@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -108,22 +108,24 @@ host. The Settings UI is not exercised by the gate tests.
 Does not prove: atomic multi-file commits, cancellation of started writes,
 exclusive ownership across processes or machine cleanup after a deadline.
 
-Historical store-core checkpoint (2026-10-25; since adopted by the shared host): [`ConfigurationStore.swift`](../../Sources/ConduitRuntime/ConfigurationStore.swift) makes one serialized writer for the runtime, platform and preferences files. It stages the runtime and platform candidates before the first write, writes the platform file first, and reports typed persistence facts with the caller's context. Each operation holds one busy slot and refuses an overlapping call as busy without queuing it. It has no Start, Stop, apply, intent counter or request ledger, and no app path constructs it yet. Evidence and limits are in [the verification note](../verification-configuration-store-2026-10-25.md).
+Historical store-core checkpoint (2026-10-25; since adopted by the shared host): [`ConfigurationStore.swift`](../../Sources/ConduitRuntime/ConfigurationStore.swift) makes one serialized writer for the runtime, platform and preferences files. It stages the runtime and platform candidates before the first write, writes the platform file first, and reports typed persistence facts with the caller's context. Each operation holds one busy slot and refuses an overlapping call as busy without queuing it. It has no Start, Stop, apply, intent counter or request ledger, and no app path constructs it yet. Evidence and limits are in [the verification note](../archive/verification-configuration-store-2026-10-25.md).
 
 Physical verification primitive, consumed by the store core (2026-10-25): [`VerifiedConfigurationFileReplacement.swift`](../../Sources/PlatformMac/VerifiedConfigurationFileReplacement.swift)
-classifies a component replacement as verified persisted, verified not persisted, unknown or not started, from an expected-baseline pre-read, the write's own result and bounded read-back. The outcome carries no bytes. It takes no intent generation and mints no receipt; the store owns component baselines/receipts, while the actual workflow owns intent and apply. Evidence and limits are in [the verification note](../verification-runtime-file-replacement-2026-10-24.md).
+classifies a component replacement as verified persisted, verified not persisted, unknown or not started, from an expected-baseline pre-read, the write's own result and bounded read-back. The outcome carries no bytes. It takes no intent generation and mints no receipt; the store owns component baselines/receipts, while the actual workflow owns intent and apply. Evidence and limits are in [the verification note](../archive/verification-runtime-file-replacement-2026-10-24.md).
 
 The store now compares canonical staged values rather than synthesized String equality before issuing
 an unchanged receipt. This prevents handing the host candidate URL/text bytes that differ from the
-verified file. The [source-authority checkpoint](../verification-configuration-source-2026-10-26.md)
+verified file. The [source-authority checkpoint](../archive/verification-configuration-source-2026-10-26.md)
 records the exact evidence and limits. The separate apply/reconciler correction (#246) uses one
 byte-aware adoption predicate across the host, reconciler and orchestrator, with byte-aware PAC
-and credential caches. Its [verification checkpoint](../verification-byte-exact-runtime-intent-2026-10-26.md)
+and credential caches. Its [verification checkpoint](../archive/verification-byte-exact-runtime-intent-2026-10-26.md)
 records failing witnesses, executed mutations and remaining checks. Neither establishes AppState convergence.
 
-The [shared module owner checkpoint](../verification-runtime-module-owner-2026-10-27.md) now uses that sole store for module Starts and owed DNS Stop saves. [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) preserves a disable displaced by an unverified Start, fulfils it through matching verified writes and retains a newer Stop over late completion. [`Actual-host tests`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift) and strict source mutations cover these cases. The reserved final editor flush and AppState writer deletion remain incomplete.
+The [shared module owner checkpoint](../archive/verification-runtime-module-owner-2026-10-27.md) now uses that sole store for module Starts and owed DNS Stop saves. [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) preserves a disable displaced by an unverified Start, fulfils it through matching verified writes and retains a newer Stop over late completion. [`Actual-host tests`](../../Tests/ConduitTests/RuntimeHostInteractiveTests.swift) and strict source mutations cover these cases. The reserved final editor flush and AppState writer deletion remain incomplete.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) adds [`RuntimeClientQuit`](../../Sources/ConduitShared/PrivateConfiguration/RuntimeClientQuit.swift), request-bound final saves and causal DNS-disable write facts over the same store. Logical deadline and physical cleanup remain distinct. AppState's old writers remain until its single activation; current focused verification is not release acceptance.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) adds [`RuntimeClientQuit`](../../Sources/ConduitShared/PrivateConfiguration/RuntimeClientQuit.swift), request-bound final saves and causal DNS-disable write facts over the same store. Logical deadline and physical cleanup remain distinct. AppState's old writers remain until its single activation; current focused verification is not release acceptance.
+
+Completed (2026-12-14 audit, #369): PR #258 deleted AppState's own writers, so [`ConfigurationStore`](../../Sources/ConduitRuntime/ConfigurationStore.swift) under [`RuntimeConfigurationWorkflow`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) is the one ordered writer, and AppState saves through the editor client. Stop sets its fence before its acknowledgement and saves the disable afterwards ([`RuntimeServiceWorkTests`](../../Tests/ConduitTests/RuntimeServiceWorkTests.swift), [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift), [`ConfigurationWorkflowAdmissionTests`](../../Tests/ConduitTests/ConfigurationWorkflowAdmissionTests.swift)). Quit fences the runtime and flushes the final edit save within the total budget of [0039](0039-total-app-quit-budget.md) ([`RuntimeQuitFlush`](../../Sources/ConduitRuntime/RuntimeQuitFlush.swift), [`AppStateHarnessTests`](../../Tests/ConduitTests/AppStateHarnessTests.swift)). Cross-process exclusion is the lease of [0017](0017-exclusive-state-directory-writer.md). Daemon-mode Quit, which only disconnects, follows the daemon client under #48.
 
 ## Open questions
 

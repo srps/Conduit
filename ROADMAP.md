@@ -1,7 +1,7 @@
 # Conduit Roadmap
 
 The execution queue and sole tracker of product-work status. Reviewed against the
-checkout and open issues on 2026-10-26. Conduit remains a macOS-native Swift corporate proxy manager;
+checkout and open issues on 2026-12-14. Conduit remains a macOS-native Swift corporate proxy manager;
 no rewrite or cross-platform port is planned.
 
 Implementation rationale, dependencies, and acceptance criteria live in
@@ -20,321 +20,144 @@ with remaining validation called out separately. An item needs a pillar fit.
 See also [Product Pillars](./CONTRIBUTING.md#product-pillars), [`AGENTS.md`](./AGENTS.md),
 and [`docs/STYLE.md`](./docs/STYLE.md).
 
-## Immediate priorities (2026-10-29)
+## Current (2026-12-14)
 
-The runtime architecture program ([#186](https://github.com/srps/Conduit/issues/186),
-[#180](https://github.com/srps/Conduit/issues/180),
-[#183](https://github.com/srps/Conduit/issues/183)) shipped in
-[0.6.1](https://github.com/srps/Conduit/releases/tag/v0.6.1), published on
-2026-10-29 at 22:40:28 UTC. PR #258 merged the single AppState
-activation and RuntimeActor isolation; PR #262 merged the release-QA concurrency
-repairs and strict NIO enforcement. The owner-approved signed tag workflow,
-complete hosted gates and [normal-path signed machine acceptance](./docs/verification-release-0.6.1-2026-10-29.md)
-pass. The exact official 0.6.1 bundle is installed and serving, without a helper
-reinstall. The completed owner run has 23 passing checks, four observations and
-no errors. The old 0.6.0 tag/draft and earlier evidence stay preserved. The
-publication was observed during documentation closeout; this PR changes no
-release asset or tag. The independent Swift continuation/TSan finding
-remains tracked in #118, with its failed full run and scoped passes distinguished.
-On `512a6b0` the Release job stalled under buffered test output; its cause is
-unknown. Test-only guards and a line-buffered Release test step followed, with
-production Source unchanged
-([checkpoint](./docs/verification-runtime-installed-2026-10-29.md#release-ci-stall-on-512a6b0-and-the-test-guards)).
+[0.7.0](https://github.com/srps/Conduit/releases/tag/v0.7.0) is the latest
+release. It brought level-triggered VPN detection (decisions 0047 and 0048,
+modelled in [`formal/vpn-detection/`](./formal/vpn-detection/)), split DNS that
+follows the resolvers a VPN pushes (0044), the full-tunnel default-resolver
+override (0049), the network-resolver fallback (0050), upstream proxy names
+resolved through the tunnel (0051), no DoH route through the upstream (0052),
+trusted networks (0058) and the first loop-confined channel handler (0056).
+0.6.2 and 0.6.1 are summarized in [`CHANGELOG.md`](./CHANGELOG.md).
 
-| Stage | Current state | Remaining work |
-| --- | --- | --- |
-| Contracts and mechanisms | Typed lifecycle/configuration values, framed client/service, bounded observation/replay, verified store and file readers are merged. | Broader event families migrate with their owners. |
-| Shared owner | PR253 converges DNS, tunnels and proxy on one lifecycle/store path, with preparation-time capture, exact freshness and Stop/Quit policy. PR257 adds guarded host-owned audit parity. | AppState now consumes the single owner; release acceptance is in the final row. |
-| Actual client integration | PR254 connects host admission/observation, private frozen updates, receipts, preferences/admin persistence and final Quit saves through the actual framed clients. | Integrated through AppState; final release gates are in the last row. |
-| Native client completion | PR256 merged saved Start receipts, explicit reload, bounded preflight/credential/wake operations, typed recovery and DNS health after local and hosted checks. | Selected ten-second Quit passes the fake profile and scoped installed checks. Signed 0.6.1 Quit was observed within 5.92 s of the prompt, including owner reaction; slow-helper expiry remains unobserved on a real machine. |
-| AppState, isolation and release | The single AppState activation (0031) and RuntimeActor isolation merged in PR #258. The collection profile (0038), 64 KiB ordinary and 8 MiB private frames, production resource and fairness measurements, and source-qualified native Dev checks pass. PR #262 repairs the pool and test concurrency defects found during release QA. Final hosted and release-certificate packaging gates pass; the owner's signed 0.6.1 normal-path run passes its scoped acceptance. | Released as 0.6.1. Broader sanitizer/runtime and hardening follow-ups retain their recorded scope; the 0.6.0 tag/draft stay preserved. |
+Owner acceptance is a separate lane. Do not add happy-path tests merely to
+declare these items closed:
 
-The [RuntimeActor activation verification](./docs/verification-runtime-actor-activation-2026-10-28.md)
-keeps the source-qualified isolation, collection-fairness, sanitizer and native Dev
-evidence. The [Quit correction](./docs/verification-runtime-quit-deadline-2026-10-28.md)
-is the production checkpoint: seven affected production Release trials/162 checks
-pass with fake effects. Earlier measurements remain scoped to unchanged paths.
+- **Kerberos KDC recovery ([#99](https://github.com/srps/Conduit/issues/99))**
+  needs a real KDC-failure recurrence on an installed build.
+- **Self-update ([#111](https://github.com/srps/Conduit/issues/111))** needs the
+  negative paths, platform coverage and key and certificate backup evidence
+  ([decision 0010](./docs/decisions/0010-self-update.md)).
+- **Path-based socket sweeps** need split-tunnel and released-build checks on a
+  real VPN ([decision 0011](./docs/decisions/0011-vpn-path-based-socket-sweeps.md)).
+- **0.7.0 real-network checks:** sleep, wake and process death on a real
+  full-tunnel VPN for the resolver override
+  ([0049](./docs/decisions/0049-take-the-default-resolver-back-from-a-full-tunnel.md));
+  the network-resolver fallback on an office LAN
+  ([0050](./docs/decisions/0050-ask-the-network-resolver-when-doh-is-silent.md));
+  the Cisco import, the prompt's domain rule, the after-wake option and an MDM
+  profile for trusted networks
+  ([0058](./docs/decisions/0058-trust-a-named-network-for-the-proxies-names.md)).
+  Decisions 0043, 0044, 0045 and 0052 also carry a pending owner check; the
+  [decision index](./docs/decisions/README.md) lists each one.
+- **Runtime isolation acceptance ([#47](https://github.com/srps/Conduit/issues/47))**:
+  Stop and status stay responsive with a slow or stuck helper, Quit at the
+  10 s expiry, and no authentication prompt during drain.
 
-Historical installed checkpoint (2026-10-29, before PR #258 merged). The installed candidate's executable (`a894b35a…`) was built from
-`97a5b43`, without a helper reinstall or helper change. In the owner's lifecycle run, 37 checks
-pass, 1 is attention and none fail or are unproven. After both Stop and Quit, all eight
-journal-scoped per-service proxy field sets, seven resolver files and six launchd variables
-were back to their captured priors. The listener closed. Quit took at most 1.91 s, including
-the owner's reaction. After relaunch and a manual Start, HTTPS/CONNECT, Kerberos and the helper
-worked. The Stop attention is a preserved user prior under existing policy. Whether a global
-route to Conduit remained after Quit is unproven. The run does not cover heavy load, a slow
-helper or autostart. `983ba39` adds two recovery-policy tests and no Source change. With them,
-all 41 local checks pass: 3,773 tests, four skips and 103 scenarios. Hosted Swift, Release
-(Swift 6.3.3), slow-drain and CodeQL pass on `8a036fe`. At that checkpoint, final-head CI, the merge of #258,
-release-certificate packaging and owner-approved publication remained. The merge
-and 0.6.0 draft have since completed; current 0.6.1 work is recorded above.
+## Release scope
 
-Historical checkpoint (2026-10-28, before installation). The [observation-order checkpoint](./docs/verification-runtime-split-dns-observation-2026-10-28.md)
-records the correction `97a5b43`: all 41 local checks pass
-(3,771 tests/four skips/103 scenarios), with independent source and causal-control
-reviews. The host test explicitly selects its intended record order, while a unit
-witness covers the other valid order implied by CI. Production executable lines
-are unchanged; a misleading comment is corrected. The optimized build, 107 affected
-tests and ten fresh Debug host histories pass. The exact-source mechanical candidate
-rebuild, strict/deep signature verification and early read-only helper preflight pass;
-the candidate was then archived, unlaunched and uninstalled. The [real-tunnel checkpoint](./docs/verification-runtime-tunnel-fixture-2026-10-28.md)
-retains the prior copied-handler removal and actual-forwarder coverage.
+**0.6 core (stages 1–4), shipped in 0.6.1:** typed runtime contracts, one shared
+`RuntimeHost`, a single AppState activation and RuntimeActor isolation. See
+[CHANGELOG 0.6.1](./CHANGELOG.md#061) and decisions 0013–0039.
 
-At that checkpoint, pushed head `6cb3657` passed the complete hosted Swift workflow,
-slow-drain and CodeQL. Its Release standard suite completed with two order-dependent
-assertions failing before optimized compilation; the selected production contract
-preserved the correct final state. That Release failure is superseded by the passing
-`8a036fe` run above. Installation then required the owner to quit the serving 0.5.8 and
-approve the stable Applications installation. Normal Start applies the saved login-item
-flag. The rollback plan used the preserved 0.5.8 at that stable path, never the inactive
-0.5.5 copy.
+**Stage 5 — strengthen the shared implementation.** Separately scoped
+follow-ups, each in its own issue; none gates a release:
 
-Historical checkpoints follow. The [client-owner checkpoint](./docs/verification-runtime-client-owner-2026-10-27.md)
-records the scoped independent review and all 41 passing local gates: 3,619 tests
-(four skips), 103 simulator records and perf. PR254 merged after exact-head hosted Swift/CodeQL passed. Do not copy test profiles into production.
-The resolved-source actual-client probe passed 29 mode/trials and independent
-review, including the production Quit routine. Whole-probe numbers are not
-installed-app RAM or shipping responsiveness claims.
-
-The merged [module-owner verification](./docs/verification-runtime-module-owner-2026-10-27.md)
-records all 41 local workflow checks, 3,551 tests (four skips), 103 simulator
-records, 26 clean guard mutations and exact-head hosted evidence for PR253.
-The [physical-ordering verification](./docs/verification-runtime-physical-ordering-2026-10-27.md)
-records its narrower scope. Separate existing limitations remain #250 (shared
-pool Stop isolation) and [#255](https://github.com/srps/Conduit/issues/255)
-(the apparently unreachable legacy recovery-failure notification); #251
-(applied ephemeral endpoints) and #252 (wall-clock flap metrics) are fixed. Keep these
-investigations separate from the behavior-preserving activation.
-
-Earlier evidence remains with its owning slice:
-[client/service](./docs/runtime-client-stage1-inventory.md),
-[store](./docs/verification-configuration-store-2026-10-25.md),
-[session authority](./docs/verification-session-store-authority-2026-10-25.md),
-[display/profile measurements](./docs/verification-runtime-display-2026-10-25.md),
-[diagnostic drain](./docs/verification-diagnostic-marker-drain-2026-10-26.md), and
-[activation decision](./docs/design-runtime-adoption-cut-review.md).
-These checks establish neither RuntimeActor isolation nor installed-app acceptance.
-
-The owner's #205 Settings-path check passed in a dev build before 0.5.8 shipped;
-installed-build validation remains separate.
-
-1. **Safe dev bundle ([#23](https://github.com/srps/Conduit/issues/23)) [Rel, Sim]**
-   — separate identity/name, automatic fake-machine mode, scratch state and
-   ad-hoc signing. Reject installation and never share the production path.
-   This now has a practical trigger: tandem testing selected a personal signing
-   identity and generated repeated prompts, and duplicate bundle IDs made status
-   inspection ambiguous. No private-key ACL change is needed.
-   Implemented locally with Claude and reviewed by Codex; actual ad-hoc bundle
-   launch selected FakeMachine without `--dev`, and the serving process remained
-   unchanged ([decision 0016](./docs/decisions/0016-isolated-development-bundle.md)).
-   Final gates are recorded in the [checkpoint evidence](./docs/verification-runtime-first-slice-2026-10-24.md).
-2. **Sanitizer continuation race ([#118](https://github.com/srps/Conduit/issues/118))
-   [Rel, Sim]** — track A remains open; track B shipped in 0.5.5. No
-   continuation race fix or new suppression is claimed. Investigate structured
-   teardown and the reduced reproducer before substantial actor-isolation work;
-   this is a test-confidence workstream, not proof of a production race.
-
-The owner reports stable daily use. The next development effort reduces bugs
-found while changing the runtime: typed contracts and model-based verification
-accompany host convergence instead of becoming separate projects to finish first.
-The owner authorized staged implementation on 2026-10-24 after the final overalls
-cross-check. Selected shapes and remaining slice-specific gates are in the
-[runtime design](./docs/design-runtime-host-contract.md), with accepted refinements
-in decisions [0013](./docs/decisions/0013-runtime-module-isolation.md),
-[0014](./docs/decisions/0014-runtime-client-stream.md) and
-[0015](./docs/decisions/0015-save-before-apply.md). Claude implements and verifies
-each slice on the owner's subscription; Codex reviews the checkpoint. Existing
-accepted decisions retain their status.
-
-The path-based VPN migration shipped in 0.5.6 was validated on the owner's
-full-tunnel VPN with a pre-release build; split-tunnel and the released build
-are still pending
-([decision 0011](./docs/decisions/0011-vpn-path-based-socket-sweeps.md)).
-
-Owner acceptance is a separate lane: #99 needs a real KDC-failure recurrence;
-#111's normal 0.5.3→0.5.4 preflight/install passed, but negative paths, platform
-coverage and key-backup evidence remain. Do not add more happy-path tests merely
-to declare these acceptance items closed. See `docs/validation-0.5.3.md`.
-
-## Proposed release scope
-
-**0.6 core — typed runtime contracts and one runtime host.** Stages 1–4 below
-are the core scope. Each stage has its own behavioral and compatibility checks;
-new runtime behavior adds unit tests and a pm-sim scenario. This is one program,
-not a requirement to finish every event or property test before extraction:
-
-1. **One runtime host ([#186](https://github.com/srps/Conduit/issues/186)),
-   accepted** ([decision 0031](./docs/decisions/0031-incremental-runtime-development-single-activation.md)).
-   **Stage 1 — contracts and persistence, implemented for the shared host.**
-   The actual framed `RuntimeClient` now reaches the sole host/workflow/store,
-   with typed commands, causal receipts, bounded observation/replay/pages and
-   private frozen editor values. [PR254](https://github.com/srps/Conduit/pull/254)
-   records integration; the [native-client checkpoint](./docs/verification-runtime-native-client-2026-10-27.md)
-   adds saved Start, explicit reload, typed recovery, helper/credential/wake
-   integration and host-owned DNS health. AppState now consumes it through the
-   measured production composition (stage 3). Production v2 socket transport is a
-   later milestone; shipped v1 and helper IPC remain compatible.
-
-   Durable edits save before ordinary apply, while Stop/Quit proceed independently
-   of failed saves ([0015](./docs/decisions/0015-save-before-apply.md)). One store
-   holds a mixed runtime/platform apply until its required inputs verify
-   ([0025](./docs/decisions/0025-hold-mixed-configuration-apply.md)). External edits
-   refuse saves until explicit reload; reload verifies and reconciles eligible
-   changes without discarding another client's draft
-   ([0027](./docs/decisions/0027-refuse-external-configuration-edits.md),
-   [0032](./docs/decisions/0032-explicit-reload-and-reconcile.md)). No second
-   loader, writer, compatibility parser or snapshot registry is selected.
-
-   One canonical state root, OS-backed exclusive lease and fixed writable names
-   protect runtime/platform/preferences/journal ownership
-   ([0017](./docs/decisions/0017-exclusive-state-directory-writer.md),
-   [0020](./docs/decisions/0020-canonical-runtime-writer-root.md),
-   [0028](./docs/decisions/0028-fixed-writable-state-filenames.md)). The verified
-   store consumes that session and reports persistence, eligibility and physical
-   settlement separately. Its shared bounded readers preserve rejected files,
-   validate strict syntax/Unicode throughout and retain valid unknown fields and
-   first-key-wins behavior. Schema two refuses inexact saves; no schema upgrade
-   is needed ([0023](./docs/decisions/0023-exact-schema-two-persistence.md),
-   [0024](./docs/decisions/0024-strict-configuration-file-grammar.md)).
-   Platform/preferences files use 128 KiB each; the journal is separate
-   ([0026](./docs/decisions/0026-bounded-platform-and-preferences-files.md)).
-
-   Private requests and replies use separate 8 MiB caps; ordinary reply/stream
-   frames use 64 KiB. Configuration counts/string bounds apply at load/import
-   and wire boundaries through one typed resource traversal. Tunnels are native
-   local forwards: 64 is the primary performance case, 128 the hard ceiling.
-   See [0018](./docs/decisions/0018-private-configuration-request.md),
-   [0019](./docs/decisions/0019-private-configuration-frame-budget.md),
-   [0021](./docs/decisions/0021-bounded-configuration-at-all-boundaries.md),
-   [0022](./docs/decisions/0022-configuration-identity-path-and-host-bounds.md),
-   [0030](./docs/decisions/0030-ordinary-runtime-reply-frame-cap.md) and
-   [0034](./docs/decisions/0034-private-editor-reply-frame-cap.md).
-   Collection observation caps are selected in
-   [0038](./docs/decisions/0038-bounded-runtime-collection-capture.md);
-   the app now consumes the measured production profile and selected ten-second
-   total Quit wait (0039). Release/resource trials, source-qualified native Dev checks,
-   hosted standard/optimized checks on `8a036fe` and the owner's installed-candidate
-   run pass. Final-head hosted CI remains.
-
-   Earlier source/test counts are historical checkpoints, kept in the linked
-   [client inventory](./docs/runtime-client-stage1-inventory.md),
-   [store verification](./docs/verification-configuration-store-2026-10-25.md) and
-   [session authority verification](./docs/verification-session-store-authority-2026-10-25.md).
-   The single AppState switch and RuntimeActor isolation are implemented in draft
-   PR #258. The owner's installed-candidate run passes for normal use
-   ([verification](./docs/verification-runtime-installed-2026-10-29.md)).
-2. **Stage 2 — extract the shared host.** Merged in PR #221 (`3d566d8`): `RuntimeHost` now lives
-   in ConduitRuntime, first with the daemon as its entry point. The stage-3 activation removes AppState's twin.
-   The move preserves MainActor and existing policy, with the daemon fake-machine
-   suite and explicit composition dependencies. The owner selected ConduitRuntime
-   for the host and an event-only RuntimeEvents target; control values/client/
-   codec stay in ConduitShared with ProxyControlBridge mapping. Broad kernel/file
-   splitting is not a prerequisite. Client/stream semantics are selected in decision 0014.
-3. **Stage 3 — incremental host development, one AppState activation.** Develop
-   and verify DNS, tunnels and proxy in reviewable host increments, then switch
-   AppState once and delete its replaced runtime/save paths together (0031).
-   The activation is implemented in draft PR #258, with local full workflow and
-   exact-head hosted checks passed. Native isolated Dev lifecycle and focused final-edit Quit checks pass, the consumed app logger drain is corrected, and production resource and control-fairness measurements pass. The owner's installed-candidate run passes for normal use, and the 0.6.0 notes are versioned. Release-certificate packaging and publication remain; it is not released. AppState retains editor drafts and UI responsibilities. Migrate the event
-   families touched by each slice. Bring
-   [#183](https://github.com/srps/Conduit/issues/183)'s independent models,
-   bounded exhaustive exploration and seeded tests alongside lifecycle,
-   subscription and supersession work. Merge twin tests only after parity is
-   demonstrated, retaining thin composition/client suites.
-4. **Stage 4 — runtime isolation.** Move runtime-owned control work off the main
-   actor, meeting [#47](https://github.com/srps/Conduit/issues/47) and
-   [#79](https://github.com/srps/Conduit/issues/79)'s remaining acceptance lists.
-   `ProxyOrchestrator`, `LifecycleLane` and `RuntimeReconciler` move with the host:
-   moving the host alone would not complete this stage.
-   The owner selected one shared RuntimeActor declared in ProxyKernel for the
-   full runtime control-owner cluster. UI remains MainActor, NIO stays on its
-   loops, and blocking effects stay on PlatformWork. Preserve serialized platform
-   operations and bounded total termination. Reconciler flag effects now use the
-   existing PlatformWork queue, with Stop quiescence and actual-client witnesses
-   ([prerequisite checkpoint](./docs/verification-runtime-actor-prerequisites-2026-10-28.md)).
-   The split-DNS gate/file prerequisite also passes independent review and all
-   41 checks (3,710 tests, four existing skips, 103 simulator records), with
-   [test-first regression evidence](./docs/verification-runtime-dns-effects-2026-10-28.md).
-   [PR #259](https://github.com/srps/Conduit/pull/259) carries these verified
-   prerequisites. The [relay/helper prerequisite](./docs/verification-runtime-relay-effects-2026-10-28.md)
-   also passes all 41 checks and exact-head hosted CI. The
-   [diagnostic correction](./docs/verification-runtime-diagnostics-2026-10-28.md)
-   passes corrected full workflow and independent review after a write/close
-   race found in review; nine fresh Release probe trials and three optimized
-   consumer/logger trials pass. Its first passing workflow alone was not acceptance; the activation checkpoint below carries the later hosted and native checks.
-   The [whole isolation move](./docs/verification-runtime-actor-activation-2026-10-28.md) is implemented and independently reviewed. All 41 checks pass on the product checkpoint (3,766 tests, four existing skips, 103 simulator scenarios), and isolated native Dev lifecycle/final-edit Quit checks pass. The full production profile and optimized fairness pass: status/Stop admission answer during the full projection. The test-maintenance workflow also passes (3,768 tests, four existing skips, 103 scenarios), as does its exact-head hosted CI, including the older Swift 6.3.3 compiler. The owner's installed-candidate run passes for normal use; heavy-load and slow-helper behavior on a real machine are not covered. Work per turn stays bounded, and diagnostics cannot gate control progress.
-
-**Stage 5 — strengthen the shared implementation (separately scoped follow-ups).**
-A bounded applied-state slice may join 0.6 once defined and validated; the full
-list below does not gate the core release:
-
-1. **Applied state per surface ([#194](https://github.com/srps/Conduit/issues/194)
-   remainder).** Track desired, durable and actually applied state separately;
-   retain pending/failed/superseded work and reconcile the login item at launch.
-   Use typed surface outcomes and model-based ordering tests. 0.5.7's retries
-   are mitigation, not completion. Full process ownership and durable helper
-   leases remain the later production-daemon gate (#48).
-   Save-before-apply and its Stop/Quit exceptions are listed as behavior changes
-   in the core release notes (0015); per-surface applied state and partial
-   durable writes remain here.
+1. **Applied state per surface ([#194](https://github.com/srps/Conduit/issues/194)).**
+   A per-surface desired, durable and applied record with typed outcomes;
+   reconcile the login item at launch; test the direct system-PAC repoint; an
+   ordering model.
 2. **Scheduling primitive ([#181](https://github.com/srps/Conduit/issues/181)).**
-   `HealthChecker` is the first consumer. #207 fences stale completions but does
-   not finish non-overlap or fence every pool side effect. Define the primitive
-   and its bounded model together; migrate other timers only when touched.
+   A single-flight scheduler with an injected clock that drops overlapping
+   ticks, coalesces requests and fences pool effects on Stop; move
+   `HealthChecker` onto it with a bounded model.
 3. **Journal envelope ([#182](https://github.com/srps/Conduit/issues/182)).**
-   0.5.7 reads it. The 0.6.0 candidate still writes the format 0.5.8 reads;
-   writing the envelope is this separate follow-up, and the ISO-8601 reader and
-   the 0.1.x DNS importer go one release after it.
-4. **Remaining timeout semantics:** [#197](https://github.com/srps/Conduit/issues/197)
-   is fixed for the breaker and the health check's idle-socket timeout (#276):
-   a response timeout counts only when silence spans two origins. The rest
-   ([#280](https://github.com/srps/Conduit/issues/280)) is still open: the
-   prober's slow `CONNECT`, the DNS health tick, the launchd residue read,
-   CONNECT failover on a timeout and the first authentication's deadline, plus
-   the [#184](https://github.com/srps/Conduit/issues/184) spike. The half-open
-   probe slot now belongs to the attempt that took it, and a refused CONNECT
-   dial feeds the breaker ([#279](https://github.com/srps/Conduit/issues/279)).
+   Write the v1 envelope and `platform.journal_migrated`; one release later
+   remove the ISO-8601 reader and the 0.1.x importer.
+4. **Upstream selection and timeouts.** The failover, probe and breaker
+   redesign is specified and model-checked before any change
+   ([#310](https://github.com/srps/Conduit/issues/310)). The remaining timeout
+   semantics ([#280](https://github.com/srps/Conduit/issues/280)) and a stalled
+   407 body with no deadline ([#343](https://github.com/srps/Conduit/issues/343))
+   follow it.
 5. **Liveness-audit follow-ups:** the direct-connect cache
-   ([#196](https://github.com/srps/Conduit/issues/196)), DNS cache stores
-   across a transport reset ([#200](https://github.com/srps/Conduit/issues/200))
-   and the `VPNStateFuser` latch ([#202](https://github.com/srps/Conduit/issues/202)).
-   PAC invalidation on the first path change
-   ([#198](https://github.com/srps/Conduit/issues/198)) is fixed. So is launch
-   recovery on a timed-out probe ([#201](https://github.com/srps/Conduit/issues/201)),
-   which now reads the helper's relay witness (decisions 0041 and 0042) and
-   passed the owner's real-machine check.
-6. **Configuration:** bypass-list validation and CIDR entries
+   ([#196](https://github.com/srps/Conduit/issues/196)), the DNS cache
+   generation check and origin-cache clear
+   ([#200](https://github.com/srps/Conduit/issues/200)), and a wake with the
+   client listener stopped ([#314](https://github.com/srps/Conduit/issues/314);
+   the monitor half shipped in 0.7.0).
+6. **DNS follow-ups:** the Settings toggle for VPN-pushed resolvers (0044 unit
+   4, [#290](https://github.com/srps/Conduit/issues/290)); the network
+   fingerprint with `dnsFollowVPNResolvers` off
+   ([#367](https://github.com/srps/Conduit/issues/367)); DoH after a fixed-port
+   change ([#340](https://github.com/srps/Conduit/issues/340)); the lease kept
+   after a failed DNS Start ([#348](https://github.com/srps/Conduit/issues/348));
+   relay and launch-recovery gaps ([#281](https://github.com/srps/Conduit/issues/281));
+   a helper that refuses the app's identity
+   ([#282](https://github.com/srps/Conduit/issues/282)); a hung helper's
+   resolver key ([#335](https://github.com/srps/Conduit/issues/335)); the
+   helper restoring system DNS when its session dies
+   ([#274](https://github.com/srps/Conduit/issues/274)). DNS forwarding in
+   gateway mode ([#206](https://github.com/srps/Conduit/issues/206)) is
+   deferred by the owner.
+7. **Events and diagnostics:** typed event families
+   ([#180](https://github.com/srps/Conduit/issues/180), under Now), the gaps
+   seen in a VPN flap outage ([#333](https://github.com/srps/Conduit/issues/333)),
+   `events.ndjson` rotation that drops all history
+   ([#329](https://github.com/srps/Conduit/issues/329)) and the unreachable
+   recovery-failure branch ([#255](https://github.com/srps/Conduit/issues/255)).
+8. **Concurrency and isolation:** loop confinement for the remaining channel
+   handlers (decision 0056 units 2–8,
+   [#361](https://github.com/srps/Conduit/issues/361)); removing the 0054
+   suppression once the toolchain stops reproducing it
+   ([#118](https://github.com/srps/Conduit/issues/118)); the registration path
+   check off the event loop ([#163](https://github.com/srps/Conduit/issues/163));
+   runtime-scoped auth failure memories
+   ([#31](https://github.com/srps/Conduit/issues/31)); runtime-owned request-body
+   spooling ([#81](https://github.com/srps/Conduit/issues/81), with paths
+   coordinated with [#82](https://github.com/srps/Conduit/issues/82),
+   [decision 0006](./docs/decisions/0006-module-boundaries.md)); tunnel cleanup
+   that spares transparent-proxy connections
+   ([#250](https://github.com/srps/Conduit/issues/250)); and the small patch-review
+   follow-ups ([#283](https://github.com/srps/Conduit/issues/283)). Any new
+   user-facing limit or incompatible rejection needs an explicit compatibility
+   decision.
+9. **Configuration:** bypass-list validation and CIDR entries
    ([#172](https://github.com/srps/Conduit/issues/172)), and changed defaults
    reaching existing configs ([#173](https://github.com/srps/Conduit/issues/173)).
-7. **DNS forwarding in gateway mode
-   ([#206](https://github.com/srps/Conduit/issues/206)), deferred by the
-   owner.** Since #205 the forwarder binds 127.0.0.1 whatever the listen host,
-   so the rule that blocks DNS in gateway mode no longer protects anything.
-
-**Following 0.5.x patches — runtime isolation.** #31 and #81 are patch candidates
-when delivered as focused ownership/correctness changes. For #31, pin restart and
-draining-connection lifetimes, isolate failure memories and retain process-wide
-GSS serialization. Stage #81's private spool ownership/off-loop cleanup separately
-from aggregate budgets and replay backpressure, coordinating paths with #82
-([decision 0006](./docs/decisions/0006-module-boundaries.md)). Validate
-cancellation, failures, concurrent runtimes and slow-origin replay. #163 (the
-registration path check off the event loop) fits here too. Any new user-facing
-limit or incompatible rejection policy needs an explicit compatibility decision
-rather than being hidden in an internal refactor.
-
-**Developer tooling — #23.** Land the separate dev bundle independently; it needs
-no production version bump. Ad-hoc signing, a distinct identity, automatic fake
-mode and rejection of installation are its acceptance gates.
+10. **Test reliability:** helpers that dial an unowned upstream
+    ([#318](https://github.com/srps/Conduit/issues/318)), helper Settings
+    lifecycle coverage ([#20](https://github.com/srps/Conduit/issues/20)), and the
+    flaky or sanitizer-sensitive tests
+    [#288](https://github.com/srps/Conduit/issues/288),
+    [#294](https://github.com/srps/Conduit/issues/294),
+    [#322](https://github.com/srps/Conduit/issues/322),
+    [#323](https://github.com/srps/Conduit/issues/323),
+    [#326](https://github.com/srps/Conduit/issues/326),
+    [#355](https://github.com/srps/Conduit/issues/355),
+    [#356](https://github.com/srps/Conduit/issues/356),
+    [#366](https://github.com/srps/Conduit/issues/366) and
+    [#368](https://github.com/srps/Conduit/issues/368).
+11. **App icon ([#285](https://github.com/srps/Conduit/issues/285)):** re-export
+    it with an alpha channel and the macOS icon shape.
 
 **Stage 6 — production daemon/client transition (after the shared host).** Next
 1–3 remain a separate milestone: exclusive process ownership/readiness, durable
-owner-death recovery (#48, with #32/#76), production socket and LaunchAgent
+owner-death recovery ([#48](https://github.com/srps/Conduit/issues/48), with
+[#32](https://github.com/srps/Conduit/issues/32) and
+[#76](https://github.com/srps/Conduit/issues/76)), production socket and LaunchAgent
 lifecycle, and real user-session Keychain/Kerberos/CFNetwork validation. Sharing
 one implementation does not establish one production owner. Preserve later
 external settings; retire the AppleScript second-writer path as part of that
 authority contract. API approval and the necessary ADRs precede implementation.
 
-**Later product work.** Named
-profiles and location switching (#114/#115) and broad kernel splitting (#85,
+**Later product work.** Named profiles and location switching
+([#114](https://github.com/srps/Conduit/issues/114),
+[#115](https://github.com/srps/Conduit/issues/115)), the remaining module moves
+([#78](https://github.com/srps/Conduit/issues/78),
+[#80](https://github.com/srps/Conduit/issues/80)) and broad kernel splitting
+([#85](https://github.com/srps/Conduit/issues/85),
 [decision 0007](./docs/decisions/0007-kernel-file-split-first.md)) follow the
 ownership work. Refactor size alone does not require a minor version.
 
@@ -344,8 +167,8 @@ ownership work. Refactor size alone does not require a minor version.
 2. [~] **Secure GitHub Releases updating ([#111](https://github.com/srps/Conduit/issues/111))** — implemented for 0.5: Sparkle 2 in a nested updater process, an EdDSA-signed appcast per release, a project-held release certificate the helper pin admits ([`docs/release-signing.md`](./docs/release-signing.md)), events and simulator coverage. Candidate helper/installation preflight and fixed staging bounds shipped in 0.5.3; owner-installed 0.5.3→0.5.4 logged a successful authenticated preflight and replacement. Owner-installed 0.5.0→0.5.1→0.5.2 updates have logged proxy restoration, relaunch, readiness-before-reapply and resumed authentication on the current macOS 26 Apple Silicon machine (`docs/validation-0.5.3.md`). Remaining: new-preflight/negative-path/platform validation and key-backup evidence. Original scope: manual and opt-in automatic checks, release notes, and explicit Install Update and Restart. Prefer Sparkle 2 with Ed25519-authenticated archives and an embedded verification key. Preserve config/state, preflight helper identity compatibility, restore proxy/DNS before shutdown, and reapply only after readiness. Keep downloads/staging/retries bounded and recover from verification/replacement/launch failures. A brief interruption is acceptable; Developer ID/notarization and zero-downtime handoff do not gate this feature. See [decision 0010](./docs/decisions/0010-self-update.md). [OSS, Rel, Sec, UI, Obs, Sim]
 3. [~] **Owner-death recovery and one mutation authority ([#48](https://github.com/srps/Conduit/issues/48))** — app and daemon launch recovery exist. A separate production-daemon milestone after shared-host convergence, not a gate for the 0.6 core extraction. Remaining: exclusive ownership of platform mutations and durable recovery when no replacement runtime starts. Coordinate journal authority, authenticated helper sessions, and any helper-owned leases; preserve later external changes. This is a production daemon-migration gate. [Rel, Sec, Dmn, Sim]
 4. [~] **Request-body replay bounds and isolation ([#81](https://github.com/srps/Conduit/issues/81))** — per-body bounded spooling exists. Remaining: runtime-owned private spool storage, aggregate disk/queued-write budgets, replay backpressure tied to downstream completion/writability, off-event-loop cleanup, and structured failure reporting. Cover slow origins, disk failures, cancellation, and concurrent runtimes. [Rel, Sec, Eff, Sim]
-5. [~] **Typed event contracts ([#180](https://github.com/srps/Conduit/issues/180))** — begin with #186's client boundary and migrate complete families alongside each host slice. Closed typed payloads derive stable names, categories, fields and human detail; compatibility and redaction cross the same codec/control bridge. Completion of every family is not a prerequisite for host extraction. Status (branch checkpoint): lifecycle, configuration-workflow, runtime-service and proxy-recovery event families have typed producers/codecs/projections alongside the changed owners; the remaining legacy families and hand-maintained catalogue migrate separately. [Obs, Rel, Sim]
-6. [~] **Model-based verification ([#183](https://github.com/srps/Conduit/issues/183))** — independent reference models, bounded exhaustive exploration for small finite state spaces, and seeded/shrunk sequences for larger inputs. Begin with lifecycle/subscription ordering; add applied-state and scheduler models when those owners change. Fail on exhausted exploration budgets and show sensitivity to injected bugs. Status: production lifecycle, admission/replay and verified-store models are implemented. The adopted editor/workflow models and actual-host integration are implemented in the release candidate; the asynchronous capture flight is verified with RuntimeActor, including unsuppressed TSan over selected actor/host/client tests. Broader scheduler/applied-state coverage follows its owning changes. [Rel, Sim]
+5. [~] **Typed event contracts ([#180](https://github.com/srps/Conduit/issues/180))** — migrate complete families alongside each owner that changes. Closed typed payloads derive stable names, categories, fields and human detail; compatibility and redaction cross the same codec/control bridge. Status: lifecycle, configuration-workflow, runtime-service and proxy-recovery families are typed. About 178 `detail: "k=v"` producer sites remain in ProxyKernel; migrate them per owner, generate `docs/events.md` from the types, and show typed fields in `pmctl`. [Obs, Rel, Sim]
+6. [~] **Model-based verification ([#183](https://github.com/srps/Conduit/issues/183))** — independent reference models, bounded exhaustive exploration for small finite state spaces, and seeded/shrunk sequences for larger inputs. Begin with lifecycle/subscription ordering; add applied-state and scheduler models when those owners change. Fail on exhausted exploration budgets and show sensitivity to injected bugs. Status: lifecycle, workflow, store, editor and runtime-service models are implemented, and VPN detection is checked in TLA+ ([`formal/vpn-detection/`](./formal/vpn-detection/), decision 0057). Remaining: a seeded ConfigDiff model, the #181 and #194 models with their owners, and a shared bounded explorer. The breaker model belongs to [#310](https://github.com/srps/Conduit/issues/310). [Rel, Sim]
 
 ## Next
 

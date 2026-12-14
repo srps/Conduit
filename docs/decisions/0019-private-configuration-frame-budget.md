@@ -96,6 +96,8 @@ Does not prove: codec allocation bounds, release-build memory, control responsiv
 coverage or real-machine behavior. The corrected local source passed all workflow-equivalent gates; those are
 unit/simulator checks, not owner or real-machine validation.
 
+Remaining (2026-12-14 audit, #369): the in-memory part is done under the successor 0021: refusal before save and admission, one private transfer with Stop and status capacity of their own, and their tests (see 0021's 2026-12-14 paragraph and [`RuntimePrivateEditor.swift`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift)). What is left is this record's socket-adapter rule, a private transfer on a connection separate from Stop and status. No production socket carries private configuration yet; that belongs to the production daemon and socket milestone under [#48](https://github.com/srps/Conduit/issues/48) (ROADMAP Stage 6). The decoder-memory and Stop-latency measurements across transfer and save phases have not been run either.
+
 ## Open questions
 
 Measured working-memory, lifetime, capacity and total shutdown budgets remain

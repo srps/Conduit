@@ -251,7 +251,7 @@ Sources/ProxyKernel/
 
 Notes:
 
-- **Protocol size follows responsibility, not a universal three-method limit.** `SecretStore` has four required methods for credential storage, and `ProxyAuthenticator` has four methods plus its scheme property for a stateful handshake. The `PlatformIntegration` composite (originally planned as an 8-method god protocol) is deliberately deferred to the daemon-first work — see [`docs/design-module-split.md § PlatformIntegration (deferred)`](./design-module-split.md).
+- **Protocol size follows responsibility, not a universal three-method limit.** `SecretStore` has four required methods for credential storage, and `ProxyAuthenticator` has four methods plus its scheme property for a stateful handshake. There is no composite platform protocol: `RuntimeHost` composes PlatformMac's managers, and the narrow seams above, `RuntimeReconcilerHost` and `UserNotifying` keep each side effect replaceable by a fake.
 - **`package` access** everywhere. Types are visible within the SwiftPM package but not to external consumers. This access level limits external visibility; using protocols rather than concrete types at target boundaries remains an architectural rule reviewed at call sites.
 - **`LogSink`'s `@autoclosure` extension** lets call sites skip message interpolation when a level is filtered out. `DiscardingLogSink.minLevel` returns `.error` (the highest case) so every `.debug`/`.info`/`.notice`/`.warning` call short-circuits before building the string.
 
@@ -262,7 +262,7 @@ Notes:
 | File                         | Contents                                                                                                                |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `ProxyConfig.swift`          | The ~50-field `Codable` root config + `testFixture()` (vendor-neutral)                                   |
-| `ConfigDefaults.swift`       | `ConfigDefaultsProvider` protocol + `GenericDefaults` + `LegacyConfigMigration` (additive `decodeIfPresent` paths)     |
+| `ConfigDefaults.swift`       | `ConfigDefaultsProvider` protocol + `GenericDefaults`                                                                  |
 | `PresetLoader.swift`         | Bundled preset index/record loader for `Resources/Presets/*.json`; validates decoded configs before returning them      |
 | `ConfigSections.swift`       | Nested `Codable` struct groupings referenced from `ProxyConfig`                                                        |
 | `ConfigValidation.swift`     | Runtime problem classification for Settings and start/subsystem gates; storage format/resource acceptance is separate                |
@@ -392,7 +392,7 @@ App responsibilities are split by purpose:
 
 Production, dev and harness compositions explicitly provide every runtime effect. Dev and harness use FakeMachine, fake credentials/helper/login items and scratch paths. Notification authorization remains app-owned; real network-path and wake observation are explicit host adapters in the dev composition. They are not made fake by the bundle identity.
 
-The app's old direct persistence, runtime-manager, reconciler and recovery callbacks are removed with this activation. Thin app/client tests retain draft, presentation, composition and termination policy; runtime lifecycle assertions belong to the shared host and its clients. The whole RuntimeActor move is implemented and independently reviewed; its evidence is in the [activation checkpoint](./verification-runtime-actor-activation-2026-10-28.md). Applicable installed-machine acceptance remains separate.
+The app's old direct persistence, runtime-manager, reconciler and recovery callbacks are removed with this activation. Thin app/client tests retain draft, presentation, composition and termination policy; runtime lifecycle assertions belong to the shared host and its clients. The whole RuntimeActor move is implemented and independently reviewed; its evidence is in the [activation checkpoint](./archive/verification-runtime-actor-activation-2026-10-28.md). Applicable installed-machine acceptance remains separate.
 
 ### Dev instance (`Conduit --dev`)
 
@@ -522,17 +522,16 @@ checking config-lock ownership, remain manual diagnostics, not CI guarantees.
 
 ## What's next
 
-The module split is complete. The CFNetwork PAC evaluator and `SecretBytes` shipped afterward, and a security-hardening wave tightened helper IPC versioning + IPv6 metadata canonicalisation. A UI performance cleanup cut menu-bar CPU spikes via the orchestrator's two-tier snapshot emission + an O(1) active-connection store + the Settings UI for the CFNetwork evaluator. The security-foundation batch added the threat model, centralized log/event sanitization, `pm-proxy` auth outcome parity, SNI false-positive fuzz coverage, and DNS question-match checks before cache/forward. Sequencing + scope sketches for the rest live in [`docs/design-split-followups.md`](./design-split-followups.md); priorities and status live in [`ROADMAP.md`](../ROADMAP.md), with acceptance criteria in [`planning.md`](./planning.md).
+The module split is complete. The CFNetwork PAC evaluator and `SecretBytes` shipped afterward, and a security-hardening wave tightened helper IPC versioning + IPv6 metadata canonicalisation. A UI performance cleanup cut menu-bar CPU spikes via the orchestrator's two-tier snapshot emission + an O(1) active-connection store + the Settings UI for the CFNetwork evaluator. The security-foundation batch added the threat model, centralized log/event sanitization, `pm-proxy` auth outcome parity, SNI false-positive fuzz coverage, and DNS question-match checks before cache/forward. The original follow-up sketches are archived in [`docs/design-split-followups.md`](./design-split-followups.md); priorities and status live in [`ROADMAP.md`](../ROADMAP.md), with acceptance criteria in [`planning.md`](./planning.md).
 
 - **`pm-tunnel` auth-event carrier** — `pm-proxy` now reports runtime auth outcomes through the orchestrator, but `pm-tunnel` still constructs the tunnel stack directly and has no `RuntimeEventLog` owner. Add one only when the event-stream shape needs it.
 - **Reliability scenarios** — `auth-storm`, `connection-flood`, and `upstream-flap` exist; audit remaining tunnel-health and DNS-poison coverage against the queue in `ROADMAP.md`.
 - **Preset externalization shipped** — vendor defaults now live in bundled JSON resources; runtime persistence falls back to generic defaults.
-- **`PlatformIntegration` design** — the composite protocol for system-proxy / DNS / env / login-item side-effects, driven by the control-plane reload path's actual call sites (not speculation). See [`docs/design-module-split.md § PlatformIntegration (deferred)`](./design-module-split.md) for why the 8-method god protocol was rejected during the split.
 
 ## References
 
 - [`docs/design-module-split.md`](./design-module-split.md) — file-by-file migration history, per-stage shipped notes, deviations, and the lessons that carried forward.
-- [`docs/design-split-followups.md`](./design-split-followups.md) — sketches for the security, daemon-first, and OSS-prep follow-ups with sequencing and explicit non-goals.
+- [`docs/design-split-followups.md`](./design-split-followups.md) — archived sketches for the post-split security, daemon-first, and OSS-prep follow-ups.
 - [`docs/design-tunnel-dns-override.md`](./design-tunnel-dns-override.md) — `TunnelDNSResponder` + `TunnelResolverManager` design.
 - [`docs/design-dns-intercept-transparent-proxy.md`](./design-dns-intercept-transparent-proxy.md) — DNS intercept + transparent TCP proxy design.
 - [`docs/design-vpn-flap-resilience.md`](./design-vpn-flap-resilience.md) — `VPNStatusObserving` design and the original fuser, since replaced by [level-triggered detection](./design-vpn-detection-level-triggered.md). Precedent for the side-effect-behind-protocol pattern.

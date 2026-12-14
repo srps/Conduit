@@ -42,9 +42,9 @@ The actual bridge/codec samples include eight 513-byte scalar fields: the escape
 These are measured points, not a maximum. An all-NUL profile demonstrates six encoded bytes per raw byte:
 1,024 raw bytes need 6,144 encoded string-content bytes, excluding the JSON quotes.
 The exact measurements, source trace, fixture and exploration limits are in
-[the service checkpoint](runtime-service-engine-checkpoint-2026-10-25.md#text-inventory-no-implementation-owner-decision-needed).
+[the service checkpoint](runtime-service-engine-checkpoint-2026-10-25.md#text-inventory-historical-before-decision-0029).
 
 The owner has selected the policy, and it is recorded as [decision 0029](decisions/0029-bound-runtime-display-text.md). It is implemented through the shared helper, and the populated scalar fields and notices are measured with actual codec framing in the checkpoint. The frame and retention profile is still reviewed separately, and no shipping value is selected by this draft.
 Revisit on new display fields, altered redaction/encoding, or measured views beyond the selected envelope.
 
-The completed widened baseline measures 49,376 bytes including its line feed. The owner subsequently selected 64 KiB replies/stream frames in [0030](decisions/0030-ordinary-runtime-reply-frame-cap.md). The remaining shipping profile and actual-host scheduling/latency are still separate gates. [Final verification](verification-runtime-display-2026-10-25.md).
+The completed widened baseline measures 49,376 bytes including its line feed. The owner subsequently selected 64 KiB replies/stream frames in [0030](decisions/0030-ordinary-runtime-reply-frame-cap.md). The remaining shipping profile and actual-host scheduling/latency are still separate gates. [Final verification](archive/verification-runtime-display-2026-10-25.md).

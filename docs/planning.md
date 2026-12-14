@@ -17,7 +17,7 @@ decision. The menu bar should cover routine tasks; the main window should make
 configuration and diagnosis clear. The user-session daemon should keep traffic
 flowing when the UI exits.
 
-The [product pillars](../README.md#product-pillars) remain the contributor contract.
+The [product pillars](../CONTRIBUTING.md#product-pillars) remain the contributor contract.
 [`STYLE.md`](./STYLE.md) and [`AGENTS.md`](../AGENTS.md) define the engineering rules:
 bounded state, validation at boundaries, explicit lifetimes, structured events,
 and machine side effects behind injectable protocols and fakes. The architectural
@@ -55,7 +55,7 @@ entry boundary; fake effects and owned scratch state exercise the same host.
 The verified slice includes bounded credential coalescing and stopped-producer
 settlement, without exposing store internals or activating AppState. Actual
 sole-store/workflow adoption, its typed decisions and independent model remain the
-next cut; [verification](./verification-runtime-host-effects-2026-10-25.md) records
+next cut; [verification](./archive/verification-runtime-host-effects-2026-10-25.md) records
 all 40 local checks and the scope limits.
 
 Module/isolation shape selected by the owner on 2026-10-24: a new ConduitRuntime
@@ -393,7 +393,7 @@ research or a language-learning preference does not create an implementation tra
 
 The owner selected resource/startup limits and legacy compatibility (decisions
 0021/0022), and schema2 exact committed durations with explicit refusal rather
-than silent normalization (0023). The [current contract checkpoint](design-runtime-host-contract.md#selected-refinements-and-current-evidence-2026-10-24)
+than silent normalization (0023). The [current contract checkpoint](design-runtime-host-contract.md#selected-refinements-and-current-evidence-2026-10-25)
 links the authoritative records, alternatives and probe limits. Frame/domain
 budgets are now selected; actual global private admission, control responsiveness,
 write quiescence and total shutdown remain implementation/verification work.

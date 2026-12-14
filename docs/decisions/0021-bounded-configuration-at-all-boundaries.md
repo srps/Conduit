@@ -124,7 +124,7 @@ Legacy extraction reuses one frozen document and stages candidates before writes
 [ConfigurationFileGateTests.swift](../../Tests/ConduitTests/ConfigurationFileGateTests.swift)
 and [ScenarioConfigFileBoundary.swift](../../Sources/pm-sim/ScenarioConfigFileBoundary.swift)
 cover refusal and original-byte preservation. See the
-[combined verification record](../verification-configuration-boundary-2026-10-24.md).
+[combined verification record](../archive/verification-configuration-boundary-2026-10-24.md).
 
 Partial, for the private request boundary and the kernel's typed check only:
 
@@ -140,14 +140,16 @@ Sidecar adoption is implemented under [0026](0026-bounded-platform-and-preferenc
 platform/preferences inputs share the file gate and their 128 KiB cap; raw browser-URL
 checks precede fallback and typed decoding. See
 [ConfigSidecarBoundaryTests.swift](../../Tests/ConduitTests/ConfigSidecarBoundaryTests.swift)
-and the [sidecar verification record](../verification-config-sidecar-boundary-2026-10-24.md).
+and the [sidecar verification record](../archive/verification-config-sidecar-boundary-2026-10-24.md).
 
 Remaining: global private-body admission;
 supported-case memory/latency; writer coverage and Stop/status responsiveness.
 Does not prove: complete all-boundary enforcement,
 working-memory maxima, actual write quiescence or real-machine behavior.
 
-Runtime-file replacement read-back (2026-10-24): the package `ConfigurationFileReader.read(at:limit:)` lets the verified replacement's pre-read and read-back use the same reader, with the approved 8 MiB ceiling as the pre-read limit. The read-back limit is `max(staged length, observed prior length)`, and the reader adds its single probe byte. A larger unchanged prior therefore reads back in full after a failed write. The store core now consumes the conditional replacement through StateRootSession (PRs232/242). Sidecar reads/replacements use their separately selected 128 KiB budget under0026; app/daemon startup takes the OS lease under0028. Actual host/store adoption and complete shutdown/writer accounting remain open. See [the verification note](../verification-runtime-file-replacement-2026-10-24.md).
+Runtime-file replacement read-back (2026-10-24): the package `ConfigurationFileReader.read(at:limit:)` lets the verified replacement's pre-read and read-back use the same reader, with the approved 8 MiB ceiling as the pre-read limit. The read-back limit is `max(staged length, observed prior length)`, and the reader adds its single probe byte. A larger unchanged prior therefore reads back in full after a failed write. The store core now consumes the conditional replacement through StateRootSession (PRs232/242). Sidecar reads/replacements use their separately selected 128 KiB budget under0026; app/daemon startup takes the OS lease under0028. Actual host/store adoption and complete shutdown/writer accounting remain open. See [the verification note](../archive/verification-runtime-file-replacement-2026-10-24.md).
+
+Remaining (2026-12-14 audit, #369): the supported-case measurement this record asks for before adoption was never run. It is owned by [#374](https://github.com/srps/Conduit/issues/374): peak and idle memory and update latency of configurations at these limits, on a release build.
 
 ## Open questions
 

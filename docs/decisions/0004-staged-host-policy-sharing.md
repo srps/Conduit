@@ -2,7 +2,7 @@
 
 - Date: 2026-09-23
 - Decision: superseded (owner, 2026-09-23, #79; superseded 2026-10-21, #186)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: 0001
@@ -34,7 +34,9 @@ Each extracted policy has one implementation that both hosts consume, and both f
 - Both hosts use [`RuntimeReconciler`](../../Sources/PlatformMac/RuntimeReconciler.swift), [`PlatformWork`](../../Sources/PlatformMac/PlatformWork.swift) and [`LifecycleLane`](../../Sources/PlatformMac/LifecycleLane.swift).
 - #90 centralized intercept-file refresh in [`DNSManager`](../../Sources/PlatformMac/DNSManager.swift); #83 added the daemon credential-store seam.
 
-Does not prove: that the hosts behave the same. Both still construct their own managers and observers, and the remaining duplication is listed in #79.
+Completed (2026-12-14 audit, #369): the successor's work finished what this record set out to do. PR #258 made the app compose the same [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift) as the daemon ([`AppComposition`](../../Sources/Conduit/App/AppComposition.swift), [`DaemonRuntimeEffects`](../../Sources/ConduitDaemon/DaemonRuntimeEffects.swift)) and deleted AppState's own reconciler, observer and manager construction, so each shared policy has one implementation. The network-path monitor is injected at those entry points through [`NetworkPathObserving`](../../Sources/PlatformMac/NetworkPathObserving.swift), with `FakeNetworkPathObserver` in [`PlatformFakes.swift`](../../Sources/PlatformMac/PlatformFakes.swift). #79 is closed.
+
+Does not prove: that the daemon host behaves like the app's on a real machine; only the app hosts the runtime in production (#48).
 
 ## Open questions
 

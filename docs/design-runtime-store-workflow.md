@@ -2,7 +2,7 @@
 
 Status: reviewed with Claude Code through the owner's claude.ai Max subscription.
 The store core below is implemented and checked in focused tests (2026-10-25, see
-[the verification note](verification-configuration-store-2026-10-25.md)). The client
+[the verification note](archive/verification-configuration-store-2026-10-25.md)). The client
 engine is implemented but unadopted; host adoption and the apply path remain
 unimplemented. This refines
 implementation planning for decisions 0014, 0015, 0017 and 0018. The owner selected
@@ -292,7 +292,7 @@ v2 contract, and the owner selected 64 KiB replies/stream frames in
 baseline measures 49,376 bytes including LF. The remaining coherent service
 profile, actual-owner scheduling and the integration work below still gate
 production adoption. This does not move the semantic store or introduce a
-parallel writer/client path. See [display verification](verification-runtime-display-2026-10-25.md).
+parallel writer/client path. See [display verification](archive/verification-runtime-display-2026-10-25.md).
 
 
 Reviewed with official Claude Code through the owner's claude.ai Max subscription,

@@ -2,7 +2,7 @@
 
 - Date: 2026-10-25
 - Decision: accepted (owner, 2026-10-25, #186: selected “Bound display text with explicit notices (Recommended)”)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -142,8 +142,15 @@ release probes in [the experiments directory](../experiments/runtime-display-cod
 show the scalar snapshot path flat across 101 unpooled updates (+16 B). The full 40-check
 workflow is running and is not complete, and independent review is pending.
 
-Does not prove: the owner's shipping profile; any frame, retention or deadline value;
-host or store adoption; known-event detail bounds or redaction; the v1 probe text;
+Completed (2026-12-14 audit, #369): the host projects every snapshot and collection row
+through this policy before the framed clients carry it.
+[`RuntimeHostControlOwner.swift`](../../Sources/ConduitRuntime/RuntimeHostControlOwner.swift)
+calls `RuntimeSnapshotControlProjection` for the snapshot and the row pages (#254), and
+the app reads its status only through those clients (#258). The shipping frame and
+capacities are 0030's and 0038's. The probe mapping still has no caller: the shared
+owner refuses `test-upstream` as not implemented, so no v2 probe is produced yet.
+
+Does not prove: any frame, retention or deadline value; known-event detail bounds or redaction; the v1 probe text;
 RSS behaviour; the row path's allocation; any time bound for URL-dense fields; a universal
 memory bound; a real VPN or installed build. Numeric widths are covered only by the one
 widened-metadata baseline shape.

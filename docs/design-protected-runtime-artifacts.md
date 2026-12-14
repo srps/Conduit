@@ -36,7 +36,7 @@ Startup lease adoption follows protection: acquire off the owner before migratio
 
 The one-timer policy described in the historical checkpoint can refuse the phase's extra marker wait after its first wait already drained: the cancelled timer body may still own its slot. Deterministic early/late `DiagnosticFlush` witnesses reproduce this mechanism. The correction keeps one logical caller and one outstanding notify, with a fixed maximum of two live timer bodies for the events writer only. Other writers retain one. Timeout/cancel notify custody still refuses overlapping waits. Reservation identity prevents an old timer from settling or removing a newer one; cleanup joins all physical parts.
 
-The phase deadline, per-writer cap, ordering, single extra wait and fail-closed authority retention remain unchanged. Saturation by timer bodies from earlier calls can still report busy. See the [current verification note](verification-diagnostic-marker-drain-2026-10-26.md) for implementation/acceptance status and alternatives; no total-shutdown claim follows.
+The phase deadline, per-writer cap, ordering, single extra wait and fail-closed authority retention remain unchanged. Saturation by timer bodies from earlier calls can still report busy. See the [current verification note](archive/verification-diagnostic-marker-drain-2026-10-26.md) for implementation/acceptance status and alternatives; no total-shutdown claim follows.
 
 ## Implementation checkpoint (2026-10-25)
 
@@ -54,7 +54,7 @@ Implemented in source, not yet release-validated. Actual scratch pm-proxy alias 
 - **Late events**: at most one events confirmation beyond the first events wait. It is spent early after an audit or events shortfall, or late for the snapshot's own unconfirmed-result event. A late event with no time left is reported as unconfirmed, with the console line still derived.
 - **Callbacks**: `RuntimeHost`'s snapshot-change delivery reads the canonical orchestrator snapshot when it runs. An older delivery therefore writes the current state, not the value it was emitted with, and it cannot resurrect an older file after the final stop. The main-actor hop is kept for ordering with the other observers.
 - **Bounds claim**: the snapshot writer holds one value being written and one pending. It does not bound the `ObserverDeliveries` tasks that precede it. Those tasks queue on the main actor and are not limited by the writer's two slots.
-- **Verification**: see [the protected-snapshot verification note](verification-protected-snapshot-2026-10-25.md).
+- **Verification**: see [the protected-snapshot verification note](archive/verification-protected-snapshot-2026-10-25.md).
 - **Remaining synchronous work**: the logger's own 2 s flush still blocks the caller (documented, #47). The app's twin and the `ProxyOrchestrator` termination cleanup are unchanged.
 - **Not proved**: power-loss durability, readback, the whole shutdown bound (#47), log rotation (#233), startup naming or lease adoption, and the owner's real-machine behavior.
 
@@ -75,7 +75,7 @@ Implemented in source, not yet release-validated. Actual scratch pm-proxy alias 
   The cleanup fact is independent of the failure streak, so a close during a streak is reported too. Retirement is terminal, so the fact is published at most once per writer.
 - **Archive limits**: `maxBytes` must be positive and `archives` at least one. The initializer asserts both, and nothing normalizes them.
 - **Not claimed**: global boundedness of the app's log path. The pending-write queue (#47) is still unbounded, and the flush and close still block the main thread through `queue.sync` (#47). Infinite Settings toggles are not bounded across their lifetime. Physical disk IO is not bounded. The pre-open kind check judges only the path it observes: a path swapped after that check, or a device open that blocks, is not bounded. The guard narrows the retarget window and does not close it. A non-cooperating process that retargets a path between an admit and a write is not excluded.
-- **Verification**: see [the protected-log verification note](verification-protected-log-2026-10-25.md).
+- **Verification**: see [the protected-log verification note](archive/verification-protected-log-2026-10-25.md).
 
 
 ### Physical-backend alternative considered

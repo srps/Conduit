@@ -50,6 +50,8 @@ Each lands on its own, passing the full `swift.yml` checks.
 - #81, in part: #129 added structured spool failure events (`request.body_spool_failed`, `request.body_spool_cleanup_failed`) in [`HTTPProxyHandler`](../../Sources/ProxyKernel/Proxy/HTTPProxyHandler.swift), moved spool setup off NIO loops, and fixed plain-HTTP body truncation; the [`request-body-spool`](../../Sources/pm-sim/RequestBodySpoolScenarios.swift) scenario covers it.
 - #76, #78, #80 and #82 have not started. [`Package.swift`](../../Package.swift) still gives `ConduitHelper` a `ProxyKernel` dependency and has no `ConduitSyntax` target.
 
+Remaining (2026-12-14 audit, #369): none of the five moves is complete. [`Package.swift`](../../Package.swift) still gives `ConduitHelper` a `ProxyKernel` dependency, and `TCPRelay` and `UDPRelay` stay in [`ProxyKernel`](../../Sources/ProxyKernel/Network/TCPRelay.swift) ([#76](https://github.com/srps/Conduit/issues/76)). There is no `HelperCore` or `ConduitSyntax` target ([#78](https://github.com/srps/Conduit/issues/78)). The Keychain codec has not moved to PlatformMac ([#80](https://github.com/srps/Conduit/issues/80)). Spool isolation and budgets are owned by [#81](https://github.com/srps/Conduit/issues/81). [`RuntimeEnvironment.userDefault()`](../../Sources/ProxyKernel/Support/RuntimeEnvironment.swift) still chooses paths inside the kernel ([#82](https://github.com/srps/Conduit/issues/82)).
+
 Does not prove: spool isolation between runtimes, aggregate spool budgets or replay backpressure, which #81 still lists.
 
 ## Open questions

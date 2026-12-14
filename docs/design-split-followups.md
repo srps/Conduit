@@ -1,5 +1,7 @@
 # Kernel/Platform Split — Follow-Up Work
 
+> **Archived historical design doc (2026-12-14).** These follow-ups shipped or were overtaken by the runtime-host work. Many types named below no longer exist, among them `PlatformIntegration`, `PlatformMacIntegration`, `SystemProxyApplying`, `SystemDNSApplying`, `EnvironmentApplying`, `LoginItemControlling`, `NotificationDispatching`, `DaemonHost`, `PACResolver` and `PACScriptEvaluator`. For the current module graph and seams read [`architecture.md`](./architecture.md); for open work read [`ROADMAP.md`](../ROADMAP.md).
+>
 > **Status (revised 2026-04-27):** originally written after the module split (2026-04-22) for four follow-ups; refreshed after the auth-runtime fix (`fix(auth): surface Kerberos→NTLM fallback as event/UI; bound lateBoundAuthenticatorProvider stack growth`) landed on `fix/auth-runtime-outcome-and-stack-leak`. CFNetwork PAC and `SecretBytes` have shipped; the dependent log-sink/event-detail sanitization has also shipped. The fifth bonus follow-up (headless auth-event surfacing) is partially shipped: `pm-proxy` now wires auth outcomes into the orchestrator, while `pm-tunnel` still has no event carrier.
 >
 > **Note on identifiers:** vendor-specific names were neutralized for the public release — where a type or file appears with a generic name (e.g. `CorporateDefaults`), the original in git history used a vendor-specific name; treat these as scrubbed placeholders, not literal historical filenames.

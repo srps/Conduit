@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #224 precision policy checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -132,13 +132,12 @@ The initial precision wrapper passed 440 tests. Integrated with runtime-file bou
 and editable private transport, the focused suite passed 697 tests and the final
 full Swift run passed 2846 tests with two skips and no failures. The exact-persistence
 and authentication-length scenarios each passed eight assertions. See the
-[combined verification record](../verification-configuration-boundary-2026-10-24.md)
+[combined verification record](../archive/verification-configuration-boundary-2026-10-24.md)
 for the complete workflow evidence and limits. These are automated checks, not
 owner or real-machine validation.
 
-Does not prove: asynchronous store ordering, read-back ambiguity, expected
-revisions, partial component results, physical write quiescence, Stop/Quit fences
-beyond the quit path, or shutdown latency. The gate tests drive `AppState` through the
+Does not prove: physical write quiescence on a real volume, power-loss durability,
+or shutdown latency. The gate tests drive `AppState` through the
 harness, not the Settings UI. The NTLM scenario calls the real authenticator with
 synthetic credentials, not a network handshake. Real-machine behavior is not covered.
 
@@ -175,10 +174,22 @@ Parent review accepted the kernel-owned duration inventory and the thin existing
 The store's canonical-comparison correction also protects exact text intent: Unicode-equivalent Swift
 strings can have different persisted URL/text bytes. Current and candidate values use the existing stagers
 on the store worker, preserving known repair values without reusing equality authority. The
-[verification checkpoint](../verification-configuration-source-2026-10-26.md) records source mutations,
-independent review and full local checks. The separate [apply-side correction (#246)](../verification-byte-exact-runtime-intent-2026-10-26.md)
+[verification checkpoint](../archive/verification-configuration-source-2026-10-26.md) records source mutations,
+independent review and full local checks. The separate [apply-side correction (#246)](../archive/verification-byte-exact-runtime-intent-2026-10-26.md)
 keeps the runtime adoption predicate and PAC/credential cache identity sensitive to the bytes they consume;
 its own evidence and remaining checks do not imply AppState convergence.
+
+Completed (2026-12-14 audit, #369): the representability check now sits at the store
+boundary the app uses. [`ConfigurationStoreIO.swift`](../../Sources/ConduitRuntime/ConfigurationStoreIO.swift)
+stages every runtime write through `ProxyConfigPersistence.stagedFile` before any write,
+and the app's saves reach that store only as private updates through
+[`RuntimeEditorSession.swift`](../../Sources/Conduit/App/RuntimeEditorSession.swift) and
+[`RuntimePrivateEditor.swift`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift)
+(#254, #258). [`ConfigSaveGateTests.swift`](../../Tests/ConduitTests/ConfigSaveGateTests.swift)
+asserts a refused duration leaves the file's bytes and the unsaved edit, by field and
+not value. Partial component results, read-back ambiguity and expected baselines are
+covered by [`ConfigurationStoreTests.swift`](../../Tests/ConduitTests/ConfigurationStoreTests.swift);
+the mixed-apply hold is 0025's.
 
 ## Open questions
 

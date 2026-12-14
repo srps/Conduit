@@ -2,7 +2,7 @@
 
 The current probe drives RuntimeActor from a MainActor driver and compiles in Swift 6 mode. The [final f3abd5f run](runs/f3abd5f-runtime-actor/README.md) passes all 31 fresh trials and 481 checks on clean, stable production source/objects. The corrected pressure-only run qualifies its label erratum. Probe-only owner-held windows deliberately block one pool thread: run them without strict-pool mode; the runner does not enforce that exclusion.
 
-The [focused c8547b7 run](runs/c8547b7-actor-focus/README.md), [prior lifetime run](runs/673e53a-lifetime/README.md), [diagnostic checkpoint](../../verification-runtime-diagnostics-2026-10-28.md) and [isolation preparation](../../verification-runtime-actor-preparation-2026-10-28.md) are historical checkpoints, not substitutes for the final-source evidence.
+The [focused c8547b7 run](runs/c8547b7-actor-focus/README.md), [prior lifetime run](runs/673e53a-lifetime/README.md), [diagnostic checkpoint](../../archive/verification-runtime-diagnostics-2026-10-28.md) and [isolation preparation](../../archive/verification-runtime-actor-preparation-2026-10-28.md) are historical checkpoints, not substitutes for the final-source evidence.
 
 The older `ef3e4df` measurements below remain historical. Their exact probe and
 runner are recoverable from the immutable Git links in that run's README;

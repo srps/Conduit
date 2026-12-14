@@ -11,7 +11,7 @@
 
 The forwarder asks the first server of the enabled split-DNS entries about every name under one of their domains, waits up to 2 s, and before this change answered SERVFAIL when nothing came back. The internal servers are often reachable only through the VPN, and a VPN client's gateway hostname is often under the same corporate domain. Off the VPN, the gateway's name was then unresolvable, so the VPN could never come up to make the internal server reachable. Observed on a phone hotspot: the forwarder answered SERVFAIL after about 2 s for the gateway's name, while the hotspot's resolver and a public resolver both answered it.
 
-The [2026-09-09 review](../review-2026-09-09.md) noted that recognized internal names stayed on the internal-server path, and asked whether the public DoH fallback that other names take after an internal failure or NXDOMAIN is permitted, since an incomplete internal-domain list exposes names to the DoH provider. This record does not answer that question, which stays open. It widens what reaches the DoH providers: names under a configured split-DNS domain now reach them too, but only while the internal server gives no reply at all.
+The [2026-09-09 review](../archive/review-2026-09-09.md) noted that recognized internal names stayed on the internal-server path, and asked whether the public DoH fallback that other names take after an internal failure or NXDOMAIN is permitted, since an incomplete internal-domain list exposes names to the DoH provider. This record does not answer that question, which stays open. It widens what reaches the DoH providers: names under a configured split-DNS domain now reach them too, but only while the internal server gives no reply at all.
 
 ## Decision
 
@@ -52,4 +52,4 @@ Does not prove: that the VPN client connects from an off-VPN network with an ins
 ## Open questions
 
 - Resolved by #290 part 1: the servers of the entry the name matched (longest suffix) are asked in order, a server whose circuit is open is skipped, and the event's `server=` lists the servers asked or `none`. The VPN's own resolvers are #290 part 2, decided in [0044](0044-split-dns-follows-vpn-pushed-resolvers.md).
-- Whether public DoH fallback for names outside the internal-domain list is permitted, the [2026-09-09 review](../review-2026-09-09.md)'s question, is not decided here.
+- Whether public DoH fallback for names outside the internal-domain list is permitted, the [2026-09-09 review](../archive/review-2026-09-09.md)'s question, is not decided here.

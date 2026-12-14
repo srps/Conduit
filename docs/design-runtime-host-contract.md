@@ -1,7 +1,7 @@
 # Shared runtime contracts and host: owner review draft
 
 Date: 2026-10-24. Status: **selected architecture; staged implementation authorized**.
-Implementation status: merged foundations include the typed lifecycle family, framed RuntimeClient/service, verified store and session authority. The current shared-host workflow slice consumes that store; the service/client adapter and AppState activation remain open. See [ROADMAP](../ROADMAP.md) for current execution status, the [workflow verification](verification-runtime-workflow-2026-10-26.md) for this slice, and the [next private editor review](design-runtime-editor-contract-review.md) for the next affected APIs.
+Implementation status: merged foundations include the typed lifecycle family, framed RuntimeClient/service, verified store and session authority. The current shared-host workflow slice consumes that store; the service/client adapter and AppState activation remain open. See [ROADMAP](../ROADMAP.md) for current execution status, the [workflow verification](archive/verification-runtime-workflow-2026-10-26.md) for this slice, and the [next private editor review](design-runtime-editor-contract-review.md) for the next affected APIs.
 
 Prepared by Codex with Claude Code architecture and persistence-policy review,
 using the owner's `claude.ai` Max subscription. The owner selected the module and
@@ -68,7 +68,7 @@ is merged and unadopted. Runtime/file bounds and exact persistence merged in
 PRs 227–230; PR231 adds the ordinary framed client. PR232 merges the unadopted
 verified-store core with one shared loader and replacement path. It passed all
 39 local checks and hosted Swift/CodeQL; optional hosted review failures are not
-clean-review evidence. See [the store verification](verification-configuration-store-2026-10-25.md).
+clean-review evidence. See [the store verification](archive/verification-configuration-store-2026-10-25.md).
 PR235 merges the bounded admission, observation, page and replay service with its
 models; the real host/client adapter remains unadopted. PR242 connects the store to
 private session authority. PR243 implements mandatory effects and actual-host
@@ -351,7 +351,7 @@ The shared host now freezes one value snapshot, collection revision and exact to
 
 A first page that waited for its capture is answered as an ordinary request for that capture's revision. It is current when that revision remains current, otherwise explicitly stale, expired or not captured. Reusing the cursor path avoids a second decision table and prevents endless recapture of a superseded first page. Shutdown wakes parked readers immediately, prevents new captures and rejects late results; retained rows can still be read. A needed post-shutdown capture reports not-captured with the exact total when the current reference supplies it.
 
-The selected 8 MiB is retained encoded rows; the existing separate staging term allows one capture of up to 4 MiB. Object/string storage is outside those encoded accounts. A frozen whole snapshot can keep older copy-on-write storage of any snapshot collection, including an unselected larger one, alive across mutations until its job ends; there is no whole-value RAM bound. Parked pages use read slots, so exhausted slots can make another status read busy; Stop retains its own lane. A complete current list can remain unavailable under churn faster than capture plus paging. Neither a latency guarantee nor new refresh policy is selected by this implementation. The [activation checkpoint](verification-runtime-actor-activation-2026-10-28.md) records source review, causal tests and measurements.
+The selected 8 MiB is retained encoded rows; the existing separate staging term allows one capture of up to 4 MiB. Object/string storage is outside those encoded accounts. A frozen whole snapshot can keep older copy-on-write storage of any snapshot collection, including an unselected larger one, alive across mutations until its job ends; there is no whole-value RAM bound. Parked pages use read slots, so exhausted slots can make another status read busy; Stop retains its own lane. A complete current list can remain unavailable under churn faster than capture plus paging. Neither a latency guarantee nor new refresh policy is selected by this implementation. The [activation checkpoint](archive/verification-runtime-actor-activation-2026-10-28.md) records source review, causal tests and measurements.
 
 ```swift
 package enum ControlRuntimeFrame: Codable, Sendable {

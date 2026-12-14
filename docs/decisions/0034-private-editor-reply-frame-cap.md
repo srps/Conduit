@@ -2,7 +2,7 @@
 
 - Date: 2026-10-26
 - Decision: accepted (owner, 2026-10-26, #186: selected “8 MiB private replies (Recommended)”)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -108,7 +108,7 @@ scenarios passed. Independent subscription-backed reviews returned READY, and fo
 mutations failed their intended assertions before byte-exact restoration and passing checks. The
 [actual Release experiment](../experiments/private-editor-codec/README.md) measures reply sizing,
 owner/draft lifetimes and batched reading. Its conservative numeric allowance is 7,499,714 bytes.
-The [verification checkpoint](../verification-private-editor-codec-2026-10-26.md) records scope and limits.
+The [verification checkpoint](../archive/verification-private-editor-codec-2026-10-26.md) records scope and limits.
 All 41 local workflow checks passed on unchanged source (3,412 Swift tests, zero failures and four skips;
 103 simulator records passed). Actual-host service adoption remains due. Causal save receipts remain with the workflow that implements canonical
 intent merging; admission is kept separate from settlement.
@@ -118,11 +118,19 @@ the ceiling choice and records its source hash, commands and independent rerun.
 It does not establish the actual reply codec's allocation costs or a production
 service profile.
 
-Does not prove: universal allocation bounds, host/client transfer fairness,
-complete sole-writer coverage, AppState convergence, installed-app
-behavior or release readiness.
+Does not prove: universal allocation bounds, complete sole-writer coverage,
+installed-app behavior or release readiness.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) connects the private reply codec to coherent host observations through [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift). The resolved-source actual-client run passed 29 mode/trials, including the production Quit routine; independent review checked causal receipts, fake effects, cleanup and numeric evidence. Raw measurements and earlier checkpoints are preserved. They are not shipping RAM, latency or absolute widest-frame bounds.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) connects the private reply codec to coherent host observations through [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift). The resolved-source actual-client run passed 29 mode/trials, including the production Quit routine; independent review checked causal receipts, fake effects, cleanup and numeric evidence. Raw measurements and earlier checkpoints are preserved. They are not shipping RAM, latency or absolute widest-frame bounds.
+
+Completed (2026-12-14 audit, #369): PR #258 adopted this channel as the app's only editor path: the app composes the shared host and
+its [`RuntimeEditorSession`](../../Sources/Conduit/App/RuntimeEditorSession.swift) reads and saves through the framed
+`PrivateEditorClient`. The production service profile is selected in
+[`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift), which leaves the private frames to this cap.
+Transfer under the actual adapter is exercised in [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift)
+(a busy private transfer refused before encoding while status answers, a held private round that detaches its caller and releases
+custody only after cleanup, a lapsed budget refused typed) and [`RuntimeActorFairnessTests`](../../Tests/ConduitTests/RuntimeActorFairnessTests.swift)
+(status and Stop answered while a private transfer is held).
 
 ## Open questions
 

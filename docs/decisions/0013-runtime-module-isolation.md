@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: superseded (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: 0031
@@ -81,12 +81,14 @@ Partial. The following evidence describes the original stage-1 foundation; curre
 
 The behavior-preserving extraction adds [`RuntimeHost.swift`](../../Sources/ConduitRuntime/RuntimeHost.swift) in `ConduitRuntime`, composed by [`ConduitDaemon.swift`](../../Sources/ConduitDaemon/ConduitDaemon.swift). The entry point injects process start time and terminal exit, preserving exit placement before lifecycle defer. [`NetworkPathObserving.swift`](../../Sources/PlatformMac/NetworkPathObserving.swift) keeps observer setup/lifecycle owner-confined, with callback values crossing via the delivery adapter and a fake in [`PlatformFakes.swift`](../../Sources/PlatformMac/PlatformFakes.swift). The migrated [`DaemonRuntimeHostTests.swift`](../../Tests/ConduitTests/DaemonRuntimeHostTests.swift) retains the FakeMachine suite and tests the new seams.
 
-The [host verification checkpoint](../verification-runtime-host-extraction-2026-10-24.md) records all 39 passing workflow-equivalent gates on an unchanged relevant-source fingerprint (2,509 tests, two skips; 85 simulator results and perf).
+The [host verification checkpoint](../archive/verification-runtime-host-extraction-2026-10-24.md) records all 39 passing workflow-equivalent gates on an unchanged relevant-source fingerprint (2,509 tests, two skips; 85 simulator results and perf).
 
-At the extraction checkpoint, AppState adoption, the in-memory client/stream engine and RuntimeActor isolation were not implemented. The subsequent [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) connects the shared host and private store through the real in-memory framed clients. AppState adoption and RuntimeActor remain open; a production v2 socket is not selected by this work. The updater has no ConduitRuntime dependency.
+At the extraction checkpoint, AppState adoption, the in-memory client/stream engine and RuntimeActor isolation were not implemented. The subsequent [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) connects the shared host and private store through the real in-memory framed clients. AppState adoption and RuntimeActor remain open; a production v2 socket is not selected by this work. The updater has no ConduitRuntime dependency.
 
 Does not prove: production daemon ownership, real-session auth/PAC behavior or
 machine-side concurrency safety.
+
+Completed (2026-12-14 audit, #369): PR #258 finished the open parts, as its successor [0031](0031-incremental-runtime-development-single-activation.md) records. [`AppComposition`](../../Sources/Conduit/App/AppComposition.swift) opens the shared [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift), AppState holds only the framed clients, and its duplicate lifecycle, reconciler and writer paths are deleted. The whole control-owner cluster runs on [`RuntimeActor`](../../Sources/ProxyKernel/Abstractions/RuntimeActor.swift); [`RuntimeActorPlacementTests`](../../Tests/ConduitTests/RuntimeActorPlacementTests.swift) and [`RuntimeActorFairnessTests`](../../Tests/ConduitTests/RuntimeActorFairnessTests.swift) cover placement and Status/Stop responsiveness under load. In [`Package.swift`](../../Package.swift), `ConduitUpdater` depends only on `ConduitShared`, `PlatformMac` and Sparkle, and `ConduitShared` has no first-party dependency. Production daemon ownership stays with [0002](0002-daemon-first-ownership.md) and #48.
 
 ## Open questions
 

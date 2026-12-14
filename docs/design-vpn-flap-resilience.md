@@ -1,5 +1,7 @@
 # Design: VPN Flap Resilience and Direct-Mode UX
 
+> **Partly historical (2026-12-14).** The flap windows, direct-mode UX and PAC retention below still describe shipped behaviour. The detection machinery it designs does not: `UtunDynamicStoreObserver`, `VPNStateFuser`, `NetworkPathDebouncer` and `UpstreamPoolState` have been removed. VPN detection now reads the whole dynamic-store state on every prompt; see [`design-vpn-detection-level-triggered.md`](./design-vpn-detection-level-triggered.md), decisions [0047](./decisions/0047-vpn-blind-gap-and-local-captures.md) and [0048](./decisions/0048-store-read-schedule.md), and the TLA+ models in [`formal/vpn-detection/`](../formal/vpn-detection/). The upstream breaker redesign is tracked in [#310](https://github.com/srps/Conduit/issues/310).
+
 ## Browser PAC retention and reconnect routing (2026-10-12)
 
 The local PAC follows configuration, not VPN state. With enabled upstreams,

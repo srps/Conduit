@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 implementation checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -92,12 +92,12 @@ Partial: the stage-1 foundation is implemented on this branch.
 
 - Observation slice M2B (2026-10-25, unadopted, partial): [`RuntimeSubscriptionTable.swift`](../../Sources/ConduitRuntime/RuntimeSubscriptionTable.swift) owns the subscriber cursors, the one parked wait per subscriber and exactly-once removal. [`RuntimeSnapshotSlot.swift`](../../Sources/ConduitRuntime/RuntimeSnapshotSlot.swift) holds one measured latest snapshot under a private delivery generation, and it refuses broken owner state with closed faults. The core captures the owner once per turn for `ownerDidChange`, subscribe and read, and live snapshots alternate with ordered frames. Tests: `RuntimeServiceObservationTests`, `RuntimeServiceSubscriptionTableTests`, and the bounded live model `RuntimeServiceObservationModelTests` (7,380 exhaustive sequences and 100 seeded walks, both passing). Limits and sizing are in the [checkpoint](../runtime-service-engine-checkpoint-2026-10-25.md). The live model is not an independent specification of replay, and no source mutant of these rules has been run. The replay rules (outcome interleave, eviction during catch-up, explicit refusal of replays that may miss history) are modelled over the observation log in `RuntimeServiceReplayModelTests` and tested through the core in `RuntimeServiceReplayTests`. The checkpoint's M2C section records a replay defect that was fixed and populated sizing through the Bridge. M2D gives stream pulls their own explicit lane, so parked pulls no longer refuse status reads. Its section also records a real upstream-probe outcome witness through the framed client, and a text-length inventory whose owner decision is still open.
 
-- Replay correction M2E (2026-10-25, unadopted): the log retains one last-lost control boundary across ordinary eviction and oversize skips. Replays crossing it explicitly report expired history; later replays remain available. The independent outcome-fate model now explores 37,448 depth-1–5 sequences over eight actions and 200 walks of 40. Log/core/framed witnesses failed on the earlier source and passed after correction. The combined focused wrapper passes 323 tests; the first combined full workflow found an existing PAC test callback race, corrected separately. Final all-workflow/PR evidence is recorded in [the verification note](../verification-runtime-service-pages-2026-10-25.md). No shipping text/frame policy is selected.
+- Replay correction M2E (2026-10-25, unadopted): the log retains one last-lost control boundary across ordinary eviction and oversize skips. Replays crossing it explicitly report expired history; later replays remain available. The independent outcome-fate model now explores 37,448 depth-1–5 sequences over eight actions and 200 walks of 40. Log/core/framed witnesses failed on the earlier source and passed after correction. The combined focused wrapper passes 323 tests; the first combined full workflow found an existing PAC test callback race, corrected separately. Final all-workflow/PR evidence is recorded in [the verification note](../archive/verification-runtime-service-pages-2026-10-25.md). No shipping text/frame policy is selected.
 
-Parent verification now includes executed source variants for gate release and cross-kind eviction, with exact detection mechanisms and limits in [the retained-page verification note](../verification-runtime-service-pages-2026-10-25.md). These are limited sensitivity checks, not a complete model proof.
+Parent verification now includes executed source variants for gate release and cross-kind eviction, with exact detection mechanisms and limits in [the retained-page verification note](../archive/verification-runtime-service-pages-2026-10-25.md). These are limited sensitivity checks, not a complete model proof.
 
 The service-only checkpoints above preceded actual-host adoption. The merged
-[actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md)
+[actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md)
 connects [`RuntimeHostControlOwner`](../../Sources/ConduitRuntime/RuntimeHostControlOwner.swift)
 and [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift)
 to that same framed service, with the sole configuration workflow, causal
@@ -116,10 +116,12 @@ family, its separate wire mirror and exhaustive bridge. The kernel emits at its
 existing recovery decision sites; RuntimeHost's extra recovery callback is
 removed. AppState retains its legacy notification callback until activation.
 No summary or endpoint enters the new typed payload. The same
-[native-client checkpoint](../verification-runtime-native-client-2026-10-27.md)
+[native-client checkpoint](../archive/verification-runtime-native-client-2026-10-27.md)
 adds saved Start receipts, admitted helper observations, credential cache
 invalidation and injected, coalesced wake observation. It records the focused,
 workflow and actual-adapter evidence separately from AppState activation.
+
+Completed (2026-12-14 audit, #369): PR #258 adopted the contract in the app. AppState sends commands through the framed clients composed in [`AppComposition`](../../Sources/Conduit/App/AppComposition.swift), and [`RuntimeObserver`](../../Sources/Conduit/App/RuntimeObserver.swift) consumes the bounded live subscription with bounded resubscription. The measured queue, retention and frame values are one shipping profile in [`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift), checked by [`RuntimeServiceShippingProfileTests`](../../Tests/ConduitTests/RuntimeServiceShippingProfileTests.swift) and [`RuntimeServiceProfilePressureTests`](../../Tests/ConduitTests/RuntimeServiceProfilePressureTests.swift). The decision excludes a production v2 socket from this slice; that socket and separate command and observation connections belong to the daemon transport under [0002](0002-daemon-first-ownership.md) and #48.
 
 ## Open questions
 
@@ -129,4 +131,4 @@ listener handoff policy remains a gate before changing that behavior.
 
 ### Collection capture implementation clarification — 2026-10-28
 
-The [shared-host contract](../design-runtime-host-contract.md) and [activation checkpoint](../verification-runtime-actor-activation-2026-10-28.md) record one off-owner capture flight. A first page waiting for its own capture resumes through the existing cursor path for that revision, preserving explicit current/stale/expired status. [The service](../../Sources/ConduitRuntime/RuntimeServiceCore.swift) wakes page waits immediately on shutdown, starts no new captures then, and can still serve retained rows. This clarifies implementation of the existing continuation/staleness contract; it introduces no new wire response, bound or deadline.
+The [shared-host contract](../design-runtime-host-contract.md) and [activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) record one off-owner capture flight. A first page waiting for its own capture resumes through the existing cursor path for that revision, preserving explicit current/stale/expired status. [The service](../../Sources/ConduitRuntime/RuntimeServiceCore.swift) wakes page waits immediately on shutdown, starts no new captures then, and can still serve retained rows. This clarifies implementation of the existing continuation/staleness contract; it introduces no new wire response, bound or deadline.

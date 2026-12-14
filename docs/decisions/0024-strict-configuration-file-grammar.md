@@ -105,7 +105,7 @@ migration writes. Rejected source bytes are preserved.
 the AppState harness and `pm-sim config-file-boundary` exercise these adapters.
 They pin escaped duplicate keys, malformed ignored values, valid ignored huge
 exponents, resource parity, the actual decoder's depth boundary and unchanged
-rejected originals. See the [combined verification record](../verification-configuration-boundary-2026-10-24.md).
+rejected originals. See the [combined verification record](../archive/verification-configuration-boundary-2026-10-24.md).
 
 This implements runtime-file grammar. [0026](0026-bounded-platform-and-preferences-files.md)
 extends the shared strict gate to platform/preferences sidecars with its separately

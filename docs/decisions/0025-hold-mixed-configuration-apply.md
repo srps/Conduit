@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 mixed-apply granularity checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -98,6 +98,20 @@ and the [independent model](../../Tests/ConduitTests/ConfigurationWorkflowModelT
 cover partial persistence, revoked later writes and eligibility holds. This is
 shared-host adoption; the app retains its earlier mixed-save behavior until the
 one final activation. Ordinary private client updates and AppState adoption remain open.
+
+Completed (2026-12-14 audit, #369): ordinary private updates and the app now use this
+gate. [`RuntimePrivateEditor.swift`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift)
+saves a frozen update through the workflow and applies to running modules only the
+store's verified pair (`verifiedInput`), after rechecking the admitted revisions, the
+terminal fence and that the store still holds the pair; its receipt reports each file's
+write on its own ([`ControlConfigurationReceipt.swift`](../../Sources/ConduitShared/ControlConfigurationReceipt.swift)).
+The app saves only through that path, via [`RuntimeEditorSession.swift`](../../Sources/Conduit/App/RuntimeEditorSession.swift)
+(#254, #258). Tests: the coupled-commit and partial-commit cases in
+[`ConfigurationStoreTests.swift`](../../Tests/ConduitTests/ConfigurationStoreTests.swift),
+the save-only slot beside a Start in [`RuntimeHostControlOwnerTests.swift`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift),
+the app's held and refused saves in [`ConfigSaveGateTests.swift`](../../Tests/ConduitTests/ConfigSaveGateTests.swift)
+and the independent preferences save at Quit in
+[`AppStateActivationParityTests.swift`](../../Tests/ConduitTests/AppStateActivationParityTests.swift).
 
 Does not prove: installed-app behavior, atomic multi-file persistence, real-machine
 cleanup or release readiness.

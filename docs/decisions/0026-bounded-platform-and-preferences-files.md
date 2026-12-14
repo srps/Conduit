@@ -106,7 +106,7 @@ Implemented and merged in [PR230](https://github.com/srps/Conduit/pull/230):
   [AppStateHarnessSidecarRefusalTests.swift](../../Tests/ConduitTests/AppStateHarnessSidecarRefusalTests.swift). The runtime
   reader, filter and gate tests were updated for the shared names.
 - Headless scenario: [ScenarioConfigSidecarBoundary.swift](../../Sources/pm-sim/ScenarioConfigSidecarBoundary.swift), `pm-sim config-sidecar-boundary`.
-- The run and its counts are recorded in [the verification note](../verification-config-sidecar-boundary-2026-10-24.md). That is
+- The run and its counts are recorded in [the verification note](../archive/verification-config-sidecar-boundary-2026-10-24.md). That is
   a local run on synthetic files, not owner validation.
 
 Does not prove: the asynchronous sole store, physical sidecar replacement or read-back, writer and startup adoption beyond these

@@ -2,7 +2,7 @@
 
 - Date: 2026-10-24
 - Decision: accepted (owner, 2026-10-24, #186 resource-profile completion checkpoint)
-- Implementation: partial
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -100,10 +100,10 @@ Runtime-file filtering and load/import adoption now enforce the same profile thr
 [ConfigurationFileFilter.swift](../../Sources/ProxyKernel/Support/ConfigurationFileFilter.swift).
 [ConfigurationFileGateTests.swift](../../Tests/ConduitTests/ConfigurationFileGateTests.swift)
 exercise parity and preserved rejected bytes; see the
-[combined verification record](../verification-configuration-boundary-2026-10-24.md).
+[combined verification record](../archive/verification-configuration-boundary-2026-10-24.md).
 The normal preferences browser-URL boundary and sidecar reads are implemented under
 [0026](0026-bounded-platform-and-preferences-files.md), through the same file gate and
-resource policy. See the [sidecar verification record](../verification-config-sidecar-boundary-2026-10-24.md).
+resource policy. See the [sidecar verification record](../archive/verification-config-sidecar-boundary-2026-10-24.md).
 No owner or real-machine validation is claimed.
 
 Partial protocol-boundary safety: [NTLMAuth.swift](../../Sources/ProxyAuth/NTLMAuth.swift)
@@ -117,8 +117,9 @@ against the real authenticator with synthetic credentials. The scenario passed8
 assertions. These protocol guards complement the configured resource profile;
 runtime admission and complete sidecar enforcement remain separate work.
 
-Does not prove: complete boundary coverage, steady/runtime memory, Stop/status
-fairness, actual write quiescence or real-machine behavior.
+Does not prove: steady/runtime memory, actual write quiescence or real-machine behavior.
+
+Completed (2026-12-14 audit, #369): runtime admission now enforces these ceilings. The runtime decodes every private update and preferences request with the bounded [`PrivateConfigurationDecoder`](../../Sources/ConduitShared/PrivateConfiguration/PrivateConfigurationDecoder.swift) in [`RuntimePrivateEditor.swift`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift) (#254), and the app refuses an over-limit draft before encoding in [`RuntimeEditorSession.swift`](../../Sources/Conduit/App/RuntimeEditorSession.swift), its only update path since the single activation (#258). Sidecar enforcement is implemented under 0026. With the private request, the runtime file, the sidecars and the NTLM guards above, every boundary this record names applies the profile; [`ScenarioPrivateConfigBoundary.swift`](../../Sources/pm-sim/ScenarioPrivateConfigBoundary.swift) exercises the private boundary's refusals.
 
 ## Open questions
 
