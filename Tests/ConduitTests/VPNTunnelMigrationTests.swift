@@ -352,18 +352,21 @@ final class VPNTunnelMigrationTests: XCTestCase {
         }, "\(migrations(orchestrator.eventLog.events))")
     }
 
-    /// A flap that a wake recovers, not a monitor report, still runs the
-    /// recovery's sweep: the monitor's later `.connected` changes nothing.
-    @RuntimeActor func testAWakeRecoveryRunsTheHeldSweep() async throws {
+    /// A wake ends no flap and starts no sweep: the held sweep waits for the monitor's reading, which runs the recovery's pass.
+    @RuntimeActor func testAWakeLeavesTheHeldSweepToTheMonitorsRecovery() async throws {
         let orchestrator = orchestrator()
         try await orchestrator.startProxy()
         try await connectAndSettle(orchestrator)
         let oldAddress = try await tracked(orchestrator, local: "10.20.30.40")
         await orchestrator.handleVPNStateChange(.reasserting)
         gone.withLockedValue { _ = $0.insert("10.20.30.40") }
+        let started = delays.started
 
         await orchestrator.handleSystemWake()
-        XCTAssertEqual(orchestrator.snapshot.vpnState, .connected)
+        XCTAssertEqual(orchestrator.snapshot.vpnState, .reasserting)
+        XCTAssertEqual(delays.started, started, "the wake resumed no held sweep")
+
+        await orchestrator.handleVPNStateChange(.connected)
         try await until { self.delays.held == self.resweep }
         XCTAssertEqual(delays.release(), resweep)
         try await until({
@@ -374,8 +377,8 @@ final class VPNTunnelMigrationTests: XCTestCase {
         XCTAssertFalse(oldAddress.isActive)
     }
 
-    /// A wake that finds the upstream reachable while the monitor cannot read the store mid-flap does not know the flap ended:
-    /// the tunnel may still be down. It recovers nothing, and the monitor's next good reading decides.
+    /// A wake that finds the upstream reachable while the monitor cannot read the store mid-flap recovers nothing: the monitor's
+    /// next good reading decides.
     @RuntimeActor func testAWakeWhileTheMonitorIsBlindMidFlapRecoversNothing() async throws {
         let orchestrator = orchestrator()
         try await orchestrator.startProxy()
@@ -404,7 +407,6 @@ final class VPNTunnelMigrationTests: XCTestCase {
         XCTAssertEqual(orchestrator.snapshot.runtimeStatus.metrics.vpnFlapCount, 1)
         let recoveries = orchestrator.eventLog.events.filter { $0.event == "vpn.flap.recovered" }.compactMap(\.detail)
         XCTAssertEqual(recoveries.count, 1, "\(recoveries)")
-        XCTAssertFalse(recoveries.contains { $0.hasSuffix("source=system_wake") }, "the monitor's reading recovered the flap")
         XCTAssertEqual(orchestrator.eventLog.events.filter { $0.event == "vpn.flap.start" }.count, 1)
         XCTAssertEqual(orchestrator.snapshot.directModeCause, DirectModeCause.none)
         XCTAssertEqual(delays.release(), resweep)

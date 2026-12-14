@@ -40,7 +40,8 @@ final class UpstreamPoolFlapResetTests: XCTestCase {
         await orchestrator.stopProxy()
     }
 
-    @RuntimeActor func testAWakeRecoveryClosesTheTunnelPoolsBreakers() async throws {
+    /// A wake resets no breaker itself: the reading the host asks the monitor for on that wake ends the flap, and that resets them.
+    @RuntimeActor func testAWakeLeavesTheTunnelPoolsBreakersToTheFlapsRecovery() async throws {
         let orchestrator = try await startOrchestrator()
         await orchestrator.handleVPNStateChange(.connected)
         await orchestrator.handleVPNStateChange(.reasserting)
@@ -48,7 +49,9 @@ final class UpstreamPoolFlapResetTests: XCTestCase {
 
         await orchestrator.handleSystemWake()
 
-        XCTAssertEqual(orchestrator.snapshot.vpnState, .connected, "the wake found the upstream and ended the flap")
+        XCTAssertEqual(orchestrator.snapshot.vpnState, .reasserting, "the wake wrote no VPN state")
+        XCTAssertEqual(orchestrator.tunnelConnectionPool.upstreamStatuses().map(\.circuitState), [.open, .open])
+        await orchestrator.handleVPNStateChange(.connected)
         XCTAssertEqual(orchestrator.tunnelConnectionPool.upstreamStatuses().map(\.circuitState), [.closed, .closed])
         await orchestrator.stopProxy()
     }

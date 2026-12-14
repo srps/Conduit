@@ -2347,12 +2347,8 @@ package final class ProxyOrchestrator {
         guard let summary = await refreshConnectivityMode(), isProxyActive else { return }
         let cause = snapshot.directModeCause
         if cause.isDirect {
-            // While the monitor cannot read the store, a reachable upstream does not say the tunnel is back: the monitor's next
-            // good reading, due within its retry schedule, decides the flap.
-            if cause == .transientNetworkChange, summary.hasReachableUpstream, !vpn.blind {
-                recoverStaleReassertingAfterWake(summary: summary)
-                return
-            }
+            // A reachable upstream says nothing about the tunnel: a flap ends only with the reading the host asked the VPN
+            // monitor for on this wake.
             mutateSnapshot {
                 $0.runtimeStatus.lastHealthSummary = cause.healthSummary
                 if cause.routesClientTrafficDirectly {
@@ -2426,38 +2422,6 @@ package final class ProxyOrchestrator {
         return flapStartedAt.map(flapClock.secondsSince) ?? 0
     }
 
-    private func recoverStaleReassertingAfterWake(summary: UpstreamProbeSummary) {
-        let activeTunnels = snapshot.activeConnections.ordered.filter { $0.tunnel }.count
-        let recoveredAt = flapClock.wallNow()
-        let durationSeconds = takeFlapDuration()
-        let durationMS = Int(durationSeconds * 1_000)
-
-        vpn.recoverFlap()
-        mutateSnapshot {
-            $0.vpnState = vpn.observed
-            $0.vpnInterfaceName = vpn.shownTunnel
-        }
-        publishVPNVerdictForDNS(connected: true)
-        // A recovery like a monitor's `.connected`: the sweeps the flap held,
-        // or the address-only pass, run from here, since the monitor's own
-        // `.connected` will now find nothing changed.
-        resumeStrandedSweeps(recovered: "flap_recovered")
-        resetUpstreamCircuitsAfterFlap()
-        setDirectMode(deriveDirectModeCause(probeSummary: summary))
-        resumeConnectivityMonitoring(summary: summary)
-        mutateSnapshot {
-            $0.runtimeStatus.metrics.vpnFlapCount += 1
-            $0.runtimeStatus.metrics.vpnFlapTotalDuration += durationSeconds
-            $0.runtimeStatus.metrics.lastVpnFlapAt = recoveredAt
-            $0.runtimeStatus.metrics.streamsPreservedAcrossFlaps += activeTunnels
-        }
-        emitEvent(.vpn, "vpn.flap.recovered",
-                  detail: "duration=\(durationMS)ms streamsPreserved=\(activeTunnels) source=system_wake")
-        logStore.log(.notice,
-                     "VPN flap recovered after system wake — upstream reachable; \(activeTunnels) active tunnel(s) preserved.",
-                     category: .network)
-    }
-
     /// Phase 4 transition table for `VPNObservedState`. Implements the design-doc
     /// invariants:
     ///
@@ -2486,7 +2450,8 @@ package final class ProxyOrchestrator {
     ///   so `.reasserting → .unknown → .connected` is a flap recovery, and
     ///   the same verdict after a blind reading does nothing else but resume
     ///   the held sweeps, except `.reasserting`, which keeps holding them.
-    ///   A wake recovers no flap while the monitor is blind.
+    ///   A wake ends no flap itself: the reading the host asks the monitor
+    ///   for on that wake does.
     ///
     /// `interfaceName` is the utun the observer says carries a `.connected`
     /// verdict; it is stored for display and ignored for any other state.

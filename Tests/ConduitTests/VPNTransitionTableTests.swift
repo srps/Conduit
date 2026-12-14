@@ -200,40 +200,39 @@ final class VPNTransitionTableTests: XCTestCase {
                        "Recovered event detail must include preserved-stream count")
     }
 
-    @RuntimeActor func testSystemWakeRecoversStaleReassertingWhenUpstreamIsReachable() async throws {
+    /// A reachable upstream says nothing about the tunnel: the wake leaves the flap standing, and the monitor's reading ends it.
+    @RuntimeActor func testSystemWakeLeavesAStaleReassertingToTheMonitorsReading() async throws {
         let serverChannel = try await Self.bindNegotiateChallengingUpstream()
         let port = try XCTUnwrap(serverChannel.localAddress?.port)
 
         var config = GenericDefaults.shared.makeConfig()
         config.localPort = 0
         config.upstreams = [
-            UpstreamProxy(name: "Wake Recovered", host: "127.0.0.1", port: port, priority: 0)
+            UpstreamProxy(name: "Wake Reachable", host: "127.0.0.1", port: port, priority: 0)
         ]
         let orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
+        addTeardownBlock { try await serverChannel.close() }
+        addTeardownBlock { await orchestrator.stopProxy() }
 
-        do {
-            try await orchestrator.startProxy()
-            await orchestrator.handleVPNStateChange(.connected)
-            await orchestrator.handleVPNStateChange(.reasserting)
-            XCTAssertEqual(orchestrator.snapshot.directModeCause, .transientNetworkChange)
+        try await orchestrator.startProxy()
+        await orchestrator.handleVPNStateChange(.connected)
+        await orchestrator.handleVPNStateChange(.reasserting)
+        XCTAssertEqual(orchestrator.snapshot.directModeCause, .transientNetworkChange)
 
-            let cutoff = Date()
-            await orchestrator.handleSystemWake()
+        let cutoff = Date()
+        await orchestrator.handleSystemWake()
 
-            XCTAssertEqual(orchestrator.snapshot.vpnState, .connected)
-            XCTAssertEqual(orchestrator.snapshot.directModeCause, .none)
-            XCTAssertNotEqual(orchestrator.snapshot.runtimeStatus.activeUpstream, "DIRECT")
-            let recovered = event(named: "vpn.flap.recovered", in: orchestrator.eventLog, since: cutoff)
-            XCTAssertNotNil(recovered)
-            XCTAssertTrue(recovered?.detail?.contains("source=system_wake") ?? false)
+        XCTAssertEqual(orchestrator.snapshot.vpnState, .reasserting, "the wake wrote no VPN state")
+        XCTAssertEqual(orchestrator.snapshot.directModeCause, .transientNetworkChange)
+        XCTAssertEqual(orchestrator.snapshot.runtimeStatus.metrics.vpnFlapCount, 0)
+        XCTAssertNil(event(named: "vpn.flap.recovered", in: orchestrator.eventLog, since: cutoff))
 
-            await orchestrator.stopProxy()
-            try await serverChannel.close()
-        } catch {
-            await orchestrator.stopProxy()
-            try? await serverChannel.close()
-            throw error
-        }
+        await orchestrator.handleVPNStateChange(.connected)
+
+        XCTAssertEqual(orchestrator.snapshot.vpnState, .connected)
+        XCTAssertEqual(orchestrator.snapshot.directModeCause, .none)
+        XCTAssertNotEqual(orchestrator.snapshot.runtimeStatus.activeUpstream, "DIRECT")
+        XCTAssertEqual(orchestrator.eventLog.events.filter { $0.event == "vpn.flap.recovered" }.count, 1)
     }
 
     // MARK: - Monotonic flap duration (#252)
@@ -265,15 +264,15 @@ final class VPNTransitionTableTests: XCTestCase {
         XCTAssertEqual(projected.vpnFlap.count.rawValue, 1)
     }
 
-    /// The after-wake recovery of a stale `.reasserting` measures the same way: a wall clock stepped back across sleep leaves the
+    /// A flap the monitor's reading after a wake ends measures the same way: a wall clock stepped back across sleep leaves the
     /// monotonic duration, which `ContinuousClock` counts through sleep, and the projection accepts it.
-    @RuntimeActor func testWakeRecoveryFlapDurationIgnoresABackwardWallClockStep() async throws {
+    @RuntimeActor func testAFlapEndedAfterAWakeMeasuresItsDurationThroughSleep() async throws {
         let serverChannel = try await Self.bindNegotiateChallengingUpstream()
         let port = try XCTUnwrap(serverChannel.localAddress?.port)
         let clock = SteppableFlapClock()
         var config = GenericDefaults.shared.makeConfig()
         config.localPort = 0
-        config.upstreams = [UpstreamProxy(name: "Wake Recovered", host: "127.0.0.1", port: port, priority: 0)]
+        config.upstreams = [UpstreamProxy(name: "Wake Reachable", host: "127.0.0.1", port: port, priority: 0)]
         let orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink(), flapClock: clock.flapClock)
         // Teardown blocks run last-in first-out: the proxy stops before its upstream closes.
         addTeardownBlock { try await serverChannel.close() }
@@ -284,6 +283,7 @@ final class VPNTransitionTableTests: XCTestCase {
         await orchestrator.handleVPNStateChange(.reasserting)
         clock.step(wall: -86_400, elapsed: .seconds(90))
         await orchestrator.handleSystemWake()
+        await orchestrator.handleVPNStateChange(.connected)
 
         XCTAssertEqual(orchestrator.snapshot.vpnState, .connected)
         let metrics = orchestrator.snapshot.runtimeStatus.metrics
@@ -291,7 +291,7 @@ final class VPNTransitionTableTests: XCTestCase {
         XCTAssertEqual(metrics.vpnFlapTotalDuration, 90)
         XCTAssertEqual(metrics.lastVpnFlapAt, clock.wall)
         XCTAssertEqual(event(named: "vpn.flap.recovered", in: orchestrator.eventLog, since: .distantPast)?.detail,
-                       "duration=90000ms streamsPreserved=0 source=system_wake")
+                       "duration=90000ms streamsPreserved=0")
         let projected = try projectToControl(orchestrator.snapshot)
         XCTAssertEqual(projected.vpnFlap.totalDurationSeconds.rawValue, 90)
     }
