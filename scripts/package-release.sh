@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
-./bundle-app.sh --share
+./bundle-app.sh --share --published
 
 version="$(cat VERSION)"
 architecture="$(uname -m)"

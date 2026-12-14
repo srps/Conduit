@@ -118,6 +118,8 @@ jobs:
           zsh -n "$verification_dir/Conduit.app/Contents/Resources/install-helper.sh"
           test -d "$verification_dir/Conduit.app/Contents/Resources/Conduit_ProxyKernel.bundle"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$verification_dir/Conduit.app/Contents/Info.plist")" = "$version"
+          # The published package alone carries VERSION as its bundle version (bundle-app.sh --published).
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$verification_dir/Conduit.app/Contents/Info.plist")" = "$version"
           bin_dir="$(xcrun swift build -c release --show-bin-path)"
           "$bin_dir/pm-sim" pac-preview
           "$bin_dir/pm-sim" pac-fetch-bounds

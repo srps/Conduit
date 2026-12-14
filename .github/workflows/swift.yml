@@ -82,6 +82,8 @@ jobs:
       run: bash ./scripts/test-probe-network.sh
     - name: Dev bundle packaging (stand-in tools, nothing signed or installed)
       run: bash ./scripts/test-dev-bundle.sh
+    - name: Local builds order below their release for the updater
+      run: zsh ./scripts/test-bundle-version-order.sh
     - name: Signing identity script keeps the key secret
       run: bash ./scripts/test-create-signing-identity.sh
     - name: Self-update end to end (stand-in host, local feed)

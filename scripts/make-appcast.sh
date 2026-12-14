@@ -34,6 +34,13 @@ version="$(cat VERSION)"
 architecture="$(uname -m)"
 archive=".build/share/Conduit-$version-macOS26-$architecture.zip"
 [ -f "$archive" ] || { echo "$archive is missing: run scripts/package-release.sh first." >&2; exit 1; }
+bundle_version="$(unzip -p "$archive" Conduit.app/Contents/Info.plist | plutil -extract CFBundleVersion raw -o - - 2>/dev/null || true)"
+if [ "$bundle_version" != "$version" ]; then
+    echo "$archive has CFBundleVersion '$bundle_version', not '$version': it is not the published package." >&2
+    echo "Build it with scripts/package-release.sh (bundle-app.sh --share --published). The updater's preflight refuses" >&2
+    echo "a download whose CFBundleVersion differs from the feed's sparkle:version, so this feed would offer an update no one can install." >&2
+    exit 1
+fi
 sign_update="$(find .build/artifacts -path '*Sparkle/bin/sign_update' -type f -print -quit)"
 [ -x "$sign_update" ] || { echo "sign_update not found under .build/artifacts (resolve the Sparkle package first)." >&2; exit 1; }
 
