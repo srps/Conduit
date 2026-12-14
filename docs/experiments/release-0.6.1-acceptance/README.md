@@ -1,6 +1,6 @@
 # Signed 0.6.1 acceptance — 2026-10-29
 
-Evidence for [release verification](../../verification-release-0.6.1-2026-10-29.md).
+Evidence for [release verification](../../archive/verification-release-0.6.1-2026-10-29.md).
 The release tag is `v0.6.1`, commit `f809bb965ccdad9f6879f3eab73ea5b6b1e0881b`.
 Its tree matches verified PR head `f445952`. The official signed main executable
 SHA-256 is `88381b5f3d97f6e32f31e573093e996211ef3b509d0800c8e8220693d5c6d740`.

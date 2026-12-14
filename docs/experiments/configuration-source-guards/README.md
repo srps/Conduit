@@ -16,4 +16,4 @@ restored, run ConfigurationStoreSourceTests and both named sequential reference 
 
 Executed logs remain with the local verification archive; these patches and hashes preserve the
 specific sensitivity checks without checking in large logs. See the
-[verification checkpoint](../../verification-configuration-source-2026-10-26.md) for bounds and exclusions.
+[verification checkpoint](../../archive/verification-configuration-source-2026-10-26.md) for bounds and exclusions.

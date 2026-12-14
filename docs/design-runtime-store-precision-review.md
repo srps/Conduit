@@ -5,7 +5,7 @@ Date: 2026-10-24. **Owner selected schema2 with explicit refusal of inexact save
 Current implementation checkpoint: exact file staging, whole-millisecond correction,
 finite/range checks and the thin app save gate initially passed 440 focused tests.
 The integrated boundary suite passed 697 focused tests and 2846 full-suite tests
-(two skips); see the [verification record](verification-configuration-boundary-2026-10-24.md). This
+(two skips); see the [verification record](archive/verification-configuration-boundary-2026-10-24.md). This
 is not the asynchronous verified store: physical read-back, component revisions,
 lease adoption and complete Stop/Quit fencing remain pending.
 

@@ -125,7 +125,7 @@ atomic replacement, the `lstat`, `realpath` and case-query behavior, and mode ha
 and [`StateWriterReviewRegressionTests.swift`](../../Tests/ConduitTests/StateWriterReviewRegressionTests.swift)
 (real case-alias, reserved-alias, link and headless-lease cases). pm-sim: [`ScenarioStateWriterLease.swift`](../../Sources/pm-sim/ScenarioStateWriterLease.swift)
 exercises the real layout with an alias root, a custom config name and an outside
-config. Results and limits are in [the verification note](../verification-state-writer-lease-2026-10-24.md).
+config. Results and limits are in [the verification note](../archive/verification-state-writer-lease-2026-10-24.md).
 
 Does not prove: cross-process exclusion by a writer, complete writer coverage,
 startup ordering, the daemon split-path refusal in a running process, or
@@ -138,7 +138,7 @@ points beneath the root, or behavior on the owner's deployment storage. A reserv
 by the link, not its target. A store that writes a link-named file must write the
 resolved `path`, as the verification note records.
 
-The verified runtime-file replacement writes only the resolved `StateRootFile.path`. A symbolic-link config is therefore written at its target, and the link is kept. It refuses any role other than the runtime configuration, and any path outside the leased root, before I/O. The evidence is in [the verification note](../verification-runtime-file-replacement-2026-10-24.md), with no change to the root rules above.
+The verified runtime-file replacement writes only the resolved `StateRootFile.path`. A symbolic-link config is therefore written at its target, and the link is kept. It refuses any role other than the runtime configuration, and any path outside the leased root, before I/O. The evidence is in [the verification note](../archive/verification-runtime-file-replacement-2026-10-24.md), with no change to the root rules above.
 
 ## Open questions
 

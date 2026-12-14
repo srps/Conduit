@@ -1,8 +1,8 @@
 # Security and architecture follow-up plan
 
-Status: S01–S03 merged in PR #26, S05 in PR #27, and S06 in PR #28. The next batch implements S08, S09, R03, and standalone `pm-dns` shutdown; see [the batch record](fix-resource-bounds-2026-09-10.md) for behavior and validation. Findings in the [original review](review-2026-09-09.md) describe the reviewed revision, not the current implementation.
+Status: S01–S03 merged in PR #26, S05 in PR #27, and S06 in PR #28. The next batch implements S08, S09, R03, and standalone `pm-dns` shutdown; see [the batch record](fix-resource-bounds-2026-09-10.md) for behavior and validation. Findings in the [original review](archive/review-2026-09-09.md) describe the reviewed revision, not the current implementation.
 
-The original sequence below remains a finding-to-acceptance map. S07/R04 helper transaction limits and S04 caller authorization remain open, as do R01 HTTP PAC failover, R02 audit completion accuracy, and R05 active HTTP retirement. The independent IPv6 literal and exact wire-target fixes in [refactor notes](refactor-notes-2026-09-09.md) also remain open.
+The original sequence below remains a finding-to-acceptance map. S07/R04 helper transaction limits and S04 caller authorization remain open, as do R01 HTTP PAC failover, R02 audit completion accuracy, and R05 active HTTP retirement. The independent IPv6 literal and exact wire-target fixes in [refactor notes](archive/refactor-notes-2026-09-09.md) also remain open.
 
 ## Sequenced implementation PRs
 

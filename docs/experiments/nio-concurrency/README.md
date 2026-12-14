@@ -1,6 +1,6 @@
 # NIO concurrency investigation
 
-See [verification status](../../verification-nio-concurrency-2026-10-29.md).
+See [verification status](../../archive/verification-nio-concurrency-2026-10-29.md).
 The serving application was not stopped, installed or replaced by these runs.
 
 ## Application and fixture controls

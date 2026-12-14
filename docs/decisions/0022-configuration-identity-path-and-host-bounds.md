@@ -100,10 +100,10 @@ Runtime-file filtering and load/import adoption now enforce the same profile thr
 [ConfigurationFileFilter.swift](../../Sources/ProxyKernel/Support/ConfigurationFileFilter.swift).
 [ConfigurationFileGateTests.swift](../../Tests/ConduitTests/ConfigurationFileGateTests.swift)
 exercise parity and preserved rejected bytes; see the
-[combined verification record](../verification-configuration-boundary-2026-10-24.md).
+[combined verification record](../archive/verification-configuration-boundary-2026-10-24.md).
 The normal preferences browser-URL boundary and sidecar reads are implemented under
 [0026](0026-bounded-platform-and-preferences-files.md), through the same file gate and
-resource policy. See the [sidecar verification record](../verification-config-sidecar-boundary-2026-10-24.md).
+resource policy. See the [sidecar verification record](../archive/verification-config-sidecar-boundary-2026-10-24.md).
 No owner or real-machine validation is claimed.
 
 Partial protocol-boundary safety: [NTLMAuth.swift](../../Sources/ProxyAuth/NTLMAuth.swift)

@@ -55,7 +55,7 @@ entry boundary; fake effects and owned scratch state exercise the same host.
 The verified slice includes bounded credential coalescing and stopped-producer
 settlement, without exposing store internals or activating AppState. Actual
 sole-store/workflow adoption, its typed decisions and independent model remain the
-next cut; [verification](./verification-runtime-host-effects-2026-10-25.md) records
+next cut; [verification](./archive/verification-runtime-host-effects-2026-10-25.md) records
 all 40 local checks and the scope limits.
 
 Module/isolation shape selected by the owner on 2026-10-24: a new ConduitRuntime

@@ -1,6 +1,6 @@
 # Installed 0.6.0 candidate acceptance — 2026-10-29
 
-Bounded evidence for the [installed-candidate verification](../../verification-runtime-installed-2026-10-29.md). Raw reports, logs, configuration, service identities, URLs and authentication values are not archived. Every file is a bounded copy or summary prepared from the owner's run and the parent's checks; the original owner report was never rewritten.
+Bounded evidence for the [installed-candidate verification](../../archive/verification-runtime-installed-2026-10-29.md). Raw reports, logs, configuration, service identities, URLs and authentication values are not archived. Every file is a bounded copy or summary prepared from the owner's run and the parent's checks; the original owner report was never rewritten.
 
 ## Provenance
 

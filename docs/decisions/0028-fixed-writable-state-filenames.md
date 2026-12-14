@@ -111,7 +111,7 @@ migration, seed or recovery, and `StateRootSession` carries the lease and the re
 [`RuntimeStartupOwnershipTests.swift`](../../Tests/ConduitTests/RuntimeStartupOwnershipTests.swift),
 [`StateRootLayoutTests.swift`](../../Tests/ConduitTests/StateRootLayoutTests.swift),
 [`StateWriterReviewRegressionTests.swift`](../../Tests/ConduitTests/StateWriterReviewRegressionTests.swift).
-Evidence is in [the startup verification note](../verification-runtime-startup-2026-10-25.md).
+Evidence is in [the startup verification note](../archive/verification-runtime-startup-2026-10-25.md).
 
 Does not prove: complete writer adoption (the configuration store and every journal writer still use the legacy
 functions, under the session, pending the store workflow), installed version handoff, real-machine recovery or
@@ -121,10 +121,10 @@ The local protected-log slice reuses the shared resource inventory for active an
 archive destinations, before opening or rotation, and protects the session's lease
 URL in adopted guards. [Code](../../Sources/ProxyKernel/Support/RotatingLogFile.swift),
 [composition witnesses](../../Tests/ConduitTests/DiagnosticWriterLeaseProtectionTests.swift),
-and [verification scope](../verification-protected-log-2026-10-25.md). Fixed names
+and [verification scope](../archive/verification-protected-log-2026-10-25.md). Fixed names
 remain separate from identity checks; this changes no writable-layout decision.
 
-The startup handoff correction for [#237](https://github.com/srps/Conduit/issues/237) restores a synchronous GUI entry while keeping actual bootstrap effects on `PlatformWork`, before AppState composition. Real built-entry busy/name/root refusal probes preserve original bytes, and a separate FakeMachine dev launch delivers the background file-log failure and a network-path callback. The prior window-only smoke missed the async-main starvation. See [the scoped startup handoff evidence](../verification-gui-startup-handoff-2026-10-25.md). This does not complete store/workflow adoption, bounded shutdown or installed-version handoff.
+The startup handoff correction for [#237](https://github.com/srps/Conduit/issues/237) restores a synchronous GUI entry while keeping actual bootstrap effects on `PlatformWork`, before AppState composition. Real built-entry busy/name/root refusal probes preserve original bytes, and a separate FakeMachine dev launch delivers the background file-log failure and a network-path callback. The prior window-only smoke missed the async-main starvation. See [the scoped startup handoff evidence](../archive/verification-gui-startup-handoff-2026-10-25.md). This does not complete store/workflow adoption, bounded shutdown or installed-version handoff.
 
 ## Open questions
 

@@ -89,13 +89,13 @@ Scenario: [actual-host simulation](../../Sources/pm-sim/RuntimeHostEffectsScenar
 uses fake effects, owned listeners and scratch state, and confirms cleanup before
 root release. All 40 local checks pass on the frozen source (3,320 tests, two skips;
 102 simulator records and perf), with independent subscription-backed Claude review.
-See [verification and limits](../verification-runtime-host-effects-2026-10-25.md).
+See [verification and limits](../archive/verification-runtime-host-effects-2026-10-25.md).
 The reviewed alternatives remain in
 [design-runtime-host-simulation-review.md](../design-runtime-host-simulation-review.md).
 
 Does not prove: real VPN/auth/PAC behavior, installed-app validation or daemon handoff.
 
-The [workflow integration checkpoint](../verification-runtime-workflow-2026-10-26.md)
+The [workflow integration checkpoint](../archive/verification-runtime-workflow-2026-10-26.md)
 extends the actual-host scenario to verified reload/Start/Stop and listener
 supersession, using mandatory state-file and loopback-probe effects. The shared
 held-PAC fake is consumed by tests and pm-sim. This retains the scoped production

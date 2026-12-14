@@ -8,7 +8,7 @@ was not established by this review and must be checked or added before the cut.
 The parent checked all 132 non-keep test names occur below and generated the
 remaining 46 keep-only identities from source. The disposition tally totals 178.
 This historical inventory is preserved as acceptance evidence. The
-[activation checkpoint](verification-appstate-activation-2026-10-28.md) records
+[activation checkpoint](archive/verification-appstate-activation-2026-10-28.md) records
 the implemented cut and remaining proof limits. Current execution remains in
 [ROADMAP](../ROADMAP.md).
 

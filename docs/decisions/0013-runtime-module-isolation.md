@@ -81,9 +81,9 @@ Partial. The following evidence describes the original stage-1 foundation; curre
 
 The behavior-preserving extraction adds [`RuntimeHost.swift`](../../Sources/ConduitRuntime/RuntimeHost.swift) in `ConduitRuntime`, composed by [`ConduitDaemon.swift`](../../Sources/ConduitDaemon/ConduitDaemon.swift). The entry point injects process start time and terminal exit, preserving exit placement before lifecycle defer. [`NetworkPathObserving.swift`](../../Sources/PlatformMac/NetworkPathObserving.swift) keeps observer setup/lifecycle owner-confined, with callback values crossing via the delivery adapter and a fake in [`PlatformFakes.swift`](../../Sources/PlatformMac/PlatformFakes.swift). The migrated [`DaemonRuntimeHostTests.swift`](../../Tests/ConduitTests/DaemonRuntimeHostTests.swift) retains the FakeMachine suite and tests the new seams.
 
-The [host verification checkpoint](../verification-runtime-host-extraction-2026-10-24.md) records all 39 passing workflow-equivalent gates on an unchanged relevant-source fingerprint (2,509 tests, two skips; 85 simulator results and perf).
+The [host verification checkpoint](../archive/verification-runtime-host-extraction-2026-10-24.md) records all 39 passing workflow-equivalent gates on an unchanged relevant-source fingerprint (2,509 tests, two skips; 85 simulator results and perf).
 
-At the extraction checkpoint, AppState adoption, the in-memory client/stream engine and RuntimeActor isolation were not implemented. The subsequent [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) connects the shared host and private store through the real in-memory framed clients. AppState adoption and RuntimeActor remain open; a production v2 socket is not selected by this work. The updater has no ConduitRuntime dependency.
+At the extraction checkpoint, AppState adoption, the in-memory client/stream engine and RuntimeActor isolation were not implemented. The subsequent [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) connects the shared host and private store through the real in-memory framed clients. AppState adoption and RuntimeActor remain open; a production v2 socket is not selected by this work. The updater has no ConduitRuntime dependency.
 
 Does not prove: production daemon ownership, real-session auth/PAC behavior or
 machine-side concurrency safety.

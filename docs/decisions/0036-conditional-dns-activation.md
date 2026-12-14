@@ -75,7 +75,7 @@ execute meaningful guard mutations and add actual-host pm-sim coverage. Renew re
 
 ## Implementation evidence
 
-The [shared module owner checkpoint](../verification-runtime-module-owner-2026-10-27.md)
+The [shared module owner checkpoint](../archive/verification-runtime-module-owner-2026-10-27.md)
 implements the host-side rule in
 [`RuntimeHostLifecycle`](../../Sources/ConduitRuntime/RuntimeHostLifecycle.swift),
 [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) and
@@ -85,7 +85,7 @@ and [executed guard mutations](../experiments/runtime-module-guards/README.md)
 cover the selected authority and freshness rules. The client integration follows below; AppState activation remains open.
 Does not prove: actual framed-client/private-editor adoption, AppState activation, RuntimeActor isolation, production service-profile selection or release readiness.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) carries the exact client-observed DNS revision through ordinary Restart and the private Start's conditional DNS slot. [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift) uses the same host lifecycle primitive and reports its companion result separately. It adds no DNS-enable write or fence-clearing shortcut. Complete-source review and AppState activation remain open.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) carries the exact client-observed DNS revision through ordinary Restart and the private Start's conditional DNS slot. [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift) uses the same host lifecycle primitive and reports its companion result separately. It adds no DNS-enable write or fence-clearing shortcut. Complete-source review and AppState activation remain open.
 
 The conditional-activation slice above introduced no ordinary Start command.
 Subsequent native call-site review found menu, Overview and shortcut Starts use

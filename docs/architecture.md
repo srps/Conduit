@@ -392,7 +392,7 @@ App responsibilities are split by purpose:
 
 Production, dev and harness compositions explicitly provide every runtime effect. Dev and harness use FakeMachine, fake credentials/helper/login items and scratch paths. Notification authorization remains app-owned; real network-path and wake observation are explicit host adapters in the dev composition. They are not made fake by the bundle identity.
 
-The app's old direct persistence, runtime-manager, reconciler and recovery callbacks are removed with this activation. Thin app/client tests retain draft, presentation, composition and termination policy; runtime lifecycle assertions belong to the shared host and its clients. The whole RuntimeActor move is implemented and independently reviewed; its evidence is in the [activation checkpoint](./verification-runtime-actor-activation-2026-10-28.md). Applicable installed-machine acceptance remains separate.
+The app's old direct persistence, runtime-manager, reconciler and recovery callbacks are removed with this activation. Thin app/client tests retain draft, presentation, composition and termination policy; runtime lifecycle assertions belong to the shared host and its clients. The whole RuntimeActor move is implemented and independently reviewed; its evidence is in the [activation checkpoint](./archive/verification-runtime-actor-activation-2026-10-28.md). Applicable installed-machine acceptance remains separate.
 
 ### Dev instance (`Conduit --dev`)
 

@@ -23,13 +23,13 @@ verification evidence. It is not an in-memory service or production transport.
 The bounded admission/lookup/subscription engine is implemented in
 [`RuntimeServiceCore`](../Sources/ConduitRuntime/RuntimeServiceCore.swift), with
 headless transport coverage. The shared host now consumes the sole configuration
-store/workflow (PR #244). The [actual-client checkpoint](verification-runtime-client-owner-2026-10-27.md)
+store/workflow (PR #244). The [actual-client checkpoint](archive/verification-runtime-client-owner-2026-10-27.md)
 connects that host/service and the private editor, preferences, administration and
 final Quit saves. Ordinary saved Start and the remaining native integration still
 precede AppState adoption; a production v2 socket remains separately scoped.
 V1 control and helper IPC remain compatible; no production peer uses v2.
 
-The shared-host extraction merged in PR #221 (`3d566d8`) and added ConduitRuntime, with its own [verification checkpoint](verification-runtime-host-extraction-2026-10-24.md). AppState still runs its twin; this inventory does not claim client adoption.
+The shared-host extraction merged in PR #221 (`3d566d8`) and added ConduitRuntime, with its own [verification checkpoint](archive/verification-runtime-host-extraction-2026-10-24.md). AppState still runs its twin; this inventory does not claim client adoption.
 
 Selected for private configuration: one full frozen request (0018), capped at eight
 MiB and refined by domain/startup bounds (0021–0022). Its explicit codec and
@@ -53,7 +53,7 @@ prerequisite for behavior-preserving host convergence. No registry is selected.
 
 ## Focused evidence
 
-Focused runs reported on the uncommitted tree: 127 codec tests and 287 event tests. The simulator scenarios carry 7 lifecycle and 15 update assertions. These are focused counts, not a full gate run. The corrected combined foundation subsequently passed all 39 workflow-equivalent gates, including 2,506 tests (two skips), 85 simulator results and perf; exact identity, review repairs and limits are in the [verification checkpoint](verification-runtime-client-foundation-2026-10-24.md).
+Focused runs reported on the uncommitted tree: 127 codec tests and 287 event tests. The simulator scenarios carry 7 lifecycle and 15 update assertions. These are focused counts, not a full gate run. The corrected combined foundation subsequently passed all 39 workflow-equivalent gates, including 2,506 tests (two skips), 85 simulator results and perf; exact identity, review repairs and limits are in the [verification checkpoint](archive/verification-runtime-client-foundation-2026-10-24.md).
 
 ## Lifecycle model evidence
 
@@ -164,7 +164,7 @@ termination_drain_expired **and version_changed** (AppUpdates). The fourth produ
 was missed by the initial three-name inventory and is included in the merged
 foundation. All four emitted names now use typed values across producer, codecs,
 bridge and assertions. Configuration workflow decisions are also typed through
-the shared-host adoption in PR #244. The [shared module owner](verification-runtime-module-owner-2026-10-27.md) adds the fifth lifecycle name, `module_settled`, with closed member/companion outcomes and once-per-effect production. Other families migrate with their owners.
+the shared-host adoption in PR #244. The [shared module owner](archive/verification-runtime-module-owner-2026-10-27.md) adds the fifth lifecycle name, `module_settled`, with closed member/companion outcomes and once-per-effect production. Other families migrate with their owners.
 The global catalogue is
 still hand-maintained. `lifecycle.crash_restart` is catalogued as planned,
 not an emitted event. Migrated names derive metadata from typed fields; the

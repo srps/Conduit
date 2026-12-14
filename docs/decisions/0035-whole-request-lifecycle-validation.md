@@ -66,7 +66,7 @@ autosave races and fresh observations that cannot silently retry Start. Add actu
 
 ## Implementation evidence
 
-The [shared module owner checkpoint](../verification-runtime-module-owner-2026-10-27.md)
+The [shared module owner checkpoint](../archive/verification-runtime-module-owner-2026-10-27.md)
 implements the host-side rule in
 [`RuntimeHostLifecycle`](../../Sources/ConduitRuntime/RuntimeHostLifecycle.swift),
 [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) and
@@ -76,7 +76,7 @@ and [executed guard mutations](../experiments/runtime-module-guards/README.md)
 cover the selected authority and freshness rules. The client integration follows below; AppState activation remains open.
 Does not prove: actual framed-client/private-editor adoption, AppState activation, RuntimeActor isolation, production service-profile selection or release readiness.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) carries whole-request validation through [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift), the sole workflow/store and [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift). It covers stale admission, Stop before an unstarted write and honest component receipts. Complete-source review and AppState activation remain open.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) carries whole-request validation through [`RuntimePrivateEditor`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift), the sole workflow/store and [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift). It covers stale admission, Stop before an unstarted write and honest component receipts. Complete-source review and AppState activation remain open.
 
 ### Native-client scope review (2026-10-27)
 

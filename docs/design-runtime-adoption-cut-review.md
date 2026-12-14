@@ -4,9 +4,9 @@ Status: **activation sequence selected by the owner**, 2026-10-25, recorded in
 [0031](decisions/0031-incremental-runtime-development-single-activation.md).
 Implementation is partial: the consumed session/store capability is merged;
 the headless host/workflow now consumes the store and selected reload policy,
-with its [verification checkpoint](verification-runtime-workflow-2026-10-26.md).
+with its [verification checkpoint](archive/verification-runtime-workflow-2026-10-26.md).
 Actual host/client integration is merged in PR254; the
-[native-client completion](verification-runtime-native-client-2026-10-27.md)
+[native-client completion](archive/verification-runtime-native-client-2026-10-27.md)
 records saved commands, helper/credential/wake integration, actual event delivery
 and shutdown, plus explicit reload and DNS health. The single AppState activation
 is implemented on the current branch and undergoing verification; it is not merged
@@ -14,7 +14,7 @@ or released. The app composes one shared host and uses framed ordinary/private
 clients; its replaced lifecycle, reconciler and direct file-writer paths are removed.
 Ordinary frames use the selected 64 KiB cap (0030), collections use the selected
 4 MiB capture / 8 MiB host-retained profile (0038), and total app Quit uses ten
-seconds (0039). The [whole-owner checkpoint](verification-runtime-actor-activation-2026-10-28.md) records subsequent RuntimeActor and native Dev checks; resource fairness is accepted; the test-maintenance workflow passes; hosted and applicable real-machine acceptance remain due. Claude Code and Codex source-review findings are recorded below;
+seconds (0039). The [whole-owner checkpoint](archive/verification-runtime-actor-activation-2026-10-28.md) records subsequent RuntimeActor and native Dev checks; resource fairness is accepted; the test-maintenance workflow passes; hosted and applicable real-machine acceptance remain due. Claude Code and Codex source-review findings are recorded below;
 Claude used the owner's claude.ai subscription.
 
 ## Selected activation sequence

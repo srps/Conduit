@@ -95,7 +95,7 @@ exercise a complete 10,000-row capture across four revisions through the actual
 observer/client/service and preserve unavailable totals. The collector enforces
 4 MiB and 10,000 rows; the host ledger owns the 8 MiB retained encoded-row budget.
 The display adapter's object/string memory is not included in that host accounting.
-The [fresh activation measurements](../verification-appstate-activation-2026-10-28.md)
+The [fresh activation measurements](../archive/verification-appstate-activation-2026-10-28.md)
 pass all 31 Release profile trials and three Debug consumer trials on stable
 source. Native acceptance remains pending; no app RAM bound follows.
 
@@ -108,4 +108,4 @@ Other composition capacities and deadlines remain separate from this selected pa
 
 ### Control-fairness correction — 2026-10-28
 
-The [activation checkpoint](../verification-runtime-actor-activation-2026-10-28.md) measures a long synchronous projection and records the reviewed off-owner correction. [One shared capture flight](../../Sources/ConduitRuntime/RuntimeCaptureFlight.swift) across kinds reuses the existing one-capture staging term in [RuntimeServiceLimits](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift), without reserving budget early or changing eviction. Eight MiB remains retained encoded rows, with up to one four-MiB capture in progress; these accounts exclude object memory. Source, causal checks and final-source resource acceptance pass in the linked checkpoint. A small-kind capture can keep an unselected larger collection alive, so neither the row cap nor these encoded accounts bound the whole frozen value or app RAM.
+The [activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) measures a long synchronous projection and records the reviewed off-owner correction. [One shared capture flight](../../Sources/ConduitRuntime/RuntimeCaptureFlight.swift) across kinds reuses the existing one-capture staging term in [RuntimeServiceLimits](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift), without reserving budget early or changing eviction. Eight MiB remains retained encoded rows, with up to one four-MiB capture in progress; these accounts exclude object memory. Source, causal checks and final-source resource acceptance pass in the linked checkpoint. A small-kind capture can keep an unselected larger collection alive, so neither the row cap nor these encoded accounts bound the whole frozen value or app RAM.

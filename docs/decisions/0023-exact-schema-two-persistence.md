@@ -132,7 +132,7 @@ The initial precision wrapper passed 440 tests. Integrated with runtime-file bou
 and editable private transport, the focused suite passed 697 tests and the final
 full Swift run passed 2846 tests with two skips and no failures. The exact-persistence
 and authentication-length scenarios each passed eight assertions. See the
-[combined verification record](../verification-configuration-boundary-2026-10-24.md)
+[combined verification record](../archive/verification-configuration-boundary-2026-10-24.md)
 for the complete workflow evidence and limits. These are automated checks, not
 owner or real-machine validation.
 
@@ -175,8 +175,8 @@ Parent review accepted the kernel-owned duration inventory and the thin existing
 The store's canonical-comparison correction also protects exact text intent: Unicode-equivalent Swift
 strings can have different persisted URL/text bytes. Current and candidate values use the existing stagers
 on the store worker, preserving known repair values without reusing equality authority. The
-[verification checkpoint](../verification-configuration-source-2026-10-26.md) records source mutations,
-independent review and full local checks. The separate [apply-side correction (#246)](../verification-byte-exact-runtime-intent-2026-10-26.md)
+[verification checkpoint](../archive/verification-configuration-source-2026-10-26.md) records source mutations,
+independent review and full local checks. The separate [apply-side correction (#246)](../archive/verification-byte-exact-runtime-intent-2026-10-26.md)
 keeps the runtime adoption predicate and PAC/credential cache identity sensitive to the bytes they consume;
 its own evidence and remaining checks do not imply AppState convergence.
 

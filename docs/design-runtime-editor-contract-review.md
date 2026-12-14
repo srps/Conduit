@@ -3,7 +3,7 @@
 Status: the actual shared-host/client integration is implemented locally and under
 review, 2026-10-27. AppState still owns its old runtime and writers until the one
 activation selected in [0031](decisions/0031-incremental-runtime-development-single-activation.md).
-The [current checkpoint](verification-runtime-client-owner-2026-10-27.md) owns
+The [current checkpoint](archive/verification-runtime-client-owner-2026-10-27.md) owns
 verification status. This document describes the selected boundaries; it is not
 a second execution queue or a release-readiness claim.
 
@@ -130,7 +130,7 @@ additive unshipped v2 cases do not require a legacy compatibility-mode matrix.
 The remaining production profile comes from actual client custody/work/latency
 measurements, including final Quit and helper holds. Experimental values are not
 shipping defaults. Encoded reservations and whole-probe RSS are different kinds
-of evidence. The [checkpoint](verification-runtime-client-owner-2026-10-27.md)
+of evidence. The [checkpoint](archive/verification-runtime-client-owner-2026-10-27.md)
 records review corrections, focused tests/models, executed guard checks and their
 limits. Earlier [reply mirror](experiments/private-editor-reply/README.md) and
 [headless codec](experiments/private-editor-codec/README.md) experiments retain

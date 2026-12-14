@@ -106,7 +106,7 @@ exercise read-only reload, held/refused inputs, Stop and newer Start fences, and
 required commits. The model covers store I/O and returned eligibility; real-host
 tests cover lifecycle effects separately.
 
-The [native-client checkpoint](../verification-runtime-native-client-2026-10-27.md)
+The [native-client checkpoint](../archive/verification-runtime-native-client-2026-10-27.md)
 adds a payload-free framed reload over this same host primitive, with bounded typed
 results and retained dirty-client token tests. Private editor integration is merged;
 combined review/profile acceptance and final AppState activation remain open. No

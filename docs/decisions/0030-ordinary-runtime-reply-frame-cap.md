@@ -83,7 +83,7 @@ The existing measurement is
 This evidence supports the decision and does not claim enforcement of a shipping
 profile or actual RuntimeHost/AppState adoption.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) exercises the actual host through [`RuntimeInMemoryTransport`](../../Sources/ConduitRuntime/RuntimeInMemoryTransport.swift) under the selected 64 KiB reply cap. [`RuntimeServiceLimits`](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift) accounts for its structural Quit/Stop lanes and operation partitions. The module-stamp extension raises the measured populated baseline by 96 bytes to 49,472; production profile selection and AppState composition remain open.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) exercises the actual host through [`RuntimeInMemoryTransport`](../../Sources/ConduitRuntime/RuntimeInMemoryTransport.swift) under the selected 64 KiB reply cap. [`RuntimeServiceLimits`](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift) accounts for its structural Quit/Stop lanes and operation partitions. The module-stamp extension raises the measured populated baseline by 96 bytes to 49,472; production profile selection and AppState composition remain open.
 
 Does not prove: selected production capacities/deadlines, AppState activation, RuntimeActor isolation, installed-app behavior or release readiness.
 

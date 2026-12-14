@@ -86,11 +86,11 @@ supported the capture shape and identified integration obligations.
 [Three executed production guard mutations](../experiments/preparation-capture-guards/README.md)
 failed their intended assertions; restored tests passed. The subsequent full workflow and fresh combined-owner review are recorded in the shared-owner verification below.
 
-The subsequent [shared module owner](../verification-runtime-module-owner-2026-10-27.md) adds scoped lifecycle cleanup, member/companion outcomes and completion ordering over that same capture path. It introduces no alternate writer or rebind loop.
+The subsequent [shared module owner](../archive/verification-runtime-module-owner-2026-10-27.md) adds scoped lifecycle cleanup, member/companion outcomes and completion ordering over that same capture path. It introduces no alternate writer or rebind loop.
 
 Does not prove: actual framed-client/private-editor adoption, final AppState activation, RuntimeActor isolation, production profile selection, release readiness or real-machine behavior.
 
-The local [actual-client checkpoint](../verification-runtime-client-owner-2026-10-27.md) connects [`RuntimeHostControlOwner`](../../Sources/ConduitRuntime/RuntimeHostControlOwner.swift) to the actual framed client while retaining this single preparation-time capture. Private Starts retain their frozen submissions. No admission snapshot registry or late rebind path is introduced; final integration review and AppState deletion remain open.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) connects [`RuntimeHostControlOwner`](../../Sources/ConduitRuntime/RuntimeHostControlOwner.swift) to the actual framed client while retaining this single preparation-time capture. Private Starts retain their frozen submissions. No admission snapshot registry or late rebind path is introduced; final integration review and AppState deletion remain open.
 
 The native-client completion adds ordinary saved Start and gives saved Start and
 Restart the same causal receipt as private Start.
@@ -102,7 +102,7 @@ draft can advance only while it still matches that prior. Private frozen receipt
 encoding, v1 control, helper IPC and schema-two files remain unchanged. The
 unshipped v2 Restart result now reports persisted facts and member outcomes
 instead of generic success. The
-[native-client verification](../verification-runtime-native-client-2026-10-27.md)
+[native-client verification](../archive/verification-runtime-native-client-2026-10-27.md)
 records the 125-history saved-Start model, its executed causal-prior guard,
 focused checks and workflow results.
 
@@ -133,7 +133,7 @@ asserts the app's interruption message, the host's `input_replaced` hold, DNS
 running, cleanup of the held Start's surfaces and journal records, no automatic
 retry or login-item repair, and the next explicit Start. It passed in the
 3,768-test workflow recorded in the
-[RuntimeActor activation verification](../verification-runtime-actor-activation-2026-10-28.md).
+[RuntimeActor activation verification](../archive/verification-runtime-actor-activation-2026-10-28.md).
 The race is covered by this actual-client harness; no second, forced race on
 the installed app or real helper is required. Ordinary real-helper and app
 acceptance of the release remains due and has not been recorded.
@@ -147,7 +147,7 @@ helper, VPN connected, Kerberos), an ordinary saved Start after Stop and a
 manual Start after relaunch both went through preparation capture and reached
 running. Start's recaptured system-proxy records all matched their preflight
 priors, and Quit restored them exactly. Results and limits are in the
-[installed verification](../verification-runtime-installed-2026-10-29.md).
+[installed verification](../archive/verification-runtime-installed-2026-10-29.md).
 This is the ordinary real-helper and app acceptance the activation section
 above leaves due, so validation is passed for normal use. No input was replaced
 during preparation, so the run does not observe the `input_replaced` hold on a

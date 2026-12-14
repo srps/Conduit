@@ -91,7 +91,7 @@ open -n -a "$PWD/Conduit.app" --args --dev --section dns --vpn utun4
 
 Build-time `--dev` refuses `--install`, `--release`, and `--share`.
 
-Dev mode still uses the real notification manager and network-path monitor. An app-bundle launch can request notification permission and post notifications. It also writes scratch files and can make network requests to configured endpoints. Use synthetic configurations on personal machines. The missing notification and network-monitor injection points are tracked in [`docs/refactor-notes-2026-09-09.md`](docs/refactor-notes-2026-09-09.md).
+Dev mode still uses the real notification manager and network-path monitor. An app-bundle launch can request notification permission and post notifications. It also writes scratch files and can make network requests to configured endpoints. Use synthetic configurations on personal machines. The missing notification and network-monitor injection points are tracked in [`docs/archive/refactor-notes-2026-09-09.md`](docs/archive/refactor-notes-2026-09-09.md).
 
 The dev instance shows the menu bar popover in a "Popover preview" panel for screenshots and the accessibility inspector. It opens the app window on the section you name, keeps a Dock icon, and badges its menu bar glyph with a dot, so you can tell it apart from the installed app.
 

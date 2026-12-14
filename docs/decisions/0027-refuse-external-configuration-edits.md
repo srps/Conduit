@@ -111,7 +111,7 @@ classifier. The store correction replaces synthesized value equality with canoni
 on the store worker: Unicode-equivalent strings can otherwise hide different URL/configuration bytes. The canonical
 comparison controls verify-without-rewrite; raw observed bytes still decide whether a file changed. Source-dependent
 missing-sidecar tokens and first-creation checks accompany that correction. The
-[verification checkpoint](../verification-configuration-source-2026-10-26.md) records 169 focused tests, five executed source mutations, independent READY review and all
+[verification checkpoint](../archive/verification-configuration-source-2026-10-26.md) records 169 focused tests, five executed source mutations, independent READY review and all
 41 passing local workflow checks (3,432 Swift tests, four skips, zero failures; 103 simulator records).
 Client/AppState adoption and owner validation remain open.
 
@@ -138,7 +138,7 @@ Evidence is separate by kind, and each kind covers only what it names:
   remain in [`VerifiedRuntimeFileReplacementModelTests.swift`](../../Tests/ConduitTests/VerifiedRuntimeFileReplacementModelTests.swift)
   and [`ScenarioConfigFileConditionalReplacement.swift`](../../Sources/pm-sim/ScenarioConfigFileConditionalReplacement.swift).
 
-Counts, seeds and limits are in [the verification note](../verification-configuration-store-2026-10-25.md).
+Counts, seeds and limits are in [the verification note](../archive/verification-configuration-store-2026-10-25.md).
 
 Does not prove: a nonparticipating editor racing after the check (the check is not
 compare-and-swap), including a sidecar changed between the preservation check and the

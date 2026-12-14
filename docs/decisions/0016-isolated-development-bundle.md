@@ -69,7 +69,7 @@ showed the FakeMachine notice and all three services stopped. Only that dev
 instance was quit; the serving production process stayed unchanged. Bundle
 metadata/signatures and worker refusal were inspected. Commands, automated
 checkpoint evidence and limits are in the
-[verification record](../verification-runtime-first-slice-2026-10-24.md).
+[verification record](../archive/verification-runtime-first-slice-2026-10-24.md).
 
 Does not prove: all remaining platform observation seams are fake, installed
 production validation or helper admission for ad-hoc code.
