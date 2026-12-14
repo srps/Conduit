@@ -102,9 +102,18 @@ enum Scenarios {
             clients.append(client)
         }
 
+        // A burst of half-open connections on one listener switches macOS to SYN cookies (at 56 with
+        // kern.ipc.somaxconn 128), and some of those connects are then reset. Each client waits for a
+        // slot before it connects and holds it until its tunnel is up, so no listener in the chain
+        // has more handshakes pending than there are slots; every stream still runs concurrently.
+        let establishingSlots = 32
         try await withThrowingTaskGroup(of: Void.self) { g in
-            for c in clients {
-                g.addTask { try await c.run() }
+            for (index, c) in clients.enumerated() {
+                if index >= establishingSlots { try await g.next() }
+                g.addTask {
+                    try await c.run()
+                    await c.waitForTunnelOrClose(timeout: 10)
+                }
             }
             try await g.waitForAll()
         }

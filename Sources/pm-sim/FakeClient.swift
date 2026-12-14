@@ -83,6 +83,16 @@ final class FakeClient: @unchecked Sendable {
         eventLoopBox.withLockedValue { $0 = channel.eventLoop }
     }
 
+    /// Returns once the proxy answered the CONNECT, the channel closed, or `timeout` passed.
+    func waitForTunnelOrClose(timeout: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let metrics = metricsBox.withLockedValue { $0 }
+            if metrics.connectEstablishedAt != nil || metrics.closedAt != nil { return }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
     func waitForClose(timeout: TimeInterval) async {
         guard let channel = channelBox.withLockedValue({ $0 }) else { return }
         let deadline = Date().addingTimeInterval(timeout)
