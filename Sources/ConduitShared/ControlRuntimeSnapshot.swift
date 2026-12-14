@@ -295,6 +295,48 @@ package struct ControlDetectedSplitDNS: Sendable, Equatable {
     }
 }
 
+package enum ControlTrustedNetworkSource: String, Codable, Sendable, Equatable, CaseIterable {
+    case managed
+    case cisco
+    case user
+}
+
+/// The network's DNS fingerprint and the trusted-network entry it matches (decision 0058), inline because it is small by
+/// construction: the reader caps the servers at 4 and the domains at 8, and the entry is named by identity, never by
+/// its display name. `ControlDisplayRecordCodec.swift` holds the codec that checks the caps.
+package struct ControlNetworkTrust: Sendable, Equatable {
+    package static let maxServers = 4
+    package static let maxDomains = 8
+    package static let none = ControlNetworkTrust(servers: [], domains: [], matchedID: nil, matchedSource: nil)
+
+    package var servers: [String]
+    package var domains: [String]
+    package var matchedID: UUID?
+    package var matchedSource: ControlTrustedNetworkSource?
+    /// The trust prompt is up: this network's DNS server knows a proxy's name (decision 0058 item 11).
+    package var suggested: Bool
+    /// An imported Cisco Secure Client entry without a pin matches this network.
+    package var ciscoMatched: Bool
+
+    package init(
+        servers: [String], domains: [String], matchedID: UUID?, matchedSource: ControlTrustedNetworkSource?,
+        suggested: Bool = false, ciscoMatched: Bool = false
+    ) {
+        self.servers = servers
+        self.domains = domains
+        self.matchedID = matchedID
+        self.matchedSource = matchedSource
+        self.suggested = suggested
+        self.ciscoMatched = ciscoMatched
+    }
+
+    package var isWithinCaps: Bool {
+        servers.count <= Self.maxServers && domains.count <= Self.maxDomains
+            && servers.allSatisfy { $0.utf8.count <= DomainResourceLimits.hostText }
+            && domains.allSatisfy { $0.utf8.count <= DomainResourceLimits.hostText }
+    }
+}
+
 /// Why per-surface applied state is not reported. It arrives with #194; until then
 /// it is never inferred from an enabled flag.
 package enum ControlAppliedStateUnavailableReason: String, Codable, Sendable, Equatable, CaseIterable {
@@ -363,6 +405,8 @@ package struct ControlRuntimeSnapshot: Codable, Sendable, Equatable {
     package var systemDNSRecoveryDeclined: Bool
     /// The split-DNS set the VPN pushed. Absent on the wire when it is `.none`.
     package var detectedSplitDNS: ControlDetectedSplitDNS
+    /// The network's fingerprint and the trusted-network entry it matches. Absent on the wire when it is `.none`.
+    package var networkTrust: ControlNetworkTrust
     /// The notices of the display text above, in canonical order. Each names a field whose text was shortened or omitted.
     package var displayNotices: [ControlDisplayNotice]
 
@@ -401,6 +445,7 @@ package struct ControlRuntimeSnapshot: Codable, Sendable, Equatable {
         appliedState: ControlAppliedState,
         systemDNSRecoveryDeclined: Bool = false,
         detectedSplitDNS: ControlDetectedSplitDNS = .none,
+        networkTrust: ControlNetworkTrust = .none,
         displayNotices: [ControlDisplayNotice] = []
     ) {
         self.stamp = stamp
@@ -432,6 +477,7 @@ package struct ControlRuntimeSnapshot: Codable, Sendable, Equatable {
         self.appliedState = appliedState
         self.systemDNSRecoveryDeclined = systemDNSRecoveryDeclined
         self.detectedSplitDNS = detectedSplitDNS
+        self.networkTrust = networkTrust
         self.displayNotices = displayNotices
     }
 }

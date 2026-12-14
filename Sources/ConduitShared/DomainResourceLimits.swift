@@ -25,6 +25,14 @@ package enum DomainResourceLimits {
     package static let dnsEntries = 256
     package static let dnsServers = 8
     package static let interceptRules = 256
+    /// Trusted networks (decision 0058): the entries, and each one's servers and domains.
+    package static let trustedNetworks = 16
+    package static let trustedNetworkServers = 4
+    package static let trustedNetworkDomains = 8
+    /// The SHA-256 pins of one trusted network's HTTPS probe (decision 0058 item 9).
+    package static let trustedNetworkProbePins = 4
+    /// The networks the trust prompt was told never to ask about again (decision 0058 item 11).
+    package static let dismissedNetworks = 16
     package static let allowedClients = 256
     package static let forceProxyHosts = 256
     package static let noProxyHosts = ProxyBypassSyntax.maximumEntries
@@ -36,7 +44,7 @@ package enum DomainResourceLimits {
     package static let auditLogPath = 1023
     /// Host, domain and address values, the forced-proxy items, and the bypass items.
     package static let hostText = DomainNameSyntax.maxLength
-    /// A wildcard intercept pattern. Its `*.` prefix is part of the value and counts.
+    /// A wildcard intercept pattern or trusted-network domain. Its `*.` prefix is part of the value and counts.
     package static let wildcardInterceptPattern = 255
     /// URL-valued preferences: the PAC URL, the health check URL and each DoH provider.
     package static let urlText = 16_384
@@ -61,11 +69,15 @@ package enum DomainResourceLimits {
 /// number can serve two places without their errors merging.
 package enum DomainResourceField: CaseIterable, Sendable, Equatable {
     case upstreams, tunnelDefinitions, dnsEntries, dnsServers, interceptRules
+    case trustedNetworks, trustedNetworkServers, trustedNetworkDomains, trustedNetworkProbePins
+    case dismissedNetworks, dismissedNetworkServers, dismissedNetworkDomains
     case allowedClients, forceProxyHosts, noProxyHosts, dohProviders
-    case profileName, upstreamName, tunnelLabel
+    case profileName, upstreamName, tunnelLabel, trustedNetworkName
     case authUsername, authDomain, authWorkstation
     case auditLogPath
     case proxyHost, upstreamHost, tunnelRemoteHost, dnsDomain, dnsServer, interceptAddress
+    case trustedNetworkServer, trustedNetworkDomain, trustedNetworkProbeHost, trustedNetworkProbePin
+    case dismissedNetworkServer, dismissedNetworkDomain
     case transparentProxyIP, allowedClient, forceProxyPattern, noProxyPattern, interceptPattern
     case pacURL, checkURL, dohProvider, browserTestURL
     case token
@@ -80,14 +92,22 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
         case .dnsEntries: DomainResourceLimits.dnsEntries
         case .dnsServers: DomainResourceLimits.dnsServers
         case .interceptRules: DomainResourceLimits.interceptRules
+        case .trustedNetworks: DomainResourceLimits.trustedNetworks
+        case .trustedNetworkServers: DomainResourceLimits.trustedNetworkServers
+        case .trustedNetworkDomains, .dismissedNetworkDomains: DomainResourceLimits.trustedNetworkDomains
+        case .trustedNetworkProbePins: DomainResourceLimits.trustedNetworkProbePins
+        case .dismissedNetworks: DomainResourceLimits.dismissedNetworks
+        case .dismissedNetworkServers: DomainResourceLimits.trustedNetworkServers
         case .allowedClients: DomainResourceLimits.allowedClients
         case .forceProxyHosts: DomainResourceLimits.forceProxyHosts
         case .noProxyHosts: DomainResourceLimits.noProxyHosts
         case .dohProviders: DomainResourceLimits.dohProviders
-        case .profileName, .upstreamName, .tunnelLabel: DomainResourceLimits.displayText
+        case .profileName, .upstreamName, .tunnelLabel, .trustedNetworkName: DomainResourceLimits.displayText
         case .authUsername, .authDomain, .authWorkstation: DomainResourceLimits.identity
         case .auditLogPath: DomainResourceLimits.auditLogPath
         case .proxyHost, .upstreamHost, .tunnelRemoteHost, .dnsDomain, .dnsServer, .interceptAddress,
+             .trustedNetworkServer, .trustedNetworkDomain, .trustedNetworkProbeHost, .trustedNetworkProbePin,
+             .dismissedNetworkServer, .dismissedNetworkDomain,
              .transparentProxyIP, .allowedClient, .forceProxyPattern, .noProxyPattern, .interceptPattern:
             DomainResourceLimits.hostText
         case .pacURL, .checkURL, .dohProvider, .browserTestURL: DomainResourceLimits.urlText
@@ -99,10 +119,14 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
     package var measure: DomainResourceMeasure {
         switch self {
         case .upstreams, .tunnelDefinitions, .dnsEntries, .dnsServers, .interceptRules, .allowedClients,
-             .forceProxyHosts, .noProxyHosts, .dohProviders:
+             .forceProxyHosts, .noProxyHosts, .dohProviders,
+             .trustedNetworks, .trustedNetworkServers, .trustedNetworkDomains, .trustedNetworkProbePins,
+             .dismissedNetworks, .dismissedNetworkServers, .dismissedNetworkDomains:
             .entries
-        case .profileName, .upstreamName, .tunnelLabel, .authUsername, .authDomain, .authWorkstation,
+        case .profileName, .upstreamName, .tunnelLabel, .trustedNetworkName, .authUsername, .authDomain, .authWorkstation,
              .auditLogPath, .proxyHost, .upstreamHost, .tunnelRemoteHost, .dnsDomain, .dnsServer,
+             .trustedNetworkServer, .trustedNetworkDomain, .trustedNetworkProbeHost, .trustedNetworkProbePin,
+             .dismissedNetworkServer, .dismissedNetworkDomain,
              .interceptAddress, .transparentProxyIP, .allowedClient, .forceProxyPattern, .noProxyPattern,
              .interceptPattern, .pacURL, .checkURL, .dohProvider, .browserTestURL, .token:
             .utf8Bytes
@@ -111,9 +135,11 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
         }
     }
 
-    /// The UTF-8 ceiling for one value. Only a wildcard intercept pattern depends on its value.
+    /// The UTF-8 ceiling for one value. Only a wildcard intercept pattern and a trusted network's `*.` domain depend on
+    /// their value: the prefix comes on top of a full-length name.
     package func utf8Limit(wildcardPrefix: Bool) -> Int {
-        self == .interceptPattern && wildcardPrefix ? DomainResourceLimits.wildcardInterceptPattern : limit
+        (self == .interceptPattern || self == .trustedNetworkDomain) && wildcardPrefix
+            ? DomainResourceLimits.wildcardInterceptPattern : limit
     }
 
     /// The field whose ceiling bounds this list's canonical JSON width, when it has one. The list's own count and

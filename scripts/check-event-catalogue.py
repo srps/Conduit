@@ -102,7 +102,7 @@ NOT_EVENTS = {
     'config.json', 'platform.json', 'proxy.log', 'proxy.pac',      # state and fixture files
     'proxy.host', 'proxy.port',                                     # config validation keys
     'network.slash', 'network.badge.shield.half.filled',            # SF Symbol names
-    'proxy.example.com', 'proxy.example.test', 'proxy.corp.sim.example',  # example hosts
+    'proxy.example.com', 'proxy.example.test', 'proxy.corp.sim.example', 'proxy.corp.example',  # example hosts
     'pac.fixture',                                                  # pm-sim PAC host
     'proxy.http.response.backpressure.\\(…)',                       # NIO observer name
 }

@@ -20,6 +20,8 @@ struct AppComposition {
     /// Where Settings saves and clears the proxy password. The same store the host's effects read.
     let credentialStore: any SecretStore
     let loginItemManager: LoginItemManager
+    /// User notifications, and the trust suggestion's responses.
+    let notifications: any UserNotifying
     /// The PAC preview's own evaluator, fed the draft's URL. The runtime routes through the host's.
     let pacEvaluator: any PacEvaluator
     let updaterLauncher: any UpdaterLaunching
@@ -133,6 +135,9 @@ extension AppComposition {
                     VPNStatusMonitor(graceSecondsProvider: graceSeconds, minVisibleSecondsProvider: minVisibleSeconds)
                 },
                 pushedResolvers: PushedResolverMonitor(),
+                managedPreferences: SystemManagedPreferences(),
+                trustProbe: SystemTrustedNetworkProbe(),
+                ciscoProfiles: SystemCiscoProfileDirectory(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
                 resolverDirectory: "/etc/resolver",
@@ -142,6 +147,7 @@ extension AppComposition {
             helperLifecycle: HelperToolPrivilegeClient(),
             credentialStore: KeychainStore(),
             loginItemManager: LoginItemManager(),
+            notifications: NotificationManager(),
             pacEvaluator: AppState.makePACEvaluator(insecureFetcher: AppState.curlPACFetcher),
             updaterLauncher: SystemUpdaterLauncher(hostURL: hostBundle.bundleURL),
             updateReports: DistributedUpdateReports(),

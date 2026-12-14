@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 @testable import PlatformMac
+import ProxyKernel
 
 final class NetworkResolverParseTests: XCTestCase {
     private let wifi = "8F3E0C1A-WIFI"
@@ -104,5 +105,41 @@ final class NetworkResolverParseTests: XCTestCase {
         let before = PushedResolverReading.parse(store: store(service(wifi, interface: "en0", servers: ["192.0.2.1"]), primary(wifi)))
         let after = PushedResolverReading.parse(store: store(service(wifi, interface: "en0", servers: ["192.0.2.9"]), primary(wifi)))
         XCTAssertNotEqual(before, after, "a DHCP change must pass the monitor's deduplication")
+    }
+
+    // MARK: - Domains (decision 0058)
+
+    private func withDNS(_ dns: [String: Any]) -> [String: Any] {
+        var dns = dns
+        dns["ServerAddresses"] = ["10.0.0.53"]
+        return store(
+            ["State:/Network/Service/\(wifi)/DNS": dns, "State:/Network/Service/\(wifi)/IPv4": ["InterfaceName": "en0"]],
+            primary(wifi)
+        )
+    }
+
+    func testDomainNameThenSearchDomainsAreTheNetworksDomains() {
+        let reading = PushedResolverReading.parse(store: withDNS([
+            "DomainName": "Corp.Example.", "SearchDomains": ["eu.corp.example", "corp.example", "lab.corp.example"],
+        ]))
+        XCTAssertEqual(reading.network?.domains, ["corp.example", "eu.corp.example", "lab.corp.example"])
+        XCTAssertEqual(reading.network?.fingerprint, NetworkFingerprint(
+            servers: ["10.0.0.53"], domains: ["corp.example", "eu.corp.example", "lab.corp.example"]
+        ))
+    }
+
+    func testInvalidDomainsAreSkippedAndAMissingKeyGivesNone() {
+        let reading = PushedResolverReading.parse(store: withDNS([
+            "DomainName": 7, "SearchDomains": ["corp..example", "", "-bad.example", "ok.example", 3],
+        ]))
+        XCTAssertEqual(reading.network?.domains, ["ok.example"])
+        XCTAssertEqual(PushedResolverReading.parse(store: withDNS([:])).network?.domains, [])
+    }
+
+    func testTheDomainsAreCapped() {
+        let many = (1...12).map { "d\($0).corp.example" }
+        let reading = PushedResolverReading.parse(store: withDNS(["SearchDomains": many]))
+        XCTAssertEqual(reading.network?.domains, Array(many.prefix(PushedResolverReading.networkDomainLimit)))
+        XCTAssertEqual(PushedResolverReading.networkDomainLimit, 8)
     }
 }

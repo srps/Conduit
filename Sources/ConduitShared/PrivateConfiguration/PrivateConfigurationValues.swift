@@ -17,10 +17,12 @@ import Foundation
 package enum PrivateConfigIntentDomain: ControlIdentityDomain {}
 package enum PrivateDNSEntryDomain: ControlIdentityDomain {}
 package enum PrivateInterceptRuleDomain: ControlIdentityDomain {}
+package enum PrivateTrustedNetworkDomain: ControlIdentityDomain {}
 
 package typealias PrivateConfigExpectedGeneration = ControlOrdinal<PrivateConfigIntentDomain>
 package typealias PrivateDNSEntryID = ControlIdentifier<PrivateDNSEntryDomain>
 package typealias PrivateInterceptRuleID = ControlIdentifier<PrivateInterceptRuleDomain>
+package typealias PrivateTrustedNetworkID = ControlIdentifier<PrivateTrustedNetworkDomain>
 
 /// A URL that may carry a token. The plaintext lives only in `SecretBytes`, and
 /// every reflection path returns the redacted form. No `Codable` conformance:
@@ -225,6 +227,52 @@ package struct PrivateInterceptRuleSettings: Sendable, Equatable {
     }
 }
 
+/// One `TrustedNetwork` (decision 0058).
+package struct PrivateTrustedNetworkSettings: Sendable, Equatable {
+    package var id: PrivateTrustedNetworkID
+    package var name: String
+    package var enabled: Bool
+    package var dnsServers: [String]
+    package var domains: [String]
+    package var httpsProbe: PrivateTrustedNetworkProbeSettings?
+
+    package init(
+        id: PrivateTrustedNetworkID, name: String, enabled: Bool, dnsServers: [String], domains: [String],
+        httpsProbe: PrivateTrustedNetworkProbeSettings? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.dnsServers = dnsServers
+        self.domains = domains
+        self.httpsProbe = httpsProbe
+    }
+}
+
+/// One `TrustedNetworkProbe` (decision 0058 item 9).
+package struct PrivateTrustedNetworkProbeSettings: Sendable, Equatable {
+    package var host: String
+    package var port: Int
+    package var certificateSHA256: [String]
+
+    package init(host: String, port: Int, certificateSHA256: [String]) {
+        self.host = host
+        self.port = port
+        self.certificateSHA256 = certificateSHA256
+    }
+}
+
+/// One `NetworkFingerprint` the trust prompt was told never to ask about again (decision 0058 item 11).
+package struct PrivateDismissedNetworkSettings: Sendable, Equatable {
+    package var servers: [String]
+    package var domains: [String]
+
+    package init(servers: [String], domains: [String]) {
+        self.servers = servers
+        self.domains = domains
+    }
+}
+
 /// `ProxyConfig.dns`. `dohProviders` may carry tokens.
 package struct PrivateDNSSettings: Sendable, Equatable {
     package var forwarderEnabled: Bool
@@ -236,12 +284,18 @@ package struct PrivateDNSSettings: Sendable, Equatable {
     package var transparentProxyIP: String
     package var transparentProxyPort: Int
     package var followVPNResolvers: Bool
+    package var trustedNetworks: [PrivateTrustedNetworkSettings]
+    package var importCiscoTrustedNetworks: Bool
+    package var trustedNetworkDNSFirstAfterWake: Bool
+    package var dismissedNetworks: [PrivateDismissedNetworkSettings]
 
     package init(
         forwarderEnabled: Bool, forwarderPort: Int, dohProviders: [PrivateURLValue],
         entries: [PrivateDNSEntrySettings], interceptRules: [PrivateInterceptRuleSettings],
         transparentProxyEnabled: Bool, transparentProxyIP: String, transparentProxyPort: Int,
-        followVPNResolvers: Bool
+        followVPNResolvers: Bool, trustedNetworks: [PrivateTrustedNetworkSettings] = [],
+        importCiscoTrustedNetworks: Bool = true, trustedNetworkDNSFirstAfterWake: Bool = false,
+        dismissedNetworks: [PrivateDismissedNetworkSettings] = []
     ) {
         self.forwarderEnabled = forwarderEnabled
         self.forwarderPort = forwarderPort
@@ -252,6 +306,10 @@ package struct PrivateDNSSettings: Sendable, Equatable {
         self.transparentProxyIP = transparentProxyIP
         self.transparentProxyPort = transparentProxyPort
         self.followVPNResolvers = followVPNResolvers
+        self.trustedNetworks = trustedNetworks
+        self.importCiscoTrustedNetworks = importCiscoTrustedNetworks
+        self.trustedNetworkDNSFirstAfterWake = trustedNetworkDNSFirstAfterWake
+        self.dismissedNetworks = dismissedNetworks
     }
 }
 

@@ -154,6 +154,9 @@ package struct ProxyOrchestratorSnapshot: Sendable, Equatable, Codable {
     /// The split-DNS set the connected tunnel pushed, as Settings shows it. Set only by
     /// `ProxyOrchestrator.applyDetectedSplitDNSRules`; `.none` in a snapshot written before the field existed.
     package var detectedSplitDNS: DetectedSplitDNSDisplay
+    /// The network's DNS fingerprint and the trusted-network entry it matches (decision 0058). Set only by the orchestrator's
+    /// trust evaluation; `.none` in a snapshot written before the field existed.
+    package var networkTrust: NetworkTrustDisplay
 
     package init(
         runtimeStatus: ProxyRuntimeStatus = .initial,
@@ -177,7 +180,8 @@ package struct ProxyOrchestratorSnapshot: Sendable, Equatable, Codable {
         lastAuthOutcome: RuntimeAuthOutcome? = nil,
         lastAuthOutcomeAt: Date? = nil,
         lastAuthFallbackReason: String? = nil,
-        detectedSplitDNS: DetectedSplitDNSDisplay = .none
+        detectedSplitDNS: DetectedSplitDNSDisplay = .none,
+        networkTrust: NetworkTrustDisplay = .none
     ) {
         self.runtimeStatus = runtimeStatus
         self.activeConnections = activeConnections
@@ -201,6 +205,7 @@ package struct ProxyOrchestratorSnapshot: Sendable, Equatable, Codable {
         self.lastAuthOutcomeAt = lastAuthOutcomeAt
         self.lastAuthFallbackReason = lastAuthFallbackReason
         self.detectedSplitDNS = detectedSplitDNS
+        self.networkTrust = networkTrust
     }
 
     package init(from decoder: any Decoder) throws {
@@ -227,6 +232,7 @@ package struct ProxyOrchestratorSnapshot: Sendable, Equatable, Codable {
         lastAuthOutcomeAt = try c.decodeIfPresent(Date.self, forKey: .lastAuthOutcomeAt)
         lastAuthFallbackReason = try c.decodeIfPresent(String.self, forKey: .lastAuthFallbackReason)
         detectedSplitDNS = try c.decodeIfPresent(DetectedSplitDNSDisplay.self, forKey: .detectedSplitDNS) ?? .none
+        networkTrust = try c.decodeIfPresent(NetworkTrustDisplay.self, forKey: .networkTrust) ?? .none
     }
 }
 
@@ -737,6 +743,7 @@ package final class ProxyOrchestrator {
             // included, so the forwarder's table never keeps entries the config no longer has.
             configBox.current = newValue
             swapSplitDNSTable(reason: "config")
+            networkTrustCoordinator.apply(user: newValue.dns.trustedNetworks, dismissed: newValue.dns.dismissedNetworks)
         }
     }
 
@@ -756,18 +763,39 @@ package final class ProxyOrchestrator {
         splitDNSBox.withLockedValue { $0.detected }
     }
 
-    /// Never restarts the forwarder; safe before it has started. The host validates `servers`.
+    /// The network the Mac is on, from the primary service's `State:` DNS key (decisions 0050 and 0058). Never restarts
+    /// the forwarder; safe before it has started. The host validates it. Returns whether it changed.
     @discardableResult
-    package func applyNetworkResolverServers(_ servers: [String]) -> Bool {
-        networkResolverBox.withLockedValue { current in
-            guard current != servers else { return false }
-            current = servers
-            return true
-        }
+    package func applyNetworkFingerprint(_ network: NetworkFingerprint) -> Bool {
+        networkTrustCoordinator.apply(network: network)
     }
 
+    /// What a configuration profile says about trusted networks, validated by the host. Returns whether it changed.
+    @discardableResult
+    package func applyManagedTrustedNetworks(_ managed: ManagedTrustedNetworks) -> Bool {
+        networkTrustCoordinator.apply(managed: managed)
+    }
+
+    /// Cisco Secure Client's trusted-network entries (decision 0058 item 10), validated by the host. Returns whether they changed.
+    @discardableResult
+    package func applyImportedTrustedNetworks(_ imported: ImportedTrustedNetworks) -> Bool {
+        networkTrustCoordinator.apply(imported: imported)
+    }
+
+    package var managedTrustedNetworks: ManagedTrustedNetworks { networkTrustCoordinator.managed }
+
     package var networkResolverServers: [String] {
-        networkResolverBox.withLockedValue { $0 }
+        networkTrustCoordinator.state.network.servers
+    }
+
+    package var networkTrust: NetworkTrustState {
+        networkTrustCoordinator.state
+    }
+
+    private func publishNetworkTrust(_ display: NetworkTrustDisplay) {
+        if snapshot.networkTrust != display {
+            mutateSnapshot { $0.networkTrust = display }
+        }
     }
 
     func handleDNSResolutionRecovered(_ recovery: DNSResolutionRecovery) async {
@@ -870,6 +898,13 @@ package final class ProxyOrchestrator {
             let detail = "limit=\(newConfig.pacUsableRouteLimit)"
             emitEvent(.config, "config.pac_route_limit_changed", detail: detail)
             logStore.log(.notice, "Config reload: PAC route limit updated (\(detail)).", category: .pac)
+        }
+
+        if diff.dnsFirstAfterWakeChanged {
+            // Read by the forwarder on every public lookup (decision 0058 item 12); nothing to restart.
+            let detail = "enabled=\(newConfig.dns.trustedNetworkDNSFirstAfterWake)"
+            emitEvent(.config, "config.dns_first_after_wake_changed", detail: detail)
+            logStore.log(.notice, "Config reload: trusted network DNS first after wake updated (\(detail)).", category: .network)
         }
 
         // The forwarder binds `ProxyConfig.dnsForwarderHost`, not the proxy's
@@ -1218,8 +1253,8 @@ package final class ProxyOrchestrator {
     private var strandedSweepsOwed: String?
     /// The forwarder's split-DNS table, in a box because its lookups run off the owner. Written only by `swapSplitDNSTable`.
     private let splitDNSBox: NIOLockedValueBox<SplitDNSState>
-    /// In a box for the same reason. Written only by `applyNetworkResolverServers`.
-    private let networkResolverBox = NIOLockedValueBox<[String]>([])
+    /// Whether this network is trusted for the proxies' names, and the probes and prompt that decision waits on (decision 0058).
+    let networkTrustCoordinator: NetworkTrustCoordinator
     /// The proxy hosts PAC answers named, for the forwarder's proxy-host path (decision 0051).
     private let pacProxyHosts = PACProxyHosts()
     private let dnsForwarderTuning: DNSForwarderTuning
@@ -1301,7 +1336,15 @@ package final class ProxyOrchestrator {
         logger: logStore,
         configProvider: { [configBox] in configBox.current },
         splitDNSProvider: { [splitDNSBox] in splitDNSBox.withLockedValue { $0.table } },
-        networkResolverProvider: { [networkResolverBox] in networkResolverBox.withLockedValue { $0 } },
+        networkResolverProvider: { [box = networkTrustCoordinator.stateBox] in box.withLockedValue { $0 } },
+        trustSuggestion: TrustSuggestionHooks(
+            claim: { [gate = networkTrustCoordinator.suggestionGate] name in gate.withLockedValue { $0.claim(for: name) } },
+            report: { [weak self] generation, result in
+                Task { @RuntimeActor in
+                    self?.networkTrustCoordinator.finishSuggestionTest(generation: generation, result: result)
+                }
+            }
+        ),
         proxyHostsProvider: { [configBox, pacProxyHosts] in
             let config = configBox.current
             return ProxyHostNames(config: config, pacHosts: pacProxyHosts.current(for: config))
@@ -1483,9 +1526,11 @@ package final class ProxyOrchestrator {
         strandedResweepSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         directReprobeInterval: @escaping @Sendable (DirectModeCause) -> TimeInterval = ProxyOrchestrator.directReprobeInterval(for:),
         flapClock: VPNFlapClock = .system,
-        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning()
+        dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
+        trustProbe: any TrustedNetworkProbing = UnavailableTrustedNetworkProbe()
     ) {
         self.dnsForwarderTuning = dnsForwarderTuning
+        self.networkTrustCoordinator = NetworkTrustCoordinator(prober: trustProbe, eventLog: eventLog, logger: logger)
         self.reprobeInterval = directReprobeInterval
         self.flapClock = flapClock
         self.connectivityProbe = connectivityProbe
@@ -1530,6 +1575,8 @@ package final class ProxyOrchestrator {
         // `ProxyConfig.pacRoutingEnabled = false`.
         self.pacEvaluator = pacEvaluator
         self.snapshot = ProxyOrchestratorSnapshot()
+        networkTrustCoordinator.onDisplayChange = { [weak self] display in self?.publishNetworkTrust(display) }
+        networkTrustCoordinator.apply(user: config.dns.trustedNetworks, dismissed: config.dns.dismissedNetworks)
         // The hop reads the tracker when it runs, not the count it was queued with: a stop resets the tracker in its teardown, so a hop
         // landing after the stop publishes zero, not a session count from before it.
         self.tunnelForwarder.sessionTracker.onChange = { [weak self] _ in
@@ -2290,6 +2337,7 @@ package final class ProxyOrchestrator {
         // regardless of how the OS feels about emitting a network-change
         // notification on this particular wake.
         resetDNSTransportsForRecovery(source: "system_wake")
+        networkTrustCoordinator.invalidateProbes()
         // Wake is the one Tier-C-shaped event where we DO want a probe in
         // addition to the PAC refresh: sleep can hide network changes that
         // wouldn't fire NWPathMonitor or our SCDynamicStore observer (e.g.
@@ -2937,6 +2985,7 @@ package final class ProxyOrchestrator {
         // does not leave requests without PAC routes.
         if dropsRoutes {
             invalidatePACRoutes(reason: .networkChanged)
+            networkTrustCoordinator.invalidateProbes()
         }
         return true
     }

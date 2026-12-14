@@ -104,6 +104,15 @@ package struct RuntimeHostEffects: Sendable {
     /// The resolvers a connected VPN pushes (decision 0044). Production reads the dynamic store's DNS keys
     /// (`PushedResolverMonitor`); a test or simulator emits readings from `FakePushedResolverObserver`.
     package let pushedResolvers: any PushedResolverObserving
+    /// A configuration profile's forced preferences, for its trusted networks (decision 0058). Production reads the
+    /// app's managed domain (`SystemManagedPreferences`); a test or simulator passes `FakeManagedPreferences`.
+    package let managedPreferences: any ManagedPreferencesReading
+    /// The pinned HTTPS probe of a trusted-network entry (decision 0058 item 9). Production makes a direct TLS
+    /// connection (`SystemTrustedNetworkProbe`); a test or simulator scripts outcomes with `FakeTrustedNetworkProbe`.
+    package let trustProbe: any TrustedNetworkProbing
+    /// Cisco Secure Client's VPN profiles, for their trusted networks (decision 0058 item 10). Production reads
+    /// `/opt/cisco` (`SystemCiscoProfileDirectory`); a test or simulator passes `FakeCiscoProfileDirectory`.
+    package let ciscoProfiles: any CiscoProfileDirectoryReading
     /// The system wake source, observed from open until the quit. The daemon names the inert adapter; the app composition names the
     /// workspace adapter, so this target imports no AppKit.
     package let wake: any SystemWakeObserving
@@ -135,6 +144,9 @@ package struct RuntimeHostEffects: Sendable {
         networkLocationStoreFactory: @escaping @Sendable (any PrivilegeClient) -> (any NetworkLocationStoring)?,
         vpnStatusMonitor: @escaping RuntimeVPNStatusMonitorFactory,
         pushedResolvers: any PushedResolverObserving,
+        managedPreferences: any ManagedPreferencesReading,
+        trustProbe: any TrustedNetworkProbing,
+        ciscoProfiles: any CiscoProfileDirectoryReading,
         wake: any SystemWakeObserving,
         homeDirectory: URL,
         resolverDirectory: String,
@@ -156,6 +168,9 @@ package struct RuntimeHostEffects: Sendable {
         self.networkLocationStoreFactory = networkLocationStoreFactory
         self.vpnStatusMonitor = vpnStatusMonitor
         self.pushedResolvers = pushedResolvers
+        self.managedPreferences = managedPreferences
+        self.trustProbe = trustProbe
+        self.ciscoProfiles = ciscoProfiles
         self.wake = wake
         self.homeDirectory = homeDirectory
         self.resolverDirectory = resolverDirectory

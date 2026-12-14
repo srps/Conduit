@@ -9,7 +9,9 @@ package struct ConfigDiff: Sendable {
     /// when each PAC answer is handed out and needs no PAC refresh.
     package let routingChanged: Bool
     package let pacRouteLimitChanged: Bool
+    /// DNS inputs other than `trustedNetworkDNSFirstAfterWake`, which the forwarder reads on each lookup and needs no restart.
     package let dnsChanged: Bool
+    package let dnsFirstAfterWakeChanged: Bool
     package let tunnelsChanged: Bool
     package let healthChanged: Bool
     package let loggingChanged: Bool
@@ -41,7 +43,7 @@ package struct ConfigDiff: Sendable {
 
     package var hasChanges: Bool {
         proxyChanged || authChanged || upstreamsChanged || routingChanged || pacRouteLimitChanged
-            || dnsChanged || tunnelsChanged || healthChanged || loggingChanged
+            || dnsChanged || dnsFirstAfterWakeChanged || tunnelsChanged || healthChanged || loggingChanged
     }
 
     /// Whether the runtime must take `new`: a section change, any other `!=` edit (metadata), or a respelling of the profile name,
@@ -63,7 +65,10 @@ package struct ConfigDiff: Sendable {
         oldRouting.pacUsableRouteLimit = new.routing.pacUsableRouteLimit
         routingChanged = oldRouting != new.routing || !ExactText.same(old.routing.pacURL, new.routing.pacURL)
         pacRouteLimitChanged = old.routing.pacUsableRouteLimit != new.routing.pacUsableRouteLimit
-        dnsChanged = old.dns != new.dns || !ExactText.same(old.dns.dohProviders, new.dns.dohProviders)
+        var oldDNS = old.dns
+        oldDNS.trustedNetworkDNSFirstAfterWake = new.dns.trustedNetworkDNSFirstAfterWake
+        dnsChanged = oldDNS != new.dns || !ExactText.same(old.dns.dohProviders, new.dns.dohProviders)
+        dnsFirstAfterWakeChanged = old.dns.trustedNetworkDNSFirstAfterWake != new.dns.trustedNetworkDNSFirstAfterWake
         tunnelsChanged = old.tunnels != new.tunnels
         healthChanged = old.health != new.health || !ExactText.same(old.health.checkURL, new.health.checkURL)
         loggingChanged = old.logging != new.logging

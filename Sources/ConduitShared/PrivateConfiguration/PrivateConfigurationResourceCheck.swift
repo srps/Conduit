@@ -60,6 +60,8 @@ private struct PrivateResourceView: ConfigurationResourceSource {
     var dnsEntries: [PrivateDNSEntrySettings] { runtime.dns.entries }
     var interceptRules: [PrivateInterceptRuleSettings] { runtime.dns.interceptRules }
     var transparentProxyIP: String { runtime.dns.transparentProxyIP }
+    var trustedNetworks: [PrivateTrustedNetworkSettings] { runtime.dns.trustedNetworks }
+    var dismissedNetworks: [PrivateDismissedNetworkSettings] { runtime.dns.dismissedNetworks }
     var tunnelDefinitions: [PrivateTunnelDefinitionSettings] { runtime.tunnels.definitions }
     var checkURLByteCount: Int { runtime.health.checkURL.byteCount }
     var auditLogPath: String? { runtime.logging.auditLogPath }
@@ -71,6 +73,15 @@ private struct PrivateResourceView: ConfigurationResourceSource {
     static func entryServers(_ entry: PrivateDNSEntrySettings) -> [String] { entry.servers }
     static func interceptPattern(_ rule: PrivateInterceptRuleSettings) -> String { rule.pattern }
     static func interceptAddress(_ rule: PrivateInterceptRuleSettings) -> String { rule.interceptIP }
+    static func trustedNetworkName(_ network: PrivateTrustedNetworkSettings) -> String { network.name }
+    static func trustedNetworkServers(_ network: PrivateTrustedNetworkSettings) -> [String] { network.dnsServers }
+    static func trustedNetworkDomains(_ network: PrivateTrustedNetworkSettings) -> [String] { network.domains }
+    static func trustedNetworkProbeHost(_ network: PrivateTrustedNetworkSettings) -> String? { network.httpsProbe?.host }
+    static func trustedNetworkProbePins(_ network: PrivateTrustedNetworkSettings) -> [String] {
+        network.httpsProbe?.certificateSHA256 ?? []
+    }
+    static func dismissedNetworkServers(_ network: PrivateDismissedNetworkSettings) -> [String] { network.servers }
+    static func dismissedNetworkDomains(_ network: PrivateDismissedNetworkSettings) -> [String] { network.domains }
     static func tunnelRemoteHost(_ tunnel: PrivateTunnelDefinitionSettings) -> String { tunnel.remoteHost }
     static func tunnelLabel(_ tunnel: PrivateTunnelDefinitionSettings) -> String { tunnel.label }
 }

@@ -9,7 +9,8 @@ import XCTest
 /// The direct path's response forwarder lives on the origin channel's loop and finishes when the client's `.end` write
 /// completes, a future of the client channel's loop. Its finish hops back before touching the handler, whose
 /// `handlerRemoved` runs on the origin loop (found by the TSan soak at `HTTPProxyHandler.swift:1700`, the same race the
-/// pool fixed in cc3a4d3). The finish asserts the loop in debug builds, so this test traps if the hop goes missing.
+/// pool fixed in cc3a4d3). The forwarder is not `Sendable`, so a finish without the hop either draws a compiler
+/// warning or traps here on `assumeIsolated()`.
 final class DirectResponseLoopConfinementTests: XCTestCase {
     func testADirectResponseFinishesOnTheOriginLoop() async throws {
         let originGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -52,19 +53,20 @@ final class DirectResponseLoopConfinementTests: XCTestCase {
         )
 
         let finished = upstream.eventLoop.makePromise(of: Void.self)
-        let forwarder = DirectHTTPResponseForwarder(
-            clientChannel: clientChannel,
-            onComplete: {
-                // The finish runs where the handler lives.
-                if upstream.eventLoop.inEventLoop {
-                    finished.succeed()
-                } else {
-                    finished.fail(ChannelError.inappropriateOperationForState)
-                }
-            },
-            onError: { finished.fail($0) }
-        )
-        try await upstream.pipeline.addHandler(forwarder).get()
+        try await upstream.pipeline.addHandler(building: {
+            DirectHTTPResponseForwarder(
+                clientChannel: clientChannel,
+                onComplete: {
+                    // The finish runs where the handler lives.
+                    if upstream.eventLoop.inEventLoop {
+                        finished.succeed()
+                    } else {
+                        finished.fail(ChannelError.inappropriateOperationForState)
+                    }
+                },
+                onError: { finished.fail($0) }
+            )
+        }).get()
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/", headers: ["Host": "origin.test"])
         upstream.write(HTTPClientRequestPart.head(head), promise: nil)
         try await upstream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()

@@ -79,6 +79,12 @@ struct StatusBarView: View {
                     .padding(.vertical, 8)
                 Divider()
             }
+            if appState.trustPrompt != nil {
+                TrustedNetworkPromptNotice()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                Divider()
+            }
             moduleRow(
                 title: "DNS forwarder",
                 detail: dnsEndpoint,

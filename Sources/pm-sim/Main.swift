@@ -114,6 +114,7 @@ enum PMSim {
               dns-split-detection-retries DNS: a pushed-resolver store that cannot be created or subscribed to is retried on the read schedule until it reads (0048, #304)
               dns-offvpn-network-resolver DNS: off the VPN with DoH blocked, the network's own DNS server answers; routing and the PAC recover (0050)
               dns-proxy-names-via-tunnel DNS: on a full tunnel an upstream proxy's own name asks every pushed server and never DoH (0051)
+              dns-proxy-names-via-trusted-network DNS: off the VPN on a trusted network, the proxy's name asks the network's server; untrusted it is refused, tested once and offered; a pinned probe gates trust (0058)
               dns-vpn-override-publishes DNS: a full tunnel gets the helper's own key once the set is live; the VPN's key is never written (0049)
               dns-vpn-override-disconnect DNS: a removed VPN key withdraws the own key at once; a disconnect disarms; a reconnect publishes again (0049)
               dns-vpn-override-stop DNS: Manage system DNS off and a Stop each disarm before the relay stops (0049)
@@ -144,6 +145,7 @@ enum PMSim {
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
               pool-client-loop-pairing  An upstream connection is dialed on its client's event loop; an idle one on that loop is taken first, and one on another loop is reused rather than dialing
               tunnel-direct-loop-pairing  A direct port tunnel returns every client's bytes, with its remote dialed on the client's event loop (a debug build traps otherwise)
+              direct-response-loop-confinement  A direct response whose client is on another event loop finishes on the origin channel's loop (a finish from the client's loop traps)
               network-location-recovery  inactive-location recovery, external edits, and write races
               launch-recovery-ownership  Launch recovery restores DNS on the helper's relay witness, declines a live session, and falls back to the probe and its notice (#201)
               environment-drift       A silently wiped shell environment is repaired with its events; repeats are withheld past the budget; an unsafe profile is left alone (#175)
@@ -344,6 +346,7 @@ enum PMSim {
         "dns-split-detection-retries",
         "dns-offvpn-network-resolver",
         "dns-proxy-names-via-tunnel",
+        "dns-proxy-names-via-trusted-network",
         "dns-vpn-override-publishes",
         "dns-vpn-override-disconnect",
         "dns-vpn-override-stop",
@@ -374,6 +377,7 @@ enum PMSim {
         "pool-auth-reset-during-exchange",
         "pool-client-loop-pairing",
         "tunnel-direct-loop-pairing",
+        "direct-response-loop-confinement",
         "helper-caller-identity",
         "network-location-recovery",
         "launch-recovery-ownership",
@@ -591,6 +595,8 @@ enum PMSim {
             return [try await NetworkResolverScenarios.offVPNNetworkResolver()]
         case "dns-proxy-names-via-tunnel":
             return [try await ProxyNamesViaTunnelScenarios.proxyNamesViaTunnel()]
+        case "dns-proxy-names-via-trusted-network":
+            return [try await TrustedNetworkScenarios.proxyNamesViaTrustedNetwork()]
         case "dns-vpn-override-publishes":
             return [try await VPNDNSOverrideScenarios.publishes()]
         case "dns-vpn-override-disconnect":
@@ -651,6 +657,8 @@ enum PMSim {
             return [try await PoolLoopPairingScenarios.clientLoopPairing(verbose: verbose)]
         case "tunnel-direct-loop-pairing":
             return [try await TunnelLoopPairingScenarios.directTunnel(verbose: verbose)]
+        case "direct-response-loop-confinement":
+            return [try await DirectResponseLoopConfinementScenarios.finishOnOriginLoop()]
         case "network-location-recovery":
             return [try await NetworkLocationScenarios.recovery()]
         case "launch-recovery-ownership":

@@ -1,7 +1,7 @@
 # 0055: Dial each upstream channel on its client's event loop
 
 - Date: 2026-12-08
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-08, #363)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
@@ -53,7 +53,9 @@ A new connection to a corporate proxy costs an NTLM or Kerberos handshake. The o
 
 With only `race:EventLoopFuture.get()` suppressed, `pm-sim all` under ThreadSanitizer (Swift 6.4.2, `SWIFTNIO_STRICT=1`) reported one race in each of two runs after this change, against three before it. Both were the spooled body write in [`HTTPRequestBody.swift`](../../Sources/ProxyKernel/Proxy/HTTPRequestBody.swift); no report had a second event loop on its other stack. `pm-sim request-body-spool` alone reported it in 3 of 3 runs. With an uncommitted copy of each chunk before that write, the scenario reported nothing in 5 of 5 runs and `pm-sim all` nothing in 2 of 2.
 
-Does not prove: that a reuse across loops never produces the report in the simulator, since two runs are a small sample; how the unit tests behave under ThreadSanitizer, which were not run on the machine that made this change; or the same on Xcode 26.6.
+Under Xcode 26.6 in CI, the sanitizer soak ran the unit tests and pm-sim under ThreadSanitizer with no race reported: on the branch in [run 48115669723](https://github.com/srps/Conduit/actions/runs/48115669723), and on main at f5f9894 in [run 48149002219](https://github.com/srps/Conduit/actions/runs/48149002219). A first attempt of each failed on a flaky test without a race report (#356 and #355), and passed on rerun.
+
+Does not prove: that a reuse across loops never produces the report in the simulator, since the runs are a small sample.
 
 ## Open questions
 

@@ -44,11 +44,33 @@ package enum AppWindowPresentation {
         trackedWindows.allObjects.contains { $0.isVisible }
     }
 
+    /// The one path from AppKit into the SwiftUI window is the command SwiftUI put in the main menu. It lands on Overview, so a
+    /// caller sets another section after it. False when the command is not in the main menu.
+    static func openAppWindowFromMenu() -> Bool {
+        guard let mainMenu = NSApp.mainMenu, let (menu, index) = find(itemTitled: "Open Conduit", in: mainMenu) else { return false }
+        menu.performActionForItem(at: index)
+        return true
+    }
+
+    private static func find(itemTitled title: String, in menu: NSMenu) -> (NSMenu, Int)? {
+        for (index, item) in menu.items.enumerated() {
+            if item.title == title { return (menu, index) }
+            if let submenu = item.submenu, let found = find(itemTitled: title, in: submenu) { return found }
+        }
+        return nil
+    }
+
     /// Pure decision behind `returnToMenuBarModeIfNoAppWindowRemains`, kept
     /// separate so the policy is testable without an `NSApp`.
     nonisolated package static func shouldReturnToMenuBarMode(isRegular: Bool, visibleAppWindows: Int) -> Bool {
         isRegular && visibleAppWindows == 0
     }
+}
+
+/// A request to bring the app window forward on a section. Each request is new, so the same section can be asked for twice.
+struct AppWindowRequest: Equatable {
+    let section: AppSection
+    let id = UUID()
 }
 
 /// Registers the hosting window with `AppWindowPresentation` as soon as the

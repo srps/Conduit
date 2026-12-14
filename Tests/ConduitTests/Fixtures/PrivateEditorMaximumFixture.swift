@@ -124,7 +124,37 @@ enum PrivateEditorMaximumFixture {
                     )
                 },
                 transparentProxyEnabled: false, transparentProxyIP: texts.next(.transparentProxyIP),
-                transparentProxyPort: widestInt, followVPNResolvers: false
+                transparentProxyPort: widestInt, followVPNResolvers: false,
+                trustedNetworks: (0..<DomainResourceField.trustedNetworks.limit).map { index in
+                    PrivateTrustedNetworkSettings(
+                        id: PrivateTrustedNetworkID(rawValue: uuid(5_000 + index)), name: texts.next(.trustedNetworkName),
+                        enabled: false,
+                        dnsServers: (0..<DomainResourceField.trustedNetworkServers.limit).map { _ in
+                            texts.next(.trustedNetworkServer)
+                        },
+                        domains: (0..<DomainResourceField.trustedNetworkDomains.limit).map { _ in
+                            texts.next(.trustedNetworkDomain)
+                        },
+                        httpsProbe: PrivateTrustedNetworkProbeSettings(
+                            host: texts.next(.trustedNetworkProbeHost), port: widestInt,
+                            certificateSHA256: (0..<DomainResourceField.trustedNetworkProbePins.limit).map { _ in
+                                texts.next(.trustedNetworkProbePin)
+                            }
+                        )
+                    )
+                },
+                importCiscoTrustedNetworks: false,
+                trustedNetworkDNSFirstAfterWake: true,
+                dismissedNetworks: (0..<DomainResourceField.dismissedNetworks.limit).map { _ in
+                    PrivateDismissedNetworkSettings(
+                        servers: (0..<DomainResourceField.dismissedNetworkServers.limit).map { _ in
+                            texts.next(.dismissedNetworkServer)
+                        },
+                        domains: (0..<DomainResourceField.dismissedNetworkDomains.limit).map { _ in
+                            texts.next(.dismissedNetworkDomain)
+                        }
+                    )
+                }
             ),
             tunnels: PrivateTunnelSettings(
                 definitions: (0..<DomainResourceField.tunnelDefinitions.limit).map { index in

@@ -158,6 +158,25 @@ final class ConfigurationFileGateTests: XCTestCase {
         tunnels.tunnels.definitions = Array(repeating: TunnelDefinition(localPort: 1, remoteHost: "r.example.test", remotePort: 2), count: 129)
         cases.append(("tunnelDefinitions", tunnels))
 
+        let network = TrustedNetwork(name: "Office", dnsServers: ["10.0.0.53"], domains: ["corp.example"])
+        var trustedCount = ProxyConfig()
+        trustedCount.dns.trustedNetworks = Array(repeating: network, count: 17)
+        cases.append(("trustedNetworks", trustedCount))
+
+        var trustedName = ProxyConfig()
+        trustedName.dns.trustedNetworks = [TrustedNetwork(name: String(repeating: "n", count: 1_025), dnsServers: ["10.0.0.53"])]
+        cases.append(("trustedNetworkName", trustedName))
+
+        var trustedServers = ProxyConfig()
+        trustedServers.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: (1...5).map { "10.0.0.\($0)" })]
+        cases.append(("trustedNetworkServers", trustedServers))
+
+        var trustedDomains = ProxyConfig()
+        trustedDomains.dns.trustedNetworks = [
+            TrustedNetwork(name: "Office", dnsServers: ["10.0.0.53"], domains: (1...9).map { "d\($0).corp.example" }),
+        ]
+        cases.append(("trustedNetworkDomains", trustedDomains))
+
         var auditPath = ProxyConfig()
         auditPath.logging.auditLogPath = "/" + String(repeating: "a", count: 1_023)
         cases.append(("auditLogPath", auditPath))

@@ -25,6 +25,8 @@ package enum ConfigValidationError: Error, LocalizedError, Sendable {
     /// instead of once per row that inherited it.
     case invalidTransparentProxyIP(value: String)
     case invalidSystemProxyBypass(reason: String)
+    /// A trusted network (decision 0058) the matcher cannot use. Only that entry is left out of matching.
+    case invalidTrustedNetwork(index: Int, reason: String)
     case conflict(description: String)
 
     /// Whether this error must stop the proxy listener from coming up.
@@ -68,6 +70,7 @@ package enum ConfigValidationError: Error, LocalizedError, Sendable {
         case .invalidInterceptIP(let index, _): return "invalid_intercept_ip field=dns.interceptRules[\(index)]"
         case .invalidTransparentProxyIP: return "invalid_transparent_proxy_ip field=dns.transparentProxyIP"
         case .invalidSystemProxyBypass: return "invalid_system_proxy_bypass field=routing.noProxyHosts"
+        case .invalidTrustedNetwork(let index, _): return "invalid_trusted_network field=dns.trustedNetworks[\(index)]"
         case .conflict: return "conflict"
         }
     }
@@ -108,6 +111,9 @@ package enum ConfigValidationError: Error, LocalizedError, Sendable {
             return false
         case .invalidTunnelRemoteHost:
             // Only that tunnel sends it, and the tunnel start refuses it alone.
+            return false
+        case .invalidTrustedNetwork:
+            // The matcher skips that entry, so the network is simply not trusted: decision 0050 item 8 holds.
             return false
         case .invalidPort, .invalidLimit, .invalidDuration, .unrepresentableDuration, .invalidHost, .conflict:
             return true
@@ -163,6 +169,8 @@ package enum ConfigValidationError: Error, LocalizedError, Sendable {
             return description
         case .invalidSystemProxyBypass(let reason):
             return "routing.noProxyHosts: Manual system-proxy bypass settings: \(reason) Routing and PAC proxying remain available."
+        case .invalidTrustedNetwork(let index, let reason):
+            return "dns.trustedNetworks[\(index)]: this trusted network cannot be used: \(reason)."
         }
     }
 }
@@ -398,6 +406,11 @@ extension ProxyConfig {
         }
 
         validateInterceptRules(into: &errors)
+        for (i, network) in dns.trustedNetworks.enumerated() {
+            if let problem = network.problem {
+                errors.append(.invalidTrustedNetwork(index: i, reason: problem))
+            }
+        }
 
         for (i, upstream) in upstreams.enumerated() {
             validatePort("upstreams[\(i)].port", upstream.port, into: &errors)

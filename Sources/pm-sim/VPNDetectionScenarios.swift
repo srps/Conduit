@@ -331,6 +331,9 @@ enum VPNDetectionScenarios {
                     )
                 },
                 pushedResolvers: FakePushedResolverObserver(),
+                managedPreferences: FakeManagedPreferences(),
+                trustProbe: FakeTrustedNetworkProbe(),
+                ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,

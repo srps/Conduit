@@ -19,6 +19,7 @@ extension RuntimeHost {
         guard wanted != splitDNSDetectionRunning else { return }
         splitDNSDetectionRunning = wanted
         if wanted {
+            applyTrustedNetworkSources()
             splitDNSDetection.start()
             pushedResolverObserver.start()
         } else {
@@ -35,6 +36,7 @@ extension RuntimeHost {
     /// A set that needs a release first or lands mid-pass waits for the override pass, so the relay never lacks the tunnel.
     func applyPendingSplitDNSDetection() {
         defer { requestVPNDNSOverrideRun(pollStatus: false) }
+        applyTrustedNetworkSources()
         applyNetworkResolver(splitDNSDetection.lastReading.network)
         guard let pending = splitDNSDetection.take() else { return }
         for change in pending.store {
@@ -62,12 +64,42 @@ extension RuntimeHost {
         applyDetectedSet(set)
     }
 
+    /// Reads the configuration profile's trusted networks and Cisco Secure Client's again (decision 0058), at the
+    /// observer's start, with each network reading and when the import setting changes, and reports a change with
+    /// counts only.
+    func applyTrustedNetworkSources() {
+        let managed = ManagedTrustedNetworksReader.read(managedPreferences)
+        if orchestrator.applyManagedTrustedNetworks(managed) {
+            let detail = "count=\(managed.entries.count) dropped=\(managed.dropped) "
+                + "user_entries=\(managed.allowsUserEntries ? "allowed" : "ignored")"
+            record(
+                RuntimeEvent(kind: .config, event: "config.managed_trusted_networks", detail: detail),
+                level: managed.dropped > 0 ? .warning : .notice
+            )
+        }
+        // The profile's `ImportCiscoTrustedNetworks` wins over the setting. Off, no file is read.
+        let imports = managed.importsCisco ?? orchestrator.config.dns.importCiscoTrustedNetworks
+        let imported = imports ? ciscoImport.refresh(from: ciscoProfiles) : .none
+        if orchestrator.applyImportedTrustedNetworks(imported) {
+            let detail = "profiles=\(imported.profiles) entries=\(imported.entries.count) dropped=\(imported.dropped) "
+                + "dropped_values=\(imported.droppedValues)"
+            let lossy = imported.dropped > 0 || imported.droppedValues > 0
+            record(
+                RuntimeEvent(kind: .config, event: "config.cisco_trusted_networks", detail: detail),
+                level: lossy ? .warning : .notice
+            )
+            if lossy, let problem = imported.firstProblem {
+                logger.log(.warning, "Cisco Secure Client import left something out: \(problem).", category: .network)
+            }
+        }
+    }
+
     /// Reports counts only, never the addresses.
     private func applyNetworkResolver(_ network: NetworkResolver?) {
-        let servers = network?.servers ?? []
-        guard orchestrator.applyNetworkResolverServers(servers) else { return }
-        let detail = network.map { "interface=\($0.interface) servers=\($0.servers.count) skipped=\($0.skipped)" }
-            ?? "interface=none servers=0 skipped=0"
+        guard orchestrator.applyNetworkFingerprint(network?.fingerprint ?? .none) else { return }
+        let detail = network.map {
+            "interface=\($0.interface) servers=\($0.servers.count) domains=\($0.domains.count) skipped=\($0.skipped)"
+        } ?? "interface=none servers=0 domains=0 skipped=0"
         record(RuntimeEvent(kind: .health, event: "dns.network_resolver_changed", detail: detail), level: .notice)
     }
 
