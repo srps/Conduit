@@ -9,24 +9,28 @@ import ProxyKernel
 /// decides from them with `LiveSplitDNSPolicy`. The host pushes only the detected rules; the orchestrator merges
 /// them with the manual entries of its own config, so manual split DNS never depends on anything here.
 extension RuntimeHost {
-    /// Starts or stops the observer so that it runs exactly while `dns.followVPNResolvers` is on and the DNS
-    /// forwarder is admitted to run and has not failed. Idempotent. It reads the admission, not `stopped`, because
-    /// a restart for a DNS edit passes through `stopped` and must keep the observer and the held set. Stopping it
-    /// pushes an empty detected set, so the table holds the manual entries alone.
+    /// Starts or stops the observer so that it runs exactly while the DNS forwarder is admitted to run and has not
+    /// failed, and follows the pushed resolvers while `dns.followVPNResolvers` is on as well (decision 0059).
+    /// Idempotent. It reads the admission, not `stopped`, because a restart for a DNS edit passes through `stopped`
+    /// and must keep the observer and the held set. Stopping it, or stopping following, pushes an empty detected
+    /// set, so the table holds the manual entries alone; only stopping it clears the network's servers.
     func reconcileSplitDNSDetection() {
-        let wanted = orchestrator.config.dns.followVPNResolvers && orchestrator.dnsForwarderAdmitted
-            && orchestrator.snapshot.dnsRunState != .failed
-        guard wanted != splitDNSDetectionRunning else { return }
-        splitDNSDetectionRunning = wanted
-        if wanted {
-            applyTrustedNetworkSources()
-            splitDNSDetection.start()
-            pushedResolverObserver.start()
-        } else {
+        let observing = orchestrator.dnsForwarderAdmitted && orchestrator.snapshot.dnsRunState != .failed
+        let followChanged = splitDNSDetection.follow(orchestrator.config.dns.followVPNResolvers)
+        if observing != splitDNSDetectionRunning {
+            splitDNSDetectionRunning = observing
+            if observing {
+                applyTrustedNetworkSources()
+                splitDNSDetection.start()
+                pushedResolverObserver.start()
+                return
+            }
             pushedResolverObserver.stop()
             splitDNSDetection.stop()
-            applyPendingSplitDNSDetection()
+        } else if !followChanged {
+            return
         }
+        applyPendingSplitDNSDetection()
     }
 
     /// Applies the newest detected set and reports what the policy rejected or could not read, events first. The
@@ -37,22 +41,20 @@ extension RuntimeHost {
     func applyPendingSplitDNSDetection() {
         defer { requestVPNDNSOverrideRun(pollStatus: false) }
         applyTrustedNetworkSources()
-        applyNetworkResolver(splitDNSDetection.lastReading.network)
         guard let pending = splitDNSDetection.take() else { return }
+        applyNetworkResolver(pending.network)
+        // Not following, the observer reads only the network's DNS, so its failures are not split DNS's.
         for change in pending.store {
             switch change {
             case .failed(let failure, let attempt):
+                let event = pending.following ? "dns.split_detection_failed" : "dns.network_reading_failed"
                 record(
-                    RuntimeEvent(
-                        kind: .health, event: "dns.split_detection_failed", detail: "reason=\(failure.rawValue) attempt=\(attempt)"
-                    ),
+                    RuntimeEvent(kind: .health, event: event, detail: "reason=\(failure.rawValue) attempt=\(attempt)"),
                     level: .warning
                 )
             case .recovered(let attempts):
-                record(
-                    RuntimeEvent(kind: .health, event: "dns.split_detection_recovered", detail: "attempts=\(attempts)"),
-                    level: .notice
-                )
+                let event = pending.following ? "dns.split_detection_recovered" : "dns.network_reading_recovered"
+                record(RuntimeEvent(kind: .health, event: event, detail: "attempts=\(attempts)"), level: .notice)
             }
         }
         reportIgnoredResolvers(pending.ignored)

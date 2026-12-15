@@ -8,12 +8,13 @@ import ConduitShared
 
 /// Split DNS follows the resolvers a connected VPN pushes (decision 0044), through the actual host over a
 /// `FakeMachine`, a fake VPN observer and a fake pushed-resolver observer. `192.0.2.53` reaches the tunnel's fake
-/// server and `192.0.2.54` the manual entry's.
+/// server, `192.0.2.54` the manual entry's and `192.0.2.1` the network's own.
 final class RuntimeHostSplitDNSTests: XCTestCase {
     private var harness: InteractiveHostHarness?
     private let corpIP = "198.51.100.10"
     private let manualIP = "198.51.100.20"
     private let publicIP = "203.0.113.7"
+    private let networkIP = "203.0.113.40"
 
     override func tearDown() async throws {
         await harness?.tearDown()
@@ -26,6 +27,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         let harness: InteractiveHostHarness
         let corp: FakeSplitDNSServer
         let manual: FakeSplitDNSServer
+        let network: FakeSplitDNSServer
         let doh: AnsweringDoHProvider
 
         @RuntimeActor var port: Int { host.orchestrator.snapshot.bindings.dnsPort ?? 0 }
@@ -46,6 +48,16 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
             harness.pushedResolvers.emit(reading)
             await host.deliveries.drain()
         }
+
+        /// Saves `dns.followVPNResolvers` and reloads, which restarts the forwarder as any DNS edit does.
+        @RuntimeActor func follow(_ on: Bool) async throws {
+            var edited = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+            edited.dns.followVPNResolvers = on
+            try ProxyConfigPersistence.save(edited, in: harness.environment)
+            await host.reloadConfiguration()
+            await host.deliveries.drain()
+            XCTAssertEqual(host.orchestrator.config.dns.followVPNResolvers, on)
+        }
     }
 
     private func corp(on interface: String = "utun6", service: String = "com.cisco.anyconnect") -> PushedResolver {
@@ -60,15 +72,18 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         entries: [DomainDNSEntry] = [],
         platform: PlatformIntegrationConfig = PlatformIntegrationConfig(),
         primed: PushedResolverReading? = nil,
+        silentDoH: Bool = false,
         configure: (inout ProxyConfig) -> Void = { _ in }
     ) async throws -> Running {
         let group = MultiThreadedEventLoopGroup.singleton
         let corp = try await FakeSplitDNSServer.start(domain: "corp.example", ip: corpIP)
         let manual = try await FakeSplitDNSServer.start(domain: "corp.example", ip: manualIP)
-        let doh = try await AnsweringDoHProvider.start(group: group, ip: publicIP)
+        let network = try await FakeSplitDNSServer.start(domain: "", ip: networkIP, matchingEverything: true)
+        let doh = try await AnsweringDoHProvider.start(group: group, ip: publicIP, silent: silentDoH)
         addTeardownBlock {
             await corp.stop()
             await manual.stop()
+            await network.stop()
             await doh.channel.closeForTest()
         }
         var config = GenericDefaults.shared.makeConfig()
@@ -83,13 +98,15 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         configure(&config)
         let harness = try InteractiveHostHarness(config: config, platform: platform)
         self.harness = harness
-        harness.dnsForwarderTuning = SplitDNSProbe.tuning(["192.0.2.53": corp.port, "192.0.2.54": manual.port])
+        var tuning = SplitDNSProbe.tuning(["192.0.2.53": corp.port, "192.0.2.54": manual.port, "192.0.2.1": network.port])
+        tuning.dohRequestTimeout = 0.3
+        harness.dnsForwarderTuning = tuning
         harness.pushedResolvers.primedReading = primed
         let host = try await harness.makeHost()
         try await host.startRuntime()
         await host.deliveries.drain()
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
-        return Running(host: host, harness: harness, corp: corp, manual: manual, doh: doh)
+        return Running(host: host, harness: harness, corp: corp, manual: manual, network: network, doh: doh)
     }
 
     @RuntimeActor func testAPrimedReadingAndConnectedApplyTheSetOnce() async throws {
@@ -154,18 +171,78 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.doh.requestCount(), 0)
     }
 
-    @RuntimeActor func testWithFollowingOffTheObserverNeverStarts() async throws {
+    /// Following off (decision 0059): the observer still reads the network, so a trusted network matches and DoH's
+    /// silence falls back to the network's server, while the tunnel in the same reading adds no rule, is not reported
+    /// and leaves the VPN DNS override nothing to arm, even with the VPN connected.
+    @RuntimeActor func testWithFollowingOffTheNetworkIsStillReadAndNoTunnelIsFollowed() async throws {
+        let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
+        let odd = PushedResolverRejection(serviceID: "odd", interface: "utun6", value: "bad domain", reason: .invalidDomain)
         let running = try await start(
-            entries: [DomainDNSEntry(domain: "corp.example", servers: ["192.0.2.54"])],
-            primed: PushedResolverReading(resolvers: [corp()])
-        ) { $0.dns.followVPNResolvers = false }
+            primed: PushedResolverReading(resolvers: [corp()], rejections: [odd], network: office), silentDoH: true
+        ) {
+            $0.dns.followVPNResolvers = false
+            $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
+        }
         await running.report(.connected, live: ["utun6"])
+
+        XCTAssertTrue(running.harness.pushedResolvers.isObserving)
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"])
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office")
+        XCTAssertEqual(running.events("dns.trusted_network_changed"), ["network=Office source=user servers=1 domains=1"])
+        XCTAssertEqual(running.host.orchestrator.detectedSplitDNSRules, [])
+        XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS, .none)
+        XCTAssertEqual(running.host.vpnDNSOverrideInputs().reading, PushedResolverReading(), "0049 sees no tunnel")
 
         let answer = try await SplitDNSProbe.resolve("host.corp.example", port: running.port)
 
-        XCTAssertFalse(running.harness.pushedResolvers.isObserving)
-        XCTAssertEqual(answer, manualIP)
+        XCTAssertEqual(answer, networkIP, "the name took the public path and DoH's silence fell back to the network")
+        XCTAssertEqual(running.network.queryCount("host.corp.example"), 1)
+        XCTAssertEqual(running.corp.totalQueries, 0, "the tunnel's server is not asked")
+        XCTAssertEqual(running.events("dns.network_resolver_fallback").count, 1)
+        for name in ["dns.split_table_changed", "dns.split_detected", "dns.split_resolver_ignored"] {
+            XCTAssertEqual(running.events(name), [], name)
+        }
+        XCTAssertFalse(running.host.orchestrator.eventLog.events.contains { $0.event.hasPrefix("dns.vpn_override_") })
+    }
+
+    /// The real observer delivers only a reading that differs from the last, so turning following back on must
+    /// evaluate the reading it already has: nothing else would bring the tunnel's resolvers back.
+    @RuntimeActor func testFollowingOffAndOnAgainRestoresTheSetWithNoNewReading() async throws {
+        let running = try await start(primed: PushedResolverReading(resolvers: [corp()], network: lan(["192.0.2.1"])))
+        await running.report(.connected, live: ["utun6"])
+        XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS.state, .inUse)
+
+        try await running.follow(false)
+
+        XCTAssertEqual(running.events("dns.split_table_changed").last, "detected_domains=0 manual_domains=0 rules=0 reason=detection_off")
+        XCTAssertEqual(running.events("dns.split_detected").last, "interface=utun6 domains=corp.example servers=1 outcome=cleared")
+        XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS, .none)
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"], "the network stays read")
+        XCTAssertTrue(running.harness.pushedResolvers.isObserving)
+        _ = try await SplitDNSProbe.resolve("host.corp.example", port: running.port)
         XCTAssertEqual(running.corp.totalQueries, 0)
+
+        try await running.follow(true)
+
+        XCTAssertEqual(running.harness.pushedResolvers.startCount, 1, "no new store session, so no new reading")
+        XCTAssertEqual(running.events("dns.split_table_changed").last, "detected_domains=1 manual_domains=0 rules=1 reason=detection_on")
+        XCTAssertEqual(running.events("dns.split_detected").last, "interface=utun6 domains=corp.example servers=1 outcome=applied")
+        XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS.state, .inUse)
+        let answer = try await SplitDNSProbe.resolve("host.corp.example", port: running.port, txID: 0x5D01)
+        XCTAssertEqual(answer, corpIP)
+        XCTAssertEqual(running.events("dns.network_resolver_changed").count, 1, "the network did not change")
+    }
+
+    /// Following back on with the VPN down puts nothing in use: the verdict kept while off still decides.
+    @RuntimeActor func testFollowingOnAgainKeepsTheVerdictReportedWhileOff() async throws {
+        let running = try await start(primed: PushedResolverReading(resolvers: [corp()])) { $0.dns.followVPNResolvers = false }
+        await running.report(.connected, live: ["utun6"])
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+
+        try await running.follow(true)
+
+        XCTAssertEqual(running.host.orchestrator.detectedSplitDNSRules, [])
+        XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS.state, .idle)
         XCTAssertEqual(running.events("dns.split_detected"), [])
     }
 
@@ -475,6 +552,68 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         await running.host.deliveries.drain()
 
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, [])
+    }
+
+    @RuntimeActor func testWithFollowingOffEachNetworkChangeAndStoreFailureIsReportedInNetworkTerms() async throws {
+        let running = try await start { $0.dns.followVPNResolvers = false }
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+
+        await running.push(PushedResolverReading(network: lan(["192.0.2.1"])))
+        await running.push(PushedResolverReading(resolvers: [corp()], network: lan(["192.0.2.1"])))
+        XCTAssertEqual(running.events("dns.network_resolver_changed"), ["interface=en0 servers=1 domains=0 skipped=0"])
+
+        await running.push(PushedResolverReading(network: NetworkResolver(
+            serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"]
+        )))
+        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=en0 servers=1 domains=1 skipped=0")
+        XCTAssertEqual(running.host.orchestrator.networkTrust.network.domains, ["corp.example"], "a domain-only change counts")
+
+        await running.push(PushedResolverReading(network: lan(["192.0.2.1", "192.0.2.2"])))
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1", "192.0.2.2"])
+
+        await running.push(PushedResolverReading(failure: .storeRead))
+        XCTAssertEqual(running.events("dns.network_reading_failed"), ["reason=store_read attempt=1"])
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, [], "a failed reading vouches for nothing")
+
+        await running.push(PushedResolverReading(failedAttempts: 1, network: lan(["192.0.2.1"])))
+        XCTAssertEqual(running.events("dns.network_reading_recovered"), ["attempts=1"])
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"])
+        for name in ["dns.split_detection_failed", "dns.split_detection_recovered", "dns.split_table_changed", "dns.split_detected"] {
+            XCTAssertEqual(running.events(name), [], name)
+        }
+    }
+
+    @RuntimeActor func testWithFollowingOffAStopClearsTheNetworkAndTheNextStartReadsItAgain() async throws {
+        let running = try await start(primed: PushedResolverReading(network: lan(["192.0.2.1"]))) {
+            $0.dns.followVPNResolvers = false
+        }
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"])
+
+        _ = await running.host.stopDNS()
+        await running.host.deliveries.drain()
+        XCTAssertFalse(running.harness.pushedResolvers.isObserving)
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, [])
+
+        _ = try await running.host.startDNS()
+        await running.host.deliveries.drain()
+        XCTAssertEqual(running.harness.pushedResolvers.startCount, 2)
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"])
+    }
+
+    /// The reading arrives after the stop was queued and before the owner runs it: the stop drops it, so the
+    /// delivery queued behind the stop has no network to apply.
+    @RuntimeActor func testAReadingQueuedBehindAStopDoesNotPutTheNetworkBack() async throws {
+        let running = try await start(primed: PushedResolverReading(network: lan(["192.0.2.1"]))) {
+            $0.dns.followVPNResolvers = false
+        }
+
+        running.host.orchestrator.mutateSnapshotForTesting { $0.dnsRunState = .failed }
+        running.harness.pushedResolvers.emit(PushedResolverReading(network: lan(["192.0.2.2"])))
+        await running.host.deliveries.drain()
+
+        XCTAssertFalse(running.harness.pushedResolvers.isObserving)
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, [])
+        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 domains=0 skipped=0")
     }
 
     // MARK: - Trusted networks (decision 0058)

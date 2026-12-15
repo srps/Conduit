@@ -9,6 +9,10 @@ import ProxyKernel
 /// in the order it arrives, and so is each VPN report the owner admits. What waits for the owner is the policy's
 /// output, which is whole: the newest one replaces any the owner has not taken, so a burst of readings holds one
 /// value however long it is.
+///
+/// The observer runs whenever the forwarder does, because the network's own DNS servers and domains come from the
+/// same reading (decisions 0050, 0058 and 0059). Whether the pushed resolvers become split-DNS rules is `following`:
+/// while it is off the policy sees no reading and holds nothing, and the reading still carries the network.
 package final class LiveSplitDNSDetection: @unchecked Sendable {
     /// The detected set and the input that last changed it.
     package struct DetectedSet: Hashable, Sendable {
@@ -27,6 +31,11 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
         /// What the readings since the last take said about the store, in arrival order: the newest failure
         /// that differed from the reading before it, and the newest recovery, at most one of each.
         package let store: [StoreEvent]
+        /// The network's own DNS from the newest reading, from the same reading as `set`. Nil after a failed reading
+        /// or a stop.
+        package let network: NetworkResolver?
+        /// Whether the pushed resolvers are followed at this take, which decides how a store event is worded.
+        package let following: Bool
     }
 
     /// A change in whether the observer can read the store (decision 0048).
@@ -43,6 +52,10 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
 
     private struct State {
         var running = false
+        var following = true
+        /// The newest reading, followed or not. Empty after a stop.
+        var reading = PushedResolverReading()
+        var takenNetwork: NetworkResolver?
         var gate = SplitDNSVPNGate()
         var liveInterfaces: Set<String> = []
         var policy: LiveSplitDNSPolicy
@@ -64,6 +77,23 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
         lock.withLock { state.running = true }
     }
 
+    /// Whether the pushed resolvers become split-DNS rules (`dns.followVPNResolvers`). Off, the held set goes and the
+    /// empty set waits for the owner. On, the newest reading is evaluated at once against the VPN verdict this kept,
+    /// since the observer delivers only a reading that differs from the last. Returns whether it changed.
+    package func follow(_ on: Bool) -> Bool {
+        lock.withLock {
+            guard state.following != on else { return false }
+            state.following = on
+            guard state.running else { return true }
+            if on {
+                update(reading: state.reading, reason: .detectionOn)
+            } else {
+                clearPolicy()
+            }
+            return true
+        }
+    }
+
     /// Drops the last reading and the held set, and leaves the empty set for the owner to apply. A store event the
     /// owner has not taken stays for that take, so a failure that arrived just before the stop is still reported. A
     /// reading that arrives after this is dropped: the next start reads the store again. The VPN verdict stays: a
@@ -72,11 +102,17 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
     package func stop() {
         lock.withLock {
             state.running = false
-            state.policy = LiveSplitDNSPolicy(limits: state.policy.limits)
+            state.reading = PushedResolverReading()
             state.lastFailure = nil
-            state.reportedIgnored = []
-            state.unappliedSet = DetectedSet(rules: [], display: state.policy.display, reason: .detectionOff)
+            clearPolicy()
         }
+    }
+
+    /// Call with the lock held.
+    private func clearPolicy() {
+        state.policy = LiveSplitDNSPolicy(limits: state.policy.limits)
+        state.reportedIgnored = []
+        state.unappliedSet = DetectedSet(rules: [], display: state.policy.display, reason: .detectionOff)
     }
 
     /// A reading of the pushed resolvers, from any thread. A reading with a `failure` leaves nothing in use.
@@ -90,6 +126,8 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
                 queue(.recovered(attempts: reading.failedAttempts))
             }
             state.lastFailure = failure
+            state.reading = reading
+            guard state.following else { return }
             update(reading: reading, reason: reading.failure == nil ? .pushed : .detectionFailed)
         }
     }
@@ -101,14 +139,14 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
         lock.withLock {
             state.gate = gate
             state.liveInterfaces = liveInterfaces
-            guard state.running else { return }
+            guard state.running, state.following else { return }
             let reason: DetectedSplitDNSChangeReason = switch gate.lastVPNState {
             case .connected: .vpnConnected
             case .unknown: .vpnUnknown
             case .disconnected: .vpnDisconnected
             case .reasserting: .flapHeld
             }
-            update(reading: state.policy.lastReading, reason: reason)
+            update(reading: state.reading, reason: reason)
         }
     }
 
@@ -118,24 +156,32 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
         lock.withLock {
             state.gate = SplitDNSVPNGate()
             state.liveInterfaces = []
-            guard state.running else { return }
-            update(reading: state.policy.lastReading, reason: .vpnObserverStopped)
+            guard state.running, state.following else { return }
+            update(reading: state.reading, reason: .vpnObserverStopped)
         }
     }
 
-    package var lastReading: PushedResolverReading {
-        lock.withLock { state.policy.lastReading }
+    /// The newest reading while following, and an empty one otherwise, so the VPN DNS override (decision 0049) never
+    /// arms from a reading that is not followed.
+    package var followedReading: PushedResolverReading {
+        lock.withLock { state.following ? state.reading : PushedResolverReading() }
     }
 
     /// Everything not yet taken, or nil when there is nothing. Taking it is the owner's promise to apply it.
     package func take() -> Pending? {
         lock.withLock {
             let ignored = state.policy.ignored.subtracting(state.reportedIgnored)
-            let pending = Pending(set: state.unappliedSet, ignored: ignored, store: state.unreportedStore)
+            let network = state.reading.network
+            let pending = Pending(
+                set: state.unappliedSet, ignored: ignored, store: state.unreportedStore, network: network,
+                following: state.following
+            )
+            let networkChanged = network != state.takenNetwork
             state.reportedIgnored = state.policy.ignored
             state.unappliedSet = nil
             state.unreportedStore = []
-            return pending.set == nil && ignored.isEmpty && pending.store.isEmpty ? nil : pending
+            state.takenNetwork = network
+            return pending.set == nil && ignored.isEmpty && pending.store.isEmpty && !networkChanged ? nil : pending
         }
     }
 

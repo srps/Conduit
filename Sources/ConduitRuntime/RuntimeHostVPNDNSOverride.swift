@@ -50,7 +50,7 @@ extension RuntimeHost {
             // rearms the timer for the services already on the relay, and its fence holds until the next DNS Start.
             dnsStopping: dnsHealthTimer == nil || workflow.dnsIntent.fenced,
             entriesWanted: splitDNSGate.entriesWanted,
-            reading: splitDNSDetection.lastReading,
+            reading: splitDNSDetection.followedReading,
             serversInUse: inUse
         )
     }
