@@ -86,9 +86,7 @@ follow-ups, each in its own issue; none gates a release:
    generation check and origin-cache clear
    ([#200](https://github.com/srps/Conduit/issues/200)).
 6. **DNS follow-ups:** the Settings toggle for VPN-pushed resolvers (0044 unit
-   4, [#290](https://github.com/srps/Conduit/issues/290)); the network
-   fingerprint with `dnsFollowVPNResolvers` off
-   ([#367](https://github.com/srps/Conduit/issues/367)); DoH after a fixed-port
+   4, [#290](https://github.com/srps/Conduit/issues/290)); DoH after a fixed-port
    change ([#340](https://github.com/srps/Conduit/issues/340)); the lease kept
    after a failed DNS Start ([#348](https://github.com/srps/Conduit/issues/348));
    relay and launch-recovery gaps ([#281](https://github.com/srps/Conduit/issues/281));

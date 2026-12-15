@@ -9,6 +9,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 The 0.7.1 notes below are prepared for packaging. 0.7.0 is the latest published release.
 
+### Changed
+
+- With `dnsFollowVPNResolvers` off, trusted networks match and DoH's silence falls back to the network's own DNS server in plaintext, as with it on (decision 0059, #367).
+
 ## 0.7.1
 
 A patch release of fixes to 0.7.0.
