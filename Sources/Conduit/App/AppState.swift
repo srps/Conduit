@@ -1963,7 +1963,8 @@ final class AppState: ObservableObject {
             setLaunchAtLogin(enabled)
             await editor.settle()
         }
-        return editor.ledger.saved.platform.launchAtLogin == enabled ? enabled : nil
+        guard editor.ledger.saved.platform.launchAtLogin == enabled, !loginItemRegistrationOwed else { return nil }
+        return enabled
     }
 
     enum SetupStart: Equatable {

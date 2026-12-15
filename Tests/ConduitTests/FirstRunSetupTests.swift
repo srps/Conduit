@@ -183,6 +183,27 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertFalse(platform.launchAtLogin, "the login item is administration and is written on its own")
     }
 
+    func testAFixedProxyTurnsOffPACRoutingAndAPACSetupReopensOnPAC() {
+        var setup = manualSetup {
+            $0.pacURL = "http://pac.example.com/proxy.pac"
+            $0.pacRoutingEnabled = true
+            $0.upstreams = [UpstreamProxy(name: "", host: "proxy.example.com", port: 8080, priority: 0)]
+        }
+        XCTAssertEqual(setup.route, .pac, "PAC routing was on, so a re-run starts on the PAC screen")
+        setup.route = .proxy
+        XCTAssertFalse(setup.composed().pacRoutingEnabled, "choosing a fixed proxy stops the PAC from routing")
+    }
+
+    func testAManualRunComposesOntoEditsMadeMeanwhile() {
+        var setup = manualSetup()
+        setup.upstreamHost = "proxy.example.com"
+        var current = emptyConfig()
+        current.socksEnabled = true
+        setup.rebase(onto: current)
+        XCTAssertTrue(setup.composed().socksEnabled)
+        XCTAssertEqual(setup.composed().enabledUpstreams.map(\.endpoint), ["proxy.example.com:8080"])
+    }
+
     // MARK: Import
 
     func testAnImportKeepsTheFilesUpstreamsAndGoesToSignIn() {
@@ -198,6 +219,19 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertTrue(setup.startAtLogin, "the options chosen before the import are kept")
         setup.back()
         XCTAssertEqual(setup.step, .welcome, "an import has no upstream screen to go back to")
+    }
+
+    func testLeavingAnImportForAManualRunDropsTheFile() {
+        var setup = FirstRunSetup(config: emptyConfig(), platform: PlatformIntegrationConfig())
+        var imported = emptyConfig()
+        imported.upstreams = [UpstreamProxy(name: "a", host: "a.example.com", port: 8080, priority: 0)]
+        imported.gatewayMode = true
+        setup.imported(imported, fileName: "team.json")
+        setup.back()
+        setup.setUpManually()
+        XCTAssertEqual(setup.origin, .manual)
+        XCTAssertFalse(setup.composed().gatewayMode, "nothing from the abandoned file is saved")
+        XCTAssertEqual(setup.upstreamHost, "")
     }
 
     func testARefusedImportStaysOnWelcomeWithItsReason() {
@@ -231,6 +265,21 @@ final class FirstRunSetupTests: XCTestCase {
         setup.passwordWasEntered()
         setup.continueFromAuthentication()
         XCTAssertEqual(setup.step, .localPort)
+    }
+
+    func testChangingTheUserForgetsThePasswordEnteredForTheLastOne() {
+        var setup = manualSetup()
+        setup.upstreamHost = "proxy.example.com"
+        setup.continueFromUpstream()
+        setup.authentication = .ntlm
+        setup.username = "alice"
+        setup.passwordWasEntered()
+        setup.hasSavedPassword = true
+        setup.username = "bob"
+        XCTAssertFalse(setup.passwordEntered)
+        XCTAssertFalse(setup.hasSavedPassword)
+        setup.continueFromAuthentication()
+        XCTAssertEqual(setup.step, .authentication, "bob needs his own password")
     }
 
     func testKerberosContinuesWithoutATicket() {
@@ -362,6 +411,15 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertEqual(setup.diagnose(.timedOut, events: []).stage, .timeout)
         XCTAssertEqual(setup.diagnose(.tunnelFailed, events: []).stage, .upstream)
         XCTAssertEqual(setup.diagnose(.failed(code: -1), events: ["proxy.starting"]).stage, .network)
+    }
+
+    @MainActor
+    func testOnlyAStatusBelow500PassesTheTest() {
+        XCTAssertTrue(FirstRunSetupController.passes(200))
+        XCTAssertTrue(FirstRunSetupController.passes(404), "the page came through; the site answered")
+        XCTAssertFalse(FirstRunSetupController.passes(407))
+        XCTAssertFalse(FirstRunSetupController.passes(502), "Conduit answers 502 for an upstream it could not use")
+        XCTAssertEqual(manualSetup().diagnose(.response(status: 502), events: []).stage, .upstream)
     }
 
     func testAFailedFetchIsClassifiedFromCFNetworksErrors() {

@@ -341,7 +341,7 @@ struct FirstRunSetupView: View {
                         if let suggestion {
                             Divider()
                             HStack {
-                                Text("Or keep it running and use another port. Apps then need 127.0.0.1:\(String(suggestion)).")
+                                Text("Or keep it running and use another port. Apps then need \(flow.clientHostLiteral):\(String(suggestion)).")
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
                                 Button("Use Port \(String(suggestion))") { setup.useSuggestedPort() }
@@ -358,7 +358,7 @@ struct FirstRunSetupView: View {
 
     private var test: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Conduit saves these settings, starts its proxy on 127.0.0.1:\(flow.localPort), and fetches "
+            Text("Conduit saves these settings, starts its proxy on \(flow.localAddress), and fetches "
                 + "\(appState.setupTestURL.absoluteString) through it.")
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 10) {
@@ -369,7 +369,7 @@ struct FirstRunSetupView: View {
             switch flow.test {
             case .passed(let url, let status):
                 Label {
-                    Text("Conduit works. \(url) answered through 127.0.0.1:\(flow.localPort) (HTTP \(String(status))).")
+                    Text("Conduit works. \(url) answered through \(flow.localAddress) (HTTP \(String(status))).")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: { statusIcon(.passed) }
                 .font(.headline)
@@ -426,8 +426,8 @@ struct FirstRunSetupView: View {
                 }
                 Section {
                     Toggle("Point macOS at Conduit", isOn: $setup.flow.pointMacOSAtConduit)
-                    note("Sets the system proxy to 127.0.0.1:\(flow.localPort) for your network services, and restores your settings "
-                        + "when Conduit stops. Apps already set to 127.0.0.1:\(flow.localPort) need nothing. This needs Conduit's "
+                    note("Sets the system proxy to \(flow.localAddress) for your network services, and restores your settings "
+                        + "when Conduit stops. Apps already set to \(flow.localAddress) need nothing. This needs Conduit's "
                         + "privileged helper, which asks for an administrator password once.")
                     LabeledContent("Privileged helper") {
                         HStack {
@@ -461,7 +461,7 @@ struct FirstRunSetupView: View {
             Form {
                 LabeledContent("Proxy", value: flow.upstreamDescription)
                 LabeledContent("Sign-in", value: Self.describe(flow.authentication, username: flow.username))
-                LabeledContent("Local proxy", value: "127.0.0.1:\(flow.localPort)")
+                LabeledContent("Local proxy", value: "\(flow.localAddress)")
                 LabeledContent("Test", value: Self.testPassed(flow.test) ? "Passed" : "Not passed")
                 LabeledContent("Launch at login", value: Self.describe(setup.finishReport?.startAtLogin))
                 LabeledContent("macOS proxy settings", value: flow.pointMacOSAtConduit ? "Managed by Conduit" : "Unchanged")
@@ -591,7 +591,7 @@ struct FirstRunSetupView: View {
         switch startAtLogin {
         case true?: "On"
         case false?: "Off"
-        case nil: "Not saved"
+        case nil: "Not set up"
         }
     }
 }

@@ -66,13 +66,16 @@ struct FirstRunSetup: Equatable {
     private(set) var origin: Origin = .manual
     /// What the result is composed on: the configuration Conduit has, or an imported file's.
     private(set) var base: ProxyConfig
+    /// The configuration Conduit had when the setup opened, restored when the user leaves an import for a manual run.
+    private let original: ProxyConfig
     var route: Route
     var upstreamHost: String
     var upstreamPort: String
     var pacURL: String
     var authentication: Authentication
-    var username: String
-    var domain: String
+    /// Changing the user name or domain forgets the password entered for the previous one, and what the Keychain holds for it.
+    var username: String { didSet { if username != oldValue { identityChanged() } } }
+    var domain: String { didSet { if domain != oldValue { identityChanged() } } }
     /// A password was entered in this run. The hash stays with the controller, never in this value.
     private(set) var passwordEntered = false
     /// The Keychain already holds a password for the composed identity.
@@ -96,10 +99,15 @@ struct FirstRunSetup: Equatable {
     }
 
     init(config: ProxyConfig, platform: PlatformIntegrationConfig) {
+        self.init(config: config, platform: platform, original: config)
+    }
+
+    private init(config: ProxyConfig, platform: PlatformIntegrationConfig, original: ProxyConfig) {
         base = config
+        self.original = original
         let first = config.enabledUpstreams.first
         let pac = config.pacURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        route = first == nil && !pac.isEmpty ? .pac : .proxy
+        route = !pac.isEmpty && (first == nil || config.pacRoutingEnabled) ? .pac : .proxy
         upstreamHost = first?.host ?? ""
         upstreamPort = String(first?.port ?? Self.defaultUpstreamPort)
         pacURL = pac
@@ -112,6 +120,14 @@ struct FirstRunSetup: Equatable {
         shellEnvironment = platform.manageEnvironmentVariables
     }
 
+    /// Where apps reach Conduit: the composed listener's client address and the chosen port, an IPv6 host in brackets.
+    var localAddress: String { "\(clientHostLiteral):\(localPort)" }
+
+    var clientHostLiteral: String {
+        let host = composed().effectiveClientHost
+        return host.contains(":") ? "[\(host)]" : host
+    }
+
     var isTesting: Bool {
         if case .running = test { return true }
         return false
@@ -120,7 +136,11 @@ struct FirstRunSetup: Equatable {
     // MARK: - Welcome
 
     mutating func setUpManually() {
-        origin = .manual
+        if origin != .manual {
+            let options = (startAtLogin, pointMacOSAtConduit, shellEnvironment)
+            self = FirstRunSetup(config: original, platform: PlatformIntegrationConfig())
+            (startAtLogin, pointMacOSAtConduit, shellEnvironment) = options
+        }
         importProblem = nil
         go(.upstream)
     }
@@ -129,10 +149,16 @@ struct FirstRunSetup: Equatable {
     /// credentials and the port, then test.
     mutating func imported(_ config: ProxyConfig, fileName: String) {
         let options = (startAtLogin, pointMacOSAtConduit, shellEnvironment)
-        self = FirstRunSetup(config: config, platform: PlatformIntegrationConfig())
+        let original = original
+        self = FirstRunSetup(config: config, platform: PlatformIntegrationConfig(), original: original)
         (startAtLogin, pointMacOSAtConduit, shellEnvironment) = options
         origin = .imported(fileName: fileName)
         go(.authentication)
+    }
+
+    /// A manual run composes onto the configuration as it is when the test saves, so edits made in Settings meanwhile are kept.
+    mutating func rebase(onto current: ProxyConfig) {
+        if origin == .manual { base = current }
     }
 
     mutating func importRefused(_ reason: String) {
@@ -185,6 +211,11 @@ struct FirstRunSetup: Equatable {
 
     mutating func passwordWasEntered() {
         passwordEntered = true
+    }
+
+    private mutating func identityChanged() {
+        passwordEntered = false
+        hasSavedPassword = false
     }
 
     mutating func continueFromAuthentication() {
@@ -313,6 +344,7 @@ struct FirstRunSetup: Equatable {
                 } else {
                     config.upstreams.append(UpstreamProxy(name: "", host: host, port: port, priority: config.upstreams.count))
                 }
+                config.pacRoutingEnabled = false
             case .pac:
                 config.pacURL = pacURL.trimmingCharacters(in: .whitespacesAndNewlines)
                 config.pacRoutingEnabled = true
@@ -388,7 +420,7 @@ extension FirstRunSetup {
         if outcome == .proxyAuthenticationRequired || !seen.isDisjoint(with: Self.authenticationFailureEvents) {
             return authenticationFailure
         }
-        if route == .pac, origin == .manual, !seen.isDisjoint(with: Self.pacFailureEvents) {
+        if composed().pacRoutingEnabled, !composed().pacURL.isEmpty, !seen.isDisjoint(with: Self.pacFailureEvents) {
             return SetupFailure(
                 stage: .pac,
                 summary: "Conduit could not load the PAC file.",
@@ -403,6 +435,8 @@ extension FirstRunSetup {
             return upstreamFailure
         case .proxyAuthenticationRequired:
             return authenticationFailure
+        case .response(let status) where status >= 500:
+            return upstreamFailure
         case .response(let status):
             return SetupFailure(
                 stage: .network,
@@ -412,7 +446,7 @@ extension FirstRunSetup {
         case .proxyUnreachable:
             return SetupFailure(
                 stage: .localProxy,
-                summary: "Nothing answered on 127.0.0.1:\(localPort).",
+                summary: "Nothing answered on \(localAddress).",
                 remedy: "Conduit's proxy is not listening there. Open Events in the Conduit window to see why, then test again."
             )
         case .tlsFailed:

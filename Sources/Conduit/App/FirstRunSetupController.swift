@@ -38,6 +38,10 @@ final class FirstRunSetupController: ObservableObject {
     private var failedFetch: ProxiedFetchOutcome?
     private(set) var testTask: Task<Void, Never>?
     private(set) var finishTask: Task<Void, Never>?
+    /// Bumped by every open and close, so work begun for one presentation never lands in the next.
+    private var presentation = 0
+    private var kerberosCheckRunning = false
+    private var portCheckRunning = false
     private let work = PlatformWork(label: "io.github.srps.Conduit.app.setup")
 
     init(probes: SetupProbes) {
@@ -56,6 +60,7 @@ final class FirstRunSetupController: ObservableObject {
         guard let app, app.phase == .ready else { return }
         presentationRequest += 1
         guard !isPresented else { return }
+        presentation += 1
         flow = FirstRunSetup(config: app.config, platform: app.platformConfig)
         ntHash = nil
         finishReport = nil
@@ -71,7 +76,11 @@ final class FirstRunSetupController: ObservableObject {
             record("setup.skipped", "step=\(Self.name(flow.step))")
         }
         isPresented = false
+        presentation += 1
         testTask?.cancel()
+        testTask = nil
+        finishTask?.cancel()
+        finishTask = nil
         ntHash = nil
         stopCollectingTestEvents()
     }
@@ -103,6 +112,10 @@ final class FirstRunSetupController: ObservableObject {
 
     /// A non-empty password is hashed here and the plaintext is not kept; the hash reaches the Keychain only when the test saves.
     func continueFromAuthentication(password: String) {
+        if !flow.passwordEntered { ntHash = nil }
+        if flow.authentication == .ntlm, let app {
+            flow.hasSavedPassword = app.credentialManager.hasSavedCredentials(for: flow.composed())
+        }
         if flow.authentication == .ntlm, !password.isEmpty {
             do {
                 ntHash = try NTLMAuth.ntHash(for: password)
@@ -115,20 +128,26 @@ final class FirstRunSetupController: ObservableObject {
         if flow.step == .localPort { checkPort() }
     }
 
+    /// One check at a time; a click while one runs is dropped.
     func checkKerberosTicket() {
+        guard !kerberosCheckRunning else { return }
+        kerberosCheckRunning = true
         let check = probes.kerberosTickets
+        let presentation = presentation
         Task { @MainActor [weak self, work] in
             let status = await work.run { check.ticketStatus() }
             guard let self else { return }
+            self.kerberosCheckRunning = false
+            guard self.presentation == presentation else { return }
             self.flow.kerberosChecked(status)
             self.record("setup.kerberos_checked", "ticket=\(status.rawValue)")
         }
     }
 
-    /// Asks whether anything already serves the port. Conduit's own running proxy on it counts as free. The answer is dropped if the
-    /// port was edited while the check ran.
+    /// Asks whether anything already serves the port. Conduit's own running proxy on it counts as free. One check runs at a time; if the
+    /// port was edited while it ran, its answer is dropped and the new port is checked.
     func checkPort() {
-        guard let app else { return }
+        guard let app, !portCheckRunning else { return }
         guard let port = FirstRunSetup.port(flow.localPort) else {
             flow.continueFromLocalPort()
             return
@@ -136,6 +155,8 @@ final class FirstRunSetupController: ObservableObject {
         flow.portCheckStarted()
         let servedByConduit = app.servesProxy(onPort: port)
         let inspector = probes.localPorts
+        let presentation = presentation
+        portCheckRunning = true
         Task { @MainActor [weak self, work] in
             var report = LocalPortReport.free
             var suggestion: Int?
@@ -146,7 +167,13 @@ final class FirstRunSetupController: ObservableObject {
                     return (report, inspector.firstFreePort(after: port))
                 }
             }
-            guard let self, self.isPresented, FirstRunSetup.port(self.flow.localPort) == port else { return }
+            guard let self else { return }
+            self.portCheckRunning = false
+            guard self.presentation == presentation else { return }
+            guard FirstRunSetup.port(self.flow.localPort) == port else {
+                if self.flow.step == .localPort { self.checkPort() }
+                return
+            }
             self.flow.portChecked(report, servedByConduit: servedByConduit, suggestion: suggestion)
             var detail = "port=\(port) outcome=\(self.flow.portCheck.eventOutcome)"
             if case .inUse(let holder, let suggestion) = self.flow.portCheck {
@@ -182,22 +209,26 @@ final class FirstRunSetupController: ObservableObject {
     /// running one), then fetches the test URL through it. One test at a time.
     func runTest() {
         guard let app, !flow.isTesting, testTask == nil else { return }
+        let presentation = presentation
         testTask = Task { @MainActor [weak self] in
             await self?.test(app)
-            self?.testTask = nil
+            if self?.presentation == presentation { self?.testTask = nil }
         }
     }
 
     private func test(_ app: AppState) async {
+        let presentation = presentation
+        func current() -> Bool { !Task.isCancelled && self.presentation == presentation }
         testEvents = []
         failedFetch = nil
         collectingTestEvents = true
         flow.testProgressed(.saving)
+        flow.rebase(onto: app.config)
         let config = flow.composed()
-        guard await app.saveSetupDrafts(config: config, platform: app.platformConfig) else {
-            return fail(.save, app.lastErrorMessage ?? "the configuration was not saved.")
-        }
-        if flow.authentication == .ntlm, let hash = ntHash {
+        let saved = await app.saveSetupDrafts(config: config, platform: app.platformConfig)
+        guard current() else { return }
+        guard saved else { return fail(.save, app.lastErrorMessage ?? "the configuration was not saved.") }
+        if flow.authentication == .ntlm, flow.passwordEntered, let hash = ntHash {
             guard app.saveCredentialHash(hash) else {
                 return fail(.save, app.lastErrorMessage ?? "the password was not saved to the Keychain.")
             }
@@ -206,22 +237,18 @@ final class FirstRunSetupController: ObservableObject {
         }
         record("setup.applied", "origin=\(Self.name(flow.origin)) route=\(flow.route.rawValue) auth=\(flow.authentication.rawValue) "
             + "port=\(config.localPort)")
-        guard !Task.isCancelled else { return }
+        guard current() else { return }
         flow.testProgressed(.starting)
-        switch await app.startProxyForSetup() {
-        case .running:
-            break
-        case .failed(let reason):
-            return fail(.start, reason)
-        }
-        guard !Task.isCancelled else { return }
+        let started = await app.startProxyForSetup()
+        guard current() else { return }
+        if case .failed(let reason) = started { return fail(.start, reason) }
         flow.testProgressed(.fetching)
         let url = app.setupTestURL
         let outcome = await probes.fetch.fetch(url, proxyHost: config.effectiveClientHost, proxyPort: config.localPort) { [weak app] event in
             Task { @MainActor in app?.recordSetupEvent(event, level: .warning) }
         }
-        guard !Task.isCancelled, isPresented else { return }
-        if case .response(let status) = outcome, status != 407 {
+        guard current() else { return }
+        if case .response(let status) = outcome, Self.passes(status) {
             flow.testPassed(url: url.absoluteString, status: status)
             stopCollectingTestEvents()
             record("setup.test_completed", "outcome=passed status=\(status)")
@@ -264,11 +291,15 @@ final class FirstRunSetupController: ObservableObject {
     /// Saves the options screen's switches, then the login item on its own (decision 0015), and shows the summary.
     func finish() {
         guard let app, finishTask == nil, flow.step == .options else { return }
+        let presentation = presentation
         finishTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let platform = self.flow.composedPlatform(app.platformConfig)
+            let startAtLogin = self.flow.startAtLogin
             let saved = await app.saveSetupDrafts(config: app.config, platform: platform)
-            let login = await app.setLaunchAtLoginForSetup(self.flow.startAtLogin)
+            guard !Task.isCancelled, self.presentation == presentation else { return }
+            let login = await app.setLaunchAtLoginForSetup(startAtLogin)
+            guard !Task.isCancelled, self.presentation == presentation else { return }
             self.finishReport = FinishReport(settingsSaved: saved, startAtLogin: login)
             self.record("setup.finished", "settings_saved=\(saved) login_item=\(login.map { $0 ? "on" : "off" } ?? "not_saved") "
                 + "system_proxy=\(platform.manageSystemProxy) shell_environment=\(platform.manageEnvironmentVariables)",
@@ -293,6 +324,11 @@ final class FirstRunSetupController: ObservableObject {
         } else if flow.authentication == .kerberos, flow.kerberosTicket == nil {
             checkKerberosTicket()
         }
+    }
+
+    /// A 5xx may be Conduit's own answer for an upstream it could not use, so only a status below 500 shows the page came through.
+    static func passes(_ status: Int) -> Bool {
+        (200..<500).contains(status) && status != 407
     }
 
     private func record(_ name: String, _ detail: String, level: LogLevel = .notice) {
