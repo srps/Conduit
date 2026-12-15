@@ -23,7 +23,7 @@ package enum DoHRoute: String, Sendable, Equatable {
 /// configured, and the proxy dictionary in particular is fiddly enough
 /// (CFNetwork wants the typed keys *and* the bare `"HTTPSProxy"` strings) that a
 /// second copy would drift from the first.
-enum DoHSessionFactory {
+package enum DoHSessionFactory {
     static let requestTimeout: TimeInterval = 4
 
     /// A network route to a DoH provider. `nil` proxy means "dial directly".
@@ -75,7 +75,7 @@ enum DoHSessionFactory {
         return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
-    static func proxyDictionary(host: String, port: Int) -> [String: Any] {
+    package static func proxyDictionary(host: String, port: Int) -> [String: Any] {
         [
             kCFNetworkProxiesHTTPEnable as String: true,
             kCFNetworkProxiesHTTPProxy as String: host,
