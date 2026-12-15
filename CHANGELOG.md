@@ -13,7 +13,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   and no PAC URL are configured, and from **Set Up Conduit…** in the menu
   (decision 0060). It imports a colleague's exported file or asks for the
   organization's proxy or PAC URL, the sign-in (Kerberos with a ticket
-  check, NTLM, or none) and the local port. It names a program that already
+  check, or NTLM) and the local port. It names a program that already
   holds the port and suggests a free one, and never stops that program.
   It then saves, starts the proxy and loads a page through it, and says
   which part failed when the test does not pass. Its decisions are

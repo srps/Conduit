@@ -21,11 +21,10 @@ Conduit's releases are signed but not notarized, so macOS asks once. [Release si
 Conduit opens **Set Up Conduit** when it has no proxy configured. To open it again later, click the Conduit icon in the menu bar and choose **Set Up Conduit…**.
 
 1. **Start.** Choose **Import a Configuration File…** if a colleague gave you a Conduit file, or **Set Up Manually**.
-2. **Your organization's proxy.** Enter the proxy's host and port. A cntlm-style helper lists it as its parent or upstream proxy in its configuration file. If your organization gives you a PAC file instead, choose **PAC file** and enter its address.
+2. **Your organization's proxy.** Enter the proxy's host and port. A local proxy helper usually lists it as its parent or upstream proxy in its configuration file. If your organization gives you a PAC file instead, choose **PAC file** and enter its address.
 3. **Sign-in.** Choose how the proxy checks who you are:
    - **Kerberos (recommended).** Conduit uses the ticket you get when you sign in to your organization's network. The screen says whether this Mac has one. If it has none, connect to your organization's network or VPN, or run `kinit you@EXAMPLE.COM` in Terminal.
    - **NTLM.** Enter your user name, domain and password. Conduit saves only the password's hash, in your login keychain.
-   - **None**, if the proxy asks for nothing.
 4. **Local port.** Apps connect to Conduit at `127.0.0.1` on this port, `3128` by default. If another program already uses the port, the screen names it. See [Switching from another local proxy](#switching-from-another-local-proxy-on-port-3128).
 5. **Test.** Conduit saves your settings, starts its proxy and loads a web page through it. If the test fails, the screen says which part failed and what to try. **Open Events** shows the details. You can continue anyway, for example when you are not on your organization's network yet.
 6. **Options.**

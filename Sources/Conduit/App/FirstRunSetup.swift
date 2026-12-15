@@ -24,7 +24,6 @@ struct FirstRunSetup: Equatable {
     enum Authentication: String, CaseIterable, Equatable {
         case kerberos
         case ntlm
-        case none
     }
 
     enum PortCheck: Equatable {
@@ -320,8 +319,7 @@ struct FirstRunSetup: Equatable {
             }
         }
         switch authentication {
-        case .kerberos, .none:
-            // Conduit answers only a proxy that asks; with no ticket and no password, `none` has nothing to answer with.
+        case .kerberos:
             config.authMode = .systemNegotiated
         case .ntlm:
             config.authMode = .ntlmv2
@@ -461,7 +459,7 @@ extension FirstRunSetup {
                 summary: "The proxy asked for Kerberos, and this Mac has no Kerberos ticket.",
                 remedy: Self.kerberosTicketHint
             )
-        case .kerberos, .none:
+        case .kerberos:
             return SetupFailure(
                 stage: .authentication,
                 summary: "The proxy asked for credentials and did not accept what Conduit sent.",

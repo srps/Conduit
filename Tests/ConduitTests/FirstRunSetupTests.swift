@@ -163,14 +163,10 @@ final class FirstRunSetupTests: XCTestCase {
         setup.authentication = .ntlm
         setup.username = " alice "
         setup.domain = "EXAMPLE"
-        var config = setup.composed()
+        let config = setup.composed()
         XCTAssertEqual(config.authMode, .ntlmv2)
         XCTAssertEqual(config.username, "alice")
         XCTAssertEqual(config.domain, "EXAMPLE")
-
-        setup.authentication = .none
-        config = setup.composed()
-        XCTAssertEqual(config.authMode, .systemNegotiated, "Conduit answers only a proxy that asks, so none needs no mode of its own")
 
         setup.authentication = .kerberos
         XCTAssertEqual(setup.composed().authMode, .systemNegotiated)
@@ -260,8 +256,8 @@ final class FirstRunSetupTests: XCTestCase {
     func testAHeldPortBlocksTheTestAndOffersTheSuggestion() {
         var setup = atLocalPort()
         setup.portCheckStarted()
-        setup.portChecked(.inUse(holder: "cntlm (pid 42)"), servedByConduit: false, suggestion: 3129)
-        XCTAssertEqual(setup.portCheck, .inUse(holder: "cntlm (pid 42)", suggestion: 3129))
+        setup.portChecked(.inUse(holder: "proxyd (pid 42)"), servedByConduit: false, suggestion: 3129)
+        XCTAssertEqual(setup.portCheck, .inUse(holder: "proxyd (pid 42)", suggestion: 3129))
         XCTAssertFalse(setup.portIsUsable)
         setup.continueFromLocalPort()
         XCTAssertEqual(setup.step, .localPort)

@@ -178,7 +178,7 @@ struct FirstRunSetupView: View {
 
     private var upstream: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Where should Conduit send your traffic? Use the same proxy your current setup uses. A cntlm-style helper names it "
+            Text("Where should Conduit send your traffic? Use the same proxy your current setup uses. A local proxy helper names it "
                 + "in its configuration file as its parent or upstream proxy.")
                 .fixedSize(horizontal: false, vertical: true)
             Picker("Route", selection: $setup.flow.route) {
@@ -224,7 +224,6 @@ struct FirstRunSetupView: View {
             Picker("Sign-in", selection: $setup.flow.authentication) {
                 Text("Kerberos (recommended)").tag(FirstRunSetup.Authentication.kerberos)
                 Text("NTLM with user name and password").tag(FirstRunSetup.Authentication.ntlm)
-                Text("None").tag(FirstRunSetup.Authentication.none)
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -233,8 +232,6 @@ struct FirstRunSetupView: View {
             switch flow.authentication {
             case .kerberos: kerberos
             case .ntlm: ntlm
-            case .none:
-                note("Conduit sends no credentials. Choose this when your proxy does not ask for any.")
             }
             problems
         }
@@ -344,7 +341,7 @@ struct FirstRunSetupView: View {
                         if let suggestion {
                             Divider()
                             HStack {
-                                Text("Or keep it running and use another port. Apps then need 127.0.0.1:\(suggestion).")
+                                Text("Or keep it running and use another port. Apps then need 127.0.0.1:\(String(suggestion)).")
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
                                 Button("Use Port \(String(suggestion))") { setup.useSuggestedPort() }
@@ -587,7 +584,6 @@ struct FirstRunSetupView: View {
         switch authentication {
         case .kerberos: "Kerberos"
         case .ntlm: username.isEmpty ? "NTLM" : "NTLM as \(username)"
-        case .none: "None"
         }
     }
 

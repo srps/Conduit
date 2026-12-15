@@ -159,7 +159,7 @@ final class FirstRunSetupHarnessTests: XCTestCase {
 
     func testAHeldPortIsNamedAndAFreeOneIsSuggested() async throws {
         let harness = try makeHarness()
-        harness.localPorts.held = [3128: "cntlm (pid 42, /usr/local/bin/cntlm)", 3129: nil]
+        harness.localPorts.held = [3128: "proxyd (pid 42, /usr/local/bin/proxyd)", 3129: nil]
         let state = await harness.ready()
         let setup = state.setup
         setup.setUpManually()
@@ -168,7 +168,7 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         setup.continueFromAuthentication(password: "")
         XCTAssertEqual(setup.flow.localPort, "3128")
         await harness.settle("the port check answered") { setup.flow.portCheck != .checking && setup.flow.portCheck != .notChecked }
-        XCTAssertEqual(setup.flow.portCheck, .inUse(holder: "cntlm (pid 42, /usr/local/bin/cntlm)", suggestion: 3130))
+        XCTAssertEqual(setup.flow.portCheck, .inUse(holder: "proxyd (pid 42, /usr/local/bin/proxyd)", suggestion: 3130))
         XCTAssertEqual(events(state, named: "setup.port_checked").last?.detail,
                        "port=3128 outcome=in_use holder_named=true suggestion=3130")
         setup.continueFromLocalPort()

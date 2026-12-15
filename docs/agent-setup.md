@@ -31,7 +31,7 @@ lsof -nP -iTCP:3128 -sTCP:LISTEN
 | --- | --- | --- |
 | Nothing, exit status 1 | The port is free | Continue |
 | A `Conduit` line | Conduit already serves it | Stop. Conduit is set up; go to step 5 |
-| Another command, such as `cntlm` | Another local proxy holds it | Ask the user to stop it, or set `localPort` to a free port in step 3 |
+| Another command | Another local proxy holds it | Ask the user to stop it, or set `localPort` to a free port in step 3 |
 
 To find a free port, repeat the check for `3129`, `3130` and so on.
 
