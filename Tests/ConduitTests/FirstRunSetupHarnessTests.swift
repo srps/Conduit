@@ -141,7 +141,9 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertEqual(harness.fetch.requests, [FakeProxiedFetchProbe.Request(
             url: AppState.defaultSetupTestURL, proxyHost: "127.0.0.1", proxyPort: port
         )], "the fetch went through the local proxy on the chosen port")
-        XCTAssertEqual(state.runtime.runtimeStatus.state, .running, "the test started the proxy with the saved Start")
+        // The fake upstream answers no health check, so recovery may already have begun on the started listener.
+        XCTAssertTrue([.running, .degraded, .recovering].contains(state.runtime.runtimeStatus.state),
+                      "the test started the proxy with the saved Start; state=\(state.runtime.runtimeStatus.state)")
         let saved = try harness.savedConfig
         XCTAssertEqual(saved.enabledUpstreams.map(\.endpoint), ["proxy.example.test:8080"])
         XCTAssertEqual(saved.localPort, port)
