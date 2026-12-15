@@ -600,20 +600,24 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["192.0.2.1"])
     }
 
-    /// The reading arrives after the stop was queued and before the owner runs it: the stop drops it, so the
-    /// delivery queued behind the stop has no network to apply.
+    /// The reading is received and its delivery queued, then the stop runs in the same owner turn, so the delivery
+    /// runs after the stop and has no network to apply.
     @RuntimeActor func testAReadingQueuedBehindAStopDoesNotPutTheNetworkBack() async throws {
         let running = try await start(primed: PushedResolverReading(network: lan(["192.0.2.1"]))) {
             $0.dns.followVPNResolvers = false
         }
 
-        running.host.orchestrator.mutateSnapshotForTesting { $0.dnsRunState = .failed }
         running.harness.pushedResolvers.emit(PushedResolverReading(network: lan(["192.0.2.2"])))
+        XCTAssertEqual(running.host.deliveries.inFlightCount, 1, "the reading's delivery waits for the owner")
+        running.host.orchestrator.mutateSnapshotForTesting { $0.dnsRunState = .failed }
+        running.host.reconcileSplitDNSDetection()
+        XCTAssertFalse(running.harness.pushedResolvers.isObserving)
         await running.host.deliveries.drain()
 
-        XCTAssertFalse(running.harness.pushedResolvers.isObserving)
         XCTAssertEqual(running.host.orchestrator.networkResolverServers, [])
-        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=none servers=0 domains=0 skipped=0")
+        XCTAssertEqual(running.events("dns.network_resolver_changed"), [
+            "interface=en0 servers=1 domains=0 skipped=0", "interface=none servers=0 domains=0 skipped=0",
+        ], "the reading taken before the stop was never applied")
     }
 
     // MARK: - Trusted networks (decision 0058)

@@ -194,6 +194,37 @@ final class LiveSplitDNSDetectionTests: XCTestCase {
         XCTAssertEqual(detection.take()?.store, [.failed(.storeRead, attempt: 1)], "the next start reports its own failure")
     }
 
+    func testNotFollowingKeepsTheNetworkAndHoldsNoResolver() {
+        let detection = connected()
+        detection.receive(PushedResolverReading(resolvers: [corp]))
+        _ = detection.take()
+        let network = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"])
+
+        XCTAssertTrue(detection.follow(false))
+        XCTAssertFalse(detection.follow(false), "an unchanged option changes nothing")
+        detection.receive(PushedResolverReading(resolvers: [corp], network: network))
+
+        let pending = detection.take()
+        XCTAssertEqual(pending?.set, .init(rules: [], display: .none, reason: .detectionOff))
+        XCTAssertEqual(pending?.network, network)
+        XCTAssertEqual(pending?.following, false)
+        XCTAssertEqual(detection.followedReading, PushedResolverReading())
+        XCTAssertNil(detection.take(), "an unchanged network is not taken again")
+
+        XCTAssertTrue(detection.follow(true))
+        XCTAssertEqual(detection.take()?.set?.rules.map(\.domain), ["corp.example"], "the reading held is evaluated at once")
+        XCTAssertEqual(detection.followedReading.resolvers, [corp])
+    }
+
+    func testAStopDropsTheNetworkOfAReadingNotYetTaken() {
+        let detection = connected()
+        detection.receive(PushedResolverReading(network: NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"])))
+
+        detection.stop()
+
+        XCTAssertNil(detection.take()?.network)
+    }
+
     func testAVerdictTakenWhileStoppedJudgesTheNextStartsFirstReading() {
         let detection = LiveSplitDNSDetection(limits: .standard)
         detection.report(gate: gate(.disconnected(reason: .userInitiated)), liveInterfaces: [])
