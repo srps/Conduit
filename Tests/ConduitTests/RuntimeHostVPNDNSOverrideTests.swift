@@ -198,6 +198,52 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         XCTAssertNil(running.host.vpnDNSOverrideHeldSet)
     }
 
+    /// Following turned off while an arm is out (decision 0059): the empty set waits for the pass, the pass disarms before the
+    /// forwarder loses the tunnel's servers, and the observer's reading, which still names the tunnel, arms nothing again.
+    @RuntimeActor func testFollowingTurnedOffWhileAnArmIsOutDisarmsBeforeTheSetDropsAndNeverRearms() async throws {
+        try requireForwardingAudit()
+        let client = ScriptedVPNDNSOverrideClient()
+        let running = try await start(override: client)
+        let applying = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        client.onEachCall { request in
+            guard case .arm = request else { return }
+            applying.signal()
+            proceed.wait()
+        }
+        running.harness.vpn.liveInterfaceNames = ["utun6"]
+        running.harness.vpn.connectedInterfaceName = "utun6"
+        running.harness.vpn.emit(.connected)
+        await Self.block(on: applying)
+        client.onEachCall { _ in }
+
+        var edited = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
+        edited.dns.followVPNResolvers = false
+        try ProxyConfigPersistence.save(edited, in: running.harness.environment)
+        let reload = Task { @RuntimeActor in await running.host.reloadConfiguration() }
+        for _ in 0..<500 where running.host.vpnDNSOverrideHeldSet == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(running.host.vpnDNSOverrideHeldSet?.rules, [], "the empty set waits for the pass")
+        proceed.signal()
+        _ = await reload.value
+        await running.host.deliveries.drain()
+
+        let armed = try XCTUnwrap(running.index("dns.vpn_override_armed"))
+        let disarmed = try XCTUnwrap(running.index("dns.vpn_override_disarmed reason=not_in_use"))
+        let dropped = try XCTUnwrap(running.index("dns.split_table_changed detected_domains=0"))
+        XCTAssertLessThan(armed, disarmed)
+        XCTAssertLessThan(disarmed, dropped, "the disarm lands before the forwarder loses the tunnel's servers")
+        XCTAssertNil(client.arm)
+        XCTAssertNil(running.host.vpnDNSOverrideHeldSet)
+
+        running.harness.pushedResolvers.emit(PushedResolverReading(resolvers: [fullTunnel()]))
+        running.host.requestVPNDNSOverrideRun(pollStatus: true)
+        await running.host.deliveries.drain()
+        XCTAssertEqual(client.requests.filter { if case .arm = $0 { true } else { false } }.count, 1, "nothing arms again")
+        XCTAssertNil(client.arm)
+    }
+
     /// Off the RuntimeActor: the host's pass runs while this waits.
     nonisolated private static func block(on semaphore: DispatchSemaphore) async {
         await Task.detached { wait(on: semaphore) }.value

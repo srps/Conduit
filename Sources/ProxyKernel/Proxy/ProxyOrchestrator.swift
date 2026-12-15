@@ -253,6 +253,8 @@ package enum DetectedSplitDNSChangeReason: String, Hashable, Sendable {
     case vpnObserverStopped = "vpn_observer_stopped"
     /// Detection stopped, so the host pushed no rules.
     case detectionOff = "detection_off"
+    /// Following the pushed resolvers was turned on, so the host evaluated the observer's newest reading.
+    case detectionOn = "detection_on"
     /// A reading that could not read the store, so the host pushed no rules.
     case detectionFailed = "detection_failed"
 }

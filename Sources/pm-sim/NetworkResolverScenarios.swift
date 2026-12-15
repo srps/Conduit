@@ -17,8 +17,9 @@ enum NetworkResolverScenarios {
     private static let pacName = "pacfiles.corp.example"
 
     @RuntimeActor
-    static func offVPNNetworkResolver() async throws -> ScenarioResult {
-        let name = "dns-offvpn-network-resolver"
+    /// With `following` false, `dns.followVPNResolvers` is off, which must not change any of it (decision 0059).
+    static func offVPNNetworkResolver(following: Bool = true) async throws -> ScenarioResult {
+        let name = following ? "dns-offvpn-network-resolver" : "dns-offvpn-network-resolver-not-following"
         let began = Date()
         var assertions: [ScenarioAssertion] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
@@ -57,6 +58,7 @@ enum NetworkResolverScenarios {
         config.dnsForwarderEnabled = true
         config.dnsForwarderPort = 0
         config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["192.0.2.80"], enabled: false)]
+        config.dns.followVPNResolvers = following
         config.dohProviders = ["http://127.0.0.1:\(doh.port)/dns-query"]
         try ProxyConfigPersistence.save(config, in: environment)
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
