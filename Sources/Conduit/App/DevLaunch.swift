@@ -491,7 +491,7 @@ enum DevLaunch {
         // Not the path: the log sanitizer redacts a long hex run, and a temporary directory has one. Names what is still real.
         state.logStore.log(
             .notice,
-            "Dev mode: FakeMachine and scratch state. Helper, credentials, Kerberos, updater, login items, resolver, VPN, network location and PAC fetching are fakes. Notifications, network-path and wake observation are real.",
+            "Dev mode: FakeMachine and scratch state. Helper, credentials, Kerberos, updater, login items, resolver, VPN, network location and PAC fetching are fakes. Notifications, network-path and wake observation, and the setup's port check and test fetch, are real.",
             category: .system
         )
         session = Session(options: options, machine: machine, vpn: vpn, loginItems: loginItems, helper: helper, secrets: secrets)
@@ -558,6 +558,13 @@ enum DevLaunch {
             updaterAvailability: .available,
             currentVersion: "dev",
             launchOverrides: AppLaunchOverrides(),
+            // The port check and the test fetch only read: a loopback connect, the process table, and a request through this instance's
+            // own listener. The ticket check is a fake, so the dev instance never reads the user's Kerberos cache.
+            setupProbes: SetupProbes(
+                kerberosTickets: FakeKerberosTicketCheck(status: .absent),
+                localPorts: SystemLocalPortInspector(),
+                fetch: SystemProxiedFetchProbe()
+            ),
             timing: AppTiming(),
             hostSchedules: AppHostSchedules()
         )

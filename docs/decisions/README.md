@@ -83,3 +83,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0057](0057-check-the-vpn-models-with-tlx.md) | Check the VPN models with tlx, and keep TLC as the independent reference | accepted | implemented | pending |
 | [0058](0058-trust-a-named-network-for-the-proxies-names.md) | Trust a named network to answer for the proxies' names | accepted | implemented | pending |
 | [0059](0059-read-the-network-whether-or-not-vpn-resolvers-are-followed.md) | Read the network's DNS whether or not the VPN's resolvers are followed | accepted | implemented | none |
+| [0059](0059-first-run-setup.md) | First-run setup: when it appears, and a held port is never taken | accepted | implemented | pending |
