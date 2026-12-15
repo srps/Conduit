@@ -1,4 +1,4 @@
-# 0059: First-run setup: when it appears, and a held port is never taken
+# 0060: First-run setup: when it appears, and a held port is never taken
 
 - Date: 2026-12-15
 - Decision: accepted (owner, 2026-12-15, #PR)

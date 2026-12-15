@@ -5,7 +5,7 @@ import XCTest
 @testable import PlatformMac
 @testable import ProxyKernel
 
-/// The first-run setup over the actual app composition (decision 0059): when it opens, what a skip leaves, and a whole run that saves
+/// The first-run setup over the actual app composition (decision 0060): when it opens, what a skip leaves, and a whole run that saves
 /// through the editor, starts the proxy with the saved Start and tests it through the fakes.
 @MainActor
 final class FirstRunSetupHarnessTests: XCTestCase {

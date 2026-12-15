@@ -4,7 +4,7 @@ import XCTest
 @testable import PlatformMac
 @testable import ProxyKernel
 
-/// The first-run setup's flow value (decision 0059): when it is offered, what each screen accepts, what it composes and how a failed
+/// The first-run setup's flow value (decision 0060): when it is offered, what each screen accepts, what it composes and how a failed
 /// test is read. No app, host or machine.
 final class FirstRunSetupTests: XCTestCase {
     private func emptyConfig() -> ProxyConfig {

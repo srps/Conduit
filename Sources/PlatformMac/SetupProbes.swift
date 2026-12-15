@@ -2,7 +2,7 @@
 import Foundation
 import ProxyKernel
 
-// The first-run setup's read-only checks (decision 0059). Each is a protocol with a system adapter here and a fake in
+// The first-run setup's read-only checks (decision 0060). Each is a protocol with a system adapter here and a fake in
 // `PlatformFakes.swift`; none changes the machine.
 
 // MARK: - Kerberos ticket

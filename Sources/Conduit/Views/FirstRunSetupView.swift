@@ -6,7 +6,7 @@ import ProxyKernel
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The first-run setup window's content (decision 0059). It shows `FirstRunSetupController.flow` and calls the controller; every
+/// The first-run setup window's content (decision 0060). It shows `FirstRunSetupController.flow` and calls the controller; every
 /// decision is the controller's.
 struct FirstRunSetupView: View {
     @EnvironmentObject private var appState: AppState

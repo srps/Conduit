@@ -4,7 +4,7 @@ import Foundation
 import PlatformMac
 import ProxyKernel
 
-/// The first-run setup flow (decision 0059) as a value: the screen that is up, what the user entered and what the checks found. It has no
+/// The first-run setup flow (decision 0060) as a value: the screen that is up, what the user entered and what the checks found. It has no
 /// SwiftUI and runs no effect; `FirstRunSetupController` runs the checks, the save and the test, and hands their answers back here.
 struct FirstRunSetup: Equatable {
     enum Step: Int, CaseIterable, Equatable {

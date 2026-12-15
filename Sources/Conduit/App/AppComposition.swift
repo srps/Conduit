@@ -36,7 +36,7 @@ struct AppComposition {
     let hostSchedules: AppHostSchedules
 }
 
-/// The first-run setup's read-only checks (decision 0059): the Kerberos ticket, the local port and the test fetch through the proxy.
+/// The first-run setup's read-only checks (decision 0060): the Kerberos ticket, the local port and the test fetch through the proxy.
 struct SetupProbes {
     let kerberosTickets: any KerberosTicketChecking
     let localPorts: any LocalPortInspecting

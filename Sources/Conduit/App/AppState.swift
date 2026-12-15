@@ -72,7 +72,7 @@ final class AppState: ObservableObject {
     @Published private(set) var appWindowRequest: AppWindowRequest?
 
     let runtime = RuntimePresentationAdapter()
-    /// The first-run setup (decision 0059).
+    /// The first-run setup (decision 0060).
     let setup: FirstRunSetupController
     let logStore: AppLogStore
     let credentialManager: CredentialManager
@@ -1942,7 +1942,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - First-run setup (decision 0059)
+    // MARK: - First-run setup (decision 0060)
 
     /// Saves both drafts now through the editor and waits for it: true when the files hold them.
     func saveSetupDrafts(config: ProxyConfig, platform: PlatformIntegrationConfig) async -> Bool {

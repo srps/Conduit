@@ -5,7 +5,7 @@ import PlatformMac
 import ProxyAuth
 import ProxyKernel
 
-/// Runs the first-run setup (decision 0059): it owns the flow value, runs its read-only checks off the main actor, and saves, starts and
+/// Runs the first-run setup (decision 0060): it owns the flow value, runs its read-only checks off the main actor, and saves, starts and
 /// tests through `AppState`'s own editor and command paths. Every decision is a `setup.*` event, recorded before its log line.
 @MainActor
 final class FirstRunSetupController: ObservableObject {
