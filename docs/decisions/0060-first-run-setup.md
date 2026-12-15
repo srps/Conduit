@@ -1,13 +1,13 @@
 # 0060: First-run setup: when it appears, and a held port is never taken
 
 - Date: 2026-12-15
-- Decision: accepted (owner, 2026-12-15, #PR)
+- Decision: accepted (owner, 2026-12-15, #389)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
 - Superseded by: none
 
-The owner asked for Conduit to be "trivially easy to set up and try out" on 2026-12-15, with a setup window of a few screens that ends in a proxy verified on screen. The pull request that implements it records the request.
+The owner asked for Conduit to be "trivially easy to set up and try out" on 2026-12-15, with a setup window of a few screens that ends in a proxy verified on screen. PR #389 records the request.
 
 ## Context
 
