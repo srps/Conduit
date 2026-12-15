@@ -26,8 +26,9 @@ enum TrustedNetworkScenarios {
     /// After a wake on the trusted network, a public name waits on DoH first; with `dns.trustedNetworkDNSFirstAfterWake`
     /// on, which restarts nothing, it is asked of the network's server first and DoH is not asked (item 12).
     @RuntimeActor
-    static func proxyNamesViaTrustedNetwork() async throws -> ScenarioResult {
-        let name = "dns-proxy-names-via-trusted-network"
+    /// With `following` false, `dns.followVPNResolvers` is off, which must not change any of it (decision 0059).
+    static func proxyNamesViaTrustedNetwork(following: Bool = true) async throws -> ScenarioResult {
+        let name = following ? "dns-proxy-names-via-trusted-network" : "dns-proxy-names-via-trusted-network-not-following"
         let began = Date()
         var assertions: [ScenarioAssertion] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
@@ -66,6 +67,7 @@ enum TrustedNetworkScenarios {
         config.dnsForwarderEnabled = true
         config.dnsForwarderPort = 0
         config.dnsEntries = []
+        config.dns.followVPNResolvers = following
         config.dohProviders = ["http://127.0.0.1:\(doh.port)/dns-query"]
         try ProxyConfigPersistence.save(config, in: environment)
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
