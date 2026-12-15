@@ -177,6 +177,8 @@ if ! $DEV; then
 fi
 cp "$SCRIPT_DIR/install-helper.sh" "$CONTENTS/Resources/install-helper.sh"
 chmod 755 "$CONTENTS/Resources/install-helper.sh"
+cp "$SCRIPT_DIR/uninstall-helper.sh" "$CONTENTS/Resources/uninstall-helper.sh"
+chmod 755 "$CONTENTS/Resources/uninstall-helper.sh"
 # The published release certificate, next to install-helper.sh, which adds
 # it to the helper's pin so a GitHub release update stays admitted.
 if [ -f "$SCRIPT_DIR/Resources/release-signing.pem" ]; then

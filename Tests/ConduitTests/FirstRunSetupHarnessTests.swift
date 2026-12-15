@@ -95,6 +95,39 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertTrue(state.config.upstreams.isEmpty, "the drafts are as they were")
     }
 
+    /// Skips the setup in a first launch and returns the record it left; the first app is released before its harness is torn down.
+    private func skipInAFirstLaunch() async throws -> Data {
+        let first = try makeHarness()
+        let state = await first.ready()
+        XCTAssertTrue(state.setup.isPresented)
+        state.setup.close()
+        XCTAssertNotNil(SetupStateStore(file: first.environment.setupStateFile).load().state.closedAt)
+        XCTAssertFalse(try String(contentsOf: first.environment.configFile, encoding: .utf8).contains("closedAt"),
+                       "the skip is app state, never part of an exportable configuration")
+        return try Data(contentsOf: first.environment.setupStateFile)
+    }
+
+    func testASkipIsRememberedAcrossLaunches() async throws {
+        let record = try await skipInAFirstLaunch()
+        await harness.tearDown()
+
+        let relaunched = try makeHarness()
+        try record.write(to: relaunched.environment.setupStateFile)
+        let again = await relaunched.ready()
+        XCTAssertFalse(again.setup.isPresented, "a skipped setup does not open at launch")
+        XCTAssertTrue(events(again, named: "setup.offered").isEmpty)
+        again.setup.open(.menu)
+        XCTAssertTrue(again.setup.isPresented, "the menu still opens it")
+    }
+
+    func testAnUnreadableRecordOffersTheSetupAndSaysWhy() async throws {
+        let harness = try makeHarness()
+        try Data("not json".utf8).write(to: harness.environment.setupStateFile)
+        let state = await harness.ready()
+        XCTAssertTrue(state.setup.isPresented)
+        XCTAssertFalse(events(state, named: "setup.state_unreadable").isEmpty)
+    }
+
     // MARK: A whole run
 
     func testAManualRunSavesStartsTestsAndFinishes() async throws {

@@ -429,12 +429,14 @@ struct FirstRunSetupView: View {
                     note("Sets the system proxy to \(flow.localAddress) for your network services, and restores your settings "
                         + "when Conduit stops. Apps already set to \(flow.localAddress) need nothing. This needs Conduit's "
                         + "privileged helper, which asks for an administrator password once.")
-                    LabeledContent("Privileged helper") {
-                        HStack {
-                            Text(HelperStatusPresentation.label(for: appState.helperStatus))
-                                .foregroundStyle(.secondary)
-                            if let action = HelperStatusPresentation.primaryActionTitle(for: appState.helperStatus) {
-                                Button(action) { appState.installHelper() }
+                    if flow.pointMacOSAtConduit {
+                        LabeledContent("Privileged helper") {
+                            HStack {
+                                Text(HelperStatusPresentation.label(for: appState.helperStatus))
+                                    .foregroundStyle(.secondary)
+                                if let action = HelperStatusPresentation.primaryActionTitle(for: appState.helperStatus) {
+                                    Button(action) { appState.installHelper() }
+                                }
                             }
                         }
                     }

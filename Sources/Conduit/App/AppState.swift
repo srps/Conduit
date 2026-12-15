@@ -439,7 +439,7 @@ final class AppState: ObservableObject {
 
     private func finishOpening() {
         phase = .ready
-        if FirstRunSetup.isNeeded(by: config) {
+        if FirstRunSetup.isNeeded(by: config), !setupWasClosed() {
             setup.open(.launch)
         } else {
             isShowingOnboarding = config.authMode == .ntlmv2 && !credentialManager.hasSavedCredentials(for: config)
@@ -1943,6 +1943,28 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - First-run setup (decision 0060)
+
+    private var setupStateStore: SetupStateStore { SetupStateStore(file: stateSession.environment.setupStateFile) }
+
+    /// A skipped or finished setup is offered again only from the menu. An unreadable record offers it, and says why.
+    private func setupWasClosed() -> Bool {
+        let (state, problem) = setupStateStore.load()
+        if let problem {
+            recordSetupEvent(RuntimeEvent(kind: .config, event: "setup.state_unreadable", detail: "reason=\(problem)"), level: .warning)
+        }
+        return state.closedAt != nil
+    }
+
+    /// A window closed by Quit is not a skip.
+    func rememberSetupClosed() {
+        guard !quitFence else { return }
+        do {
+            try setupStateStore.save(SetupState(closedAt: Date()))
+        } catch {
+            recordSetupEvent(RuntimeEvent(kind: .config, event: "setup.state_not_saved", detail: "reason=\(error.localizedDescription)"),
+                             level: .warning)
+        }
+    }
 
     /// Saves both drafts now through the editor and waits for it: true when the files hold them.
     func saveSetupDrafts(config: ProxyConfig, platform: PlatformIntegrationConfig) async -> Bool {

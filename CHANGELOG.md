@@ -17,10 +17,14 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   holds the port and suggests a free one, and never stops that program.
   It then saves, starts the proxy and loads a page through it, and says
   which part failed when the test does not pass. Its decisions are
-  `setup.*` events.
+  `setup.*` events. Once skipped or finished, it opens only from the menu;
+  `setup-state.json` remembers that, outside the exported configuration.
 - [Quick start](docs/quick-start.md) for people installing a release, with
-  switching from another local proxy on port 3128, and
-  [agent setup](docs/agent-setup.md) for agents and scripts.
+  switching from another local proxy on port 3128 and when the privileged
+  helper is needed, and [agent setup](docs/agent-setup.md) for agents and
+  scripts.
+- The app bundle carries `uninstall-helper.sh` beside `install-helper.sh`,
+  in `Conduit.app/Contents/Resources`.
 
 ### Changed
 

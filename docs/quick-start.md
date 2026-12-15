@@ -44,6 +44,19 @@ Conduit opens **Set Up Conduit** when it has no proxy configured. To open it aga
 
   It prints `200` when the page loaded through Conduit. If you chose another port in the setup, use that port instead of `3128`.
 
+## Do you need the privileged helper?
+
+Not for the usual switch. If your apps already use `127.0.0.1:3128`, Conduit needs no helper: it serves that address on its own.
+
+The helper is a small system service that changes network settings for Conduit. These features need it:
+
+- **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
+- **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
+- **Manage /etc/resolver split DNS**.
+- **DNS Intercept + Transparent Proxy**, and names for tunnels.
+
+To install it, open Conduit's **Settings > General** and click **Install Helper**. macOS asks for an administrator password once. To remove it, click **Uninstall Helper** in the same place.
+
 ## Switching from another local proxy on port 3128
 
 Only one program can listen on a port. If your current proxy helper uses `127.0.0.1:3128`, the setup shows **Port 3128 is in use by** and the program's name. Conduit never stops another program. You choose:

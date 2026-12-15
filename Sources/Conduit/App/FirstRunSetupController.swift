@@ -76,6 +76,7 @@ final class FirstRunSetupController: ObservableObject {
             record("setup.skipped", "step=\(Self.name(flow.step))")
         }
         isPresented = false
+        app?.rememberSetupClosed()
         presentation += 1
         testTask?.cancel()
         testTask = nil

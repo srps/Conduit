@@ -89,6 +89,35 @@ With an upstream or a PAC URL in the configuration, Conduit does not open its se
 
 macOS proxy settings, shell variables and the login item are in `platform.json`, beside `config.json`. Change them through the app; **Point macOS at Conduit** also needs the privileged helper, which needs an administrator.
 
+## The privileged helper
+
+Skip it for the drop-in case: apps that already use `127.0.0.1:3128` need no helper. Check whether it is installed:
+
+```sh
+test -x /Library/PrivilegedHelperTools/io.github.srps.Conduit.Helper && echo installed || echo absent
+```
+
+It is needed only for these Settings features:
+
+- **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
+- **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
+- **Manage /etc/resolver split DNS**.
+- **DNS Intercept + Transparent Proxy**, and names for tunnels.
+
+Installing needs an administrator, so ask the user. Either **Settings > General > Install Helper**, or:
+
+```sh
+sudo /Applications/Conduit.app/Contents/Resources/install-helper.sh --source installed
+```
+
+To remove it: **Settings > General > Uninstall Helper**, or:
+
+```sh
+sudo /Applications/Conduit.app/Contents/Resources/uninstall-helper.sh
+```
+
+[Release installation](release-installation.md) covers the helper's signing pin.
+
 ## 5. Verify
 
 ```sh
@@ -150,4 +179,4 @@ Keep the state directory path short; it holds a control socket. The installed ap
 1. Ask the user to turn the proxy off and quit Conduit from its menu. Conduit restores the macOS proxy and DNS settings it changed.
 2. Restore the previous `config.json`, if you kept a copy, or delete it to return to the setup window at the next launch.
 3. Start the previous local proxy again, the way it was started before.
-4. To remove Conduit, drag it from Applications to the Trash. If the user installed the privileged helper, remove it first with `uninstall-helper.sh` from the [repository](https://github.com/srps/Conduit), run with `sudo`; [release installation](release-installation.md) covers the helper. Settings stay in `~/Library/Application Support/Conduit`.
+4. To remove Conduit, drag it from Applications to the Trash. If the user installed the privileged helper, remove it first, as in [The privileged helper](#the-privileged-helper). Settings stay in `~/Library/Application Support/Conduit`.

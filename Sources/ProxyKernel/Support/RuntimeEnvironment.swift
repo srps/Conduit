@@ -58,6 +58,11 @@ package struct RuntimeEnvironment: Sendable, Equatable {
         configDirectory.appendingPathComponent("update-state.json")
     }
 
+    /// When the first-run setup was last skipped or finished (decision 0060). App state, so an exported configuration never carries it.
+    package var setupStateFile: URL {
+        configDirectory.appendingPathComponent("setup-state.json")
+    }
+
     package static let proxyEndpointWitnessFileName = "platform-state.proxy-endpoint.json"
 
     /// A fixed leaf of the root, never derived from the journal's resolved target (decision 0040).

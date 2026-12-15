@@ -21,7 +21,7 @@ stubs="$scratch/stubs"
 products="$scratch/products"
 calls="$scratch/calls.log"
 mkdir -p "$fixture/Resources/ThirdPartyLicenses" "$stubs" "$scratch/applications" "$products/Sparkle.framework/Versions/B/Updater.app" "$products/Sparkle.framework/Versions/B/XPCServices"
-cp "$repo/bundle-app.sh" "$repo/install-helper.sh" "$repo/VERSION" "$repo/LICENSE" "$repo/NOTICE" "$fixture/"
+cp "$repo/bundle-app.sh" "$repo/install-helper.sh" "$repo/uninstall-helper.sh" "$repo/VERSION" "$repo/LICENSE" "$repo/NOTICE" "$fixture/"
 echo "notice" > "$fixture/Resources/ThirdPartyLicenses/NOTICE.txt"
 # Present, so a production bundle gets its update feed and a dev bundle must not.
 echo "dGVzdC1rZXktbm90LWEtcmVhbC1rZXk=" > "$fixture/Resources/sparkle-public-ed-key"

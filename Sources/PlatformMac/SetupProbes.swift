@@ -165,3 +165,44 @@ package struct SystemProxiedFetchProbe: ProxiedFetchProbing {
         }
     }
 }
+
+// MARK: - Remembered close
+
+/// Whether the first-run setup was skipped or finished, so it is not offered at launch again (decision 0060).
+package struct SetupState: Codable, Equatable, Sendable {
+    package var closedAt: Date?
+
+    package init(closedAt: Date? = nil) {
+        self.closedAt = closedAt
+    }
+}
+
+package struct SetupStateStore: Sendable {
+    package let file: URL
+
+    package init(file: URL) {
+        self.file = file
+    }
+
+    /// A missing file is a setup never closed. An unreadable one comes back as the reason, with the setup treated as never closed.
+    package func load() -> (state: SetupState, problem: String?) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch CocoaError.fileReadNoSuchFile {
+            return (SetupState(), nil)
+        } catch {
+            return (SetupState(), "cannot read \(file.lastPathComponent): \(error.localizedDescription)")
+        }
+        do {
+            return (try CanonicalJSON.decoder().decode(SetupState.self, from: data), nil)
+        } catch {
+            return (SetupState(), "cannot decode \(file.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    package func save(_ state: SetupState) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try CanonicalJSON.encoder().encode(state).write(to: file, options: .atomic)
+    }
+}
