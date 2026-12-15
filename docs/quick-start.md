@@ -39,10 +39,10 @@ Conduit opens **Set Up Conduit** when it has no proxy configured. To open it aga
 - In Terminal, run:
 
   ```sh
-  curl -sS -o /dev/null -w '%{http_code}\n' -x http://127.0.0.1:3128 https://example.com/
+  curl --noproxy '' -sS -o /dev/null -w '%{http_code}\n' -x http://127.0.0.1:3128 https://example.com/
   ```
 
-  It prints `200` when the page loaded through Conduit.
+  It prints `200` when the page loaded through Conduit. If you chose another port in the setup, use that port instead of `3128`.
 
 ## Switching from another local proxy on port 3128
 

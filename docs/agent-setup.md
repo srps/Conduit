@@ -66,7 +66,7 @@ Conduit reads its configuration from `~/Library/Application Support/Conduit/conf
 | `upstreams[].name` | A label for the UI. May be empty. |
 | `upstreams[].host`, `port` | The proxy's host name or IP address, and its port. |
 | `upstreams[].enabled` | `false` keeps the entry but sends no traffic to it. |
-| `authMode` | `systemNegotiated` uses the user's Kerberos ticket and answers only when the proxy asks. `ntlmv2` uses `username` and `domain` and a password saved in the app. |
+| `authMode` | `systemNegotiated` sends a Kerberos token from the user's ticket with each HTTPS request, falling back to NTLM with a saved password; with neither, requests fail. `ntlmv2` uses `username` and `domain` and a password saved in the app. |
 | `localHost`, `localPort` | Where Conduit listens. Keep `127.0.0.1` unless the user asks for gateway mode. |
 
 For a PAC file instead of a fixed proxy, leave `upstreams` empty and add `"pacURL": "http://pac.example.com/proxy.pac"` and `"pacRoutingEnabled": true`.
@@ -92,10 +92,12 @@ macOS proxy settings, shell variables and the login item are in `platform.json`,
 ## 5. Verify
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' -x http://127.0.0.1:3128 https://example.com/
+curl --noproxy '' -sS -o /dev/null -w 'CONNECT=%{http_connect} HTTP=%{http_code}\n' -x http://127.0.0.1:3128 https://example.com/
 ```
 
-Expected output: `200`. A `407` means the proxy refused the credentials. `curl: (7)` means nothing listens on the port, so the proxy is not running.
+Use the `localPort` you chose. `--noproxy ''` stops a `NO_PROXY` variable from sending the request around Conduit.
+
+Expected output: `CONNECT=200 HTTP=200`. `CONNECT=407` means the organization's proxy refused the credentials, and `CONNECT=502` that Conduit could not reach it. `curl: (7)` means nothing listens on the port, so the proxy is not running.
 
 The runtime's state:
 
@@ -110,7 +112,7 @@ Expected output: `running 127.0.0.1 3128`.
 Conduit writes one JSON event per line to `~/Library/Application Support/Conduit/events.ndjson` (the older half in `events.ndjson.1`). Each line has `timestamp` (Unix seconds), `kind`, `event` and `detail`. The [event catalogue](events.md) lists every name.
 
 ```sh
-tail -n 50 "$HOME/Library/Application Support/Conduit/events.ndjson" | grep -E '"event": ?"(auth|upstream|lifecycle|setup)\.'
+tail -n 50 "$HOME/Library/Application Support/Conduit/events.ndjson" | grep -E '"event": ?"(auth|upstream|lifecycle)\.'
 ```
 
 Events that explain a failed check:
@@ -122,18 +124,24 @@ Events that explain a failed check:
 | `upstream.tunnel_failed`, `upstream.exchange_failed` | The organization's proxy refused or did not answer. Check `host` and `port`. |
 | `lifecycle.module_settled` with `module=proxy` and an outcome other than `started` | The proxy did not start, for example because another program holds `localPort`. Repeat step 2. |
 
-The human-readable log is `~/Library/Logs/Conduit/proxy.log`.
+The human-readable log is `~/Library/Logs/Conduit/proxy.log`. The setup window's own `setup.*` events are not in `events.ndjson`; they appear in the app's **Events** view and as `Setup:` lines in `proxy.log`.
 
 ## Headless check without the app
 
 From a source checkout, `pm-proxy` runs the same proxy with its own state and touches nothing on the Mac: no system proxy, no shell files, no DNS settings. `pmctl` drives it.
 
 ```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun swift build --product pm-proxy && xcrun swift build --product pmctl
+bin="$(xcrun swift build --show-bin-path)"
 dir="$(mktemp -d /tmp/pm-XXXX)"
 cp config.json "$dir/"
-swift run pm-proxy --state-dir "$dir" --port 0 --dns-port 0 --status-interval 2 &
-swift run pmctl --state-dir "$dir" status
+"$bin/pm-proxy" --state-dir "$dir" --port 0 --dns-port 0 --status-interval 2 > "$dir/status.ndjson" 2>&1 &
+for _ in $(seq 50); do [ -f "$dir/ready.json" ] && break; sleep 0.2; done
+"$bin/pmctl" --state-dir "$dir" status
 ```
+
+`--port 0` picks a free port; `pmctl status` names it.
 
 Keep the state directory path short; it holds a control socket. The installed app does not serve `pmctl`.
 
