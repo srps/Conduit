@@ -217,8 +217,8 @@ final class FirstRunSetupController: ObservableObject {
         guard !Task.isCancelled else { return }
         flow.testProgressed(.fetching)
         let url = app.setupTestURL
-        let outcome = await probes.fetch.fetch(url, proxyHost: config.effectiveClientHost, proxyPort: config.localPort) { event in
-            Task { @MainActor [weak app] in app?.recordSetupEvent(event, level: .warning) }
+        let outcome = await probes.fetch.fetch(url, proxyHost: config.effectiveClientHost, proxyPort: config.localPort) { [weak app] event in
+            Task { @MainActor in app?.recordSetupEvent(event, level: .warning) }
         }
         guard !Task.isCancelled, isPresented else { return }
         if case .response(let status) = outcome, status != 407 {

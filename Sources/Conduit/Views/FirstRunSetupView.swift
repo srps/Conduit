@@ -548,7 +548,7 @@ struct FirstRunSetupView: View {
         return false
     }
 
-    enum StageState {
+    nonisolated enum StageState {
         case waiting, running, passed, failed
 
         var label: String {
@@ -562,7 +562,7 @@ struct FirstRunSetupView: View {
     }
 
     /// The stages run in order, so a running or failed stage marks every stage before it done.
-    static func state(of stage: FirstRunSetup.TestStage, in test: FirstRunSetup.Test) -> StageState {
+    nonisolated static func state(of stage: FirstRunSetup.TestStage, in test: FirstRunSetup.Test) -> StageState {
         let order: [FirstRunSetup.TestStage] = [.saving, .starting, .fetching]
         guard let index = order.firstIndex(of: stage) else { return .waiting }
         switch test {
