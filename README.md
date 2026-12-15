@@ -50,7 +50,9 @@ git clone https://github.com/srps/Conduit.git && cd Conduit
 - **Updates.** Conduit updates itself from GitHub Releases through Sparkle. Use **Check for Updates…** in the Conduit menu or the menu bar popover, or turn on **Check for updates automatically** in **General > Updates**. Nothing installs until you choose to.
 - **Privileged helper (optional).** **Manage macOS proxy settings** and **Manage system DNS** need the privileged helper, version 5. Dragging the app does not install it. Install it from Conduit's Settings. Everything else runs without it.
 
-[Release installation](docs/release-installation.md) covers the helper's signing pin, rollback, and the update checks in detail. [Getting started](docs/getting-started.md) walks through the first configuration.
+- **Setup.** On first launch Conduit opens **Set Up Conduit**, which asks for your organization's proxy and sign-in, checks the local port, and tests the proxy before you finish. The [quick start](docs/quick-start.md) walks through it, including switching from another local proxy on port 3128.
+
+[Quick start](docs/quick-start.md) is the step-by-step install for people. [Agent setup](docs/agent-setup.md) is the command-first version for agents and scripts. [Release installation](docs/release-installation.md) covers the helper's signing pin, rollback, and the update checks in detail. [Getting started](docs/getting-started.md) builds and runs Conduit from source.
 
 ## Features
 
