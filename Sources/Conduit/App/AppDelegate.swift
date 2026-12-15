@@ -11,10 +11,12 @@ final class ConduitAppDelegate: NSObject, NSApplicationDelegate {
     private var hasFinishedLaunching = false
     private var devWindowsPresented = false
     private var trustReviewPresenter: TrustReviewPresenter?
+    private var setupPresenter: FirstRunSetupPresenter?
 
     func configure(with appState: AppState) {
         self.appState = appState
         if trustReviewPresenter == nil { trustReviewPresenter = TrustReviewPresenter(appState: appState) }
+        if setupPresenter == nil { setupPresenter = FirstRunSetupPresenter(appState: appState) }
         installShortcutMonitors()
         presentDevWindowsIfReady()
     }

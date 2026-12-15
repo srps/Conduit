@@ -290,6 +290,8 @@ struct StatusBarView: View {
     private var commands: some View {
         VStack(alignment: .leading, spacing: 0) {
             commandRow("Open Conduit…", shortcut: "⌘0") { openApp(on: .overview) }
+            commandRow("Set Up Conduit…") { appState.setup.open(.menu) }
+                .disabled(appState.phase != .ready)
             commandRow("Restart Proxy") { appState.restartProxy() }
                 .disabled(!appState.controlsEnabled || !MenuBarPresentation.canRestartProxy(for: runtime.runtimeStatus.state))
             commandRow("Copy Diagnostics") { copyDiagnostics() }
