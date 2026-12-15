@@ -454,9 +454,12 @@ extension RuntimeHost {
             }
             do {
                 try await startProxyListener()
-                credentialWarmup = credentialManager.warmCacheInBackground(
-                    eventSink: { [eventLog = orchestrator.eventLog] event in eventLog.append(event) }
-                )
+                // None reads no saved password, so it neither warms the cache nor raises a Keychain prompt.
+                if orchestrator.configSnapshotProvider().authMode != .none {
+                    credentialWarmup = credentialManager.warmCacheInBackground(
+                        eventSink: { [eventLog = orchestrator.eventLog] event in eventLog.append(event) }
+                    )
+                }
             } catch {
                 // A start that a stop or a newer start superseded has nothing to revert: that owner cleaned up, and reverting here would
                 // undo its work.

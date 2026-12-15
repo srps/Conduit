@@ -573,7 +573,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             // Reported where it was decided; no DIRECT
                             // fallback, no upstream failure, no strict hint.
                             self.refuseLocally(error, context: ctx, infoID: infoID)
-                        } else if hasDirectFallback {
+                        } else if hasDirectFallback, !ConnectionPoolError.isUpstreamSignInRequest(error) {
                             self.logger.log(.warning, "CONNECT via upstream failed for \(SensitiveValueSanitizer.observableTarget(head.uri)), falling back to DIRECT (PAC chain includes DIRECT).", category: .proxy)
                             self.handleDirectConnect(head: head, target: target, infoID: infoID, context: ctx)
                         } else if Self.isBenignTunnelSetupRace(error), !ctx.channel.isActive {

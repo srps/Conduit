@@ -107,6 +107,7 @@ enum NoSignInScenarios {
         try await waitUntil { tunnel.capture.received.contains("\r\n\r\n") }
         let tunnel407 = tunnel.capture.received.hasPrefix("HTTP/1.1 407")
         tunnel.channel.close(promise: nil)
+        let firedByCONNECT = running.events("auth.sign_in_required").count
 
         let plain = try await send("GET http://signin.example.test/ HTTP/1.1\r\nHost: signin.example.test\r\n\r\n", to: running.port)
         try await waitUntil { plain.capture.received.contains("\r\n\r\n") }
@@ -122,7 +123,8 @@ enum NoSignInScenarios {
             .init("the CONNECT client got 407, not 502", tunnel407),
             .init("the plain request got the upstream's 407", plain407),
             .init("no request carried Proxy-Authorization", running.upstream.credentialedHeadCount == 0),
-            .init("auth.sign_in_required fired once for the burst", fired.count == 1),
+            .init("the CONNECT's 407 fired auth.sign_in_required", firedByCONNECT == 1),
+            .init("the plain 407 was held back as a repeat, not a second event", fired.count == 1),
             .init("the event names the mode and the way out", fired.first?.detail?.contains("mode=none suggest=kerberos_or_ntlm") == true),
         ])
     }

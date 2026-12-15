@@ -103,8 +103,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         ).flatMapError { [weak self] error in
             // Local refusals end here: another upstream would not help, and
             // after a VPN-transition sweep routing may have left the upstreams.
+            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
             if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) {
+                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
                 let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
                 return el.makeFailedFuture(error)
             }
@@ -128,8 +129,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         return attemptTunnel(target: target, authSource: authSource, forcedProxy: nil, on: clientLoop).flatMapError { [weak self] error -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
             // Local refusals end here: another upstream would not help, and
             // after a VPN-transition sweep routing may have left the upstreams.
+            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
             if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) {
+                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
                 let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
                 return el.makeFailedFuture(error)
             }
@@ -378,6 +380,7 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
                         // No handshake follows, so the permit goes back before the CONNECT is sent.
                         handler.finishAuthHandshake()
                         handler.authenticator = auth
+                        handler.lastAuthMethod = NoSignInAuthenticator.method
                         handler.writeRawConnect(authHeader: nil, context: capturedCtx)
                     }
                     return

@@ -3,6 +3,7 @@ import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
+import NIOEmbedded
 import NIOPosix
 import XCTest
 @testable import ProxyAuth
@@ -71,13 +72,56 @@ final class NoSignInModeTests: XCTestCase {
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "http://example.com/")
         let response = try await pool.exchange(head: head, body: nil).get()
         XCTAssertEqual(response.head.status, .proxyAuthenticationRequired)
-        _ = try await pool.exchange(head: head, body: nil).get()
+        let again = try await pool.exchange(head: head, body: nil).get()
+        XCTAssertEqual(again.head.status, .proxyAuthenticationRequired, "a 407 never marks the connection signed in")
 
         XCTAssertEqual(upstream.requests.count, 2)
         XCTAssertFalse(upstream.requests.joined().lowercased().contains("proxy-authorization"))
         XCTAssertEqual(signInEvents(events).count, 1, "repeats within a minute are counted, not emitted")
         pool.closeAll()
         try await upstream.close()
+    }
+
+    @RuntimeActor
+    func testA407OnCONNECTDoesNotFailOverToAnotherUpstream() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+        let first = try await RecordingUpstream.start(group: group, status: 407)
+        let second = try await RecordingUpstream.start(group: group, status: 407)
+        var config = noneConfig(port: first.port)
+        config.upstreams.append(UpstreamProxy(name: "Second", host: "127.0.0.1", port: second.port, priority: 1))
+        let events = NIOLockedValueBox<[RuntimeEvent]>([])
+        let auth = provider(config, events: events)
+        let pool = ConnectionPool(group: group, logger: DiscardingLogSink(), configProvider: { config }, authenticatorProvider: auth)
+        let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: auth, logger: DiscardingLogSink())
+
+        do {
+            _ = try await coordinator.connectUpstreamTunnel(target: "example.com:443").get()
+            XCTFail("a 407 must not open the tunnel")
+        } catch {
+            XCTAssertTrue(ConnectionPoolError.isUpstreamSignInRequest(error), "\(error)")
+        }
+        XCTAssertEqual(first.requests.count + second.requests.count, 1, "another upstream would hide that the proxy wants a sign-in")
+        XCTAssertEqual(pool.upstreamStatuses().map(\.consecutiveFailures).reduce(0, +), 0, "a passed-on 407 does not feed the breaker")
+        pool.closeAll()
+        try await first.close()
+        try await second.close()
+    }
+
+    func testASocketThatSignedInUnderAnotherModeIsNotReusedUnderNone() {
+        let connection = PooledUpstreamConnection(
+            proxy: UpstreamProxy(name: "Mock", host: "127.0.0.1", port: 3128, priority: 0), channel: EmbeddedChannel()
+        )
+        XCTAssertFalse(ConnectionPool.holdsAnotherSignIn(connection, under: .none), "a fresh socket holds no sign-in")
+        connection.markAuthenticated(authMethod: "NTLM")
+        XCTAssertTrue(ConnectionPool.holdsAnotherSignIn(connection, under: .none))
+        XCTAssertFalse(ConnectionPool.holdsAnotherSignIn(connection, under: .ntlmv2))
+
+        let unsigned = PooledUpstreamConnection(
+            proxy: UpstreamProxy(name: "Mock", host: "127.0.0.1", port: 3128, priority: 0), channel: EmbeddedChannel()
+        )
+        unsigned.markAuthenticated(authMethod: NoSignInAuthenticator.method)
+        XCTAssertFalse(unsigned.authenticated, "a tunnel opened without credentials is not signed in")
+        XCTAssertFalse(ConnectionPool.holdsAnotherSignIn(unsigned, under: .none))
     }
 
     @RuntimeActor
