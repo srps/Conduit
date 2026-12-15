@@ -170,6 +170,10 @@ final class FirstRunSetupTests: XCTestCase {
 
         setup.authentication = .kerberos
         XCTAssertEqual(setup.composed().authMode, .systemNegotiated)
+
+        setup.authentication = .none
+        XCTAssertEqual(setup.composed().authMode, .none)
+        XCTAssertEqual(manualSetup { $0.authMode = .none }.authentication, .none, "a saved None reopens as None")
     }
 
     func testTheOptionsComposeOnlyTheirOwnSwitches() {
@@ -392,6 +396,19 @@ final class FirstRunSetupTests: XCTestCase {
         let failure = setup.diagnose(.proxyAuthenticationRequired, events: [])
         XCTAssertEqual(failure.stage, .authentication)
         XCTAssertTrue(failure.remedy.contains("kinit"))
+    }
+
+    func testA407UnderNoneSaysTheProxyWantsASignIn() {
+        var setup = manualSetup()
+        setup.authentication = .none
+        for failure in [
+            setup.diagnose(.proxyAuthenticationRequired, events: []),
+            setup.diagnose(.failed(code: -1), events: ["auth.sign_in_required"]),
+        ] {
+            XCTAssertEqual(failure.stage, .authentication)
+            XCTAssertTrue(failure.summary.contains("no credentials"), failure.summary)
+            XCTAssertTrue(failure.remedy.contains("Kerberos") && failure.remedy.contains("NTLM"), failure.remedy)
+        }
     }
 
     func testNTLMAuthenticationFailurePointsAtTheCredentials() {

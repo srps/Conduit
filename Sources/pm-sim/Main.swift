@@ -378,6 +378,8 @@ enum PMSim {
         "config-exact-persistence",
         "auth-identity-length",
         "security-boundaries",
+        "auth-none-no-sign-in",
+        "auth-none-407",
         "kerberos-service-ticket",
         "kerberos-fallback-flood",
         "kerberos-kdc-recovery",
@@ -659,6 +661,10 @@ enum PMSim {
             return [try AuthIdentityLengthScenario.run()]
         case "security-boundaries":
             return [try await SecurityScenarios.boundaries(verbose: verbose)]
+        case "auth-none-no-sign-in":
+            return [try await NoSignInScenarios.passes(verbose: verbose)]
+        case "auth-none-407":
+            return [try await NoSignInScenarios.signInRequired(verbose: verbose)]
         case "kerberos-service-ticket":
             return [try await KerberosScenarios.serviceTicketUnavailable(verbose: verbose)]
         case "kerberos-fallback-flood":

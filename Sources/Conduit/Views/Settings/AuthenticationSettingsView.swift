@@ -38,43 +38,53 @@ struct AuthenticationSettingsView: View {
                         }
                     }
                 }
+                if appState.config.authMode == .none {
+                    SettingsNote("Conduit sends no credentials. Only if your proxy does not ask you to sign in; if it does, the request gets the proxy's 407.")
+                }
             } header: {
                 Text("Authentication")
             }
 
-            Section {
-                credentialFields
-            } header: {
-                Text(appState.config.authMode == .systemNegotiated ? "NTLMv2 Fallback Credentials" : "NTLMv2 Credentials")
-            } footer: {
-                if appState.config.authMode == .systemNegotiated {
-                    SettingsNote("Used only when Kerberos fails. The Keychain is read at that moment, never eagerly.")
-                } else {
-                    SettingsNote("The password is stored as an NTLMv2 hash in the Keychain. Set it with Run Setup.")
-                }
+            if appState.config.authMode != .none {
+                credentialSections
             }
+        }
+    }
 
-            Section {
-                HStack(spacing: 8) {
-                    Button("Run Setup…") {
-                        appState.isShowingOnboarding = true
-                    }
-                    .help("Set or replace the stored password and pick up VPN DNS servers.")
-
-                    if appState.config.authMode == .ntlmv2 || appState.credentialManager.hasSavedCredentials(for: appState.config) {
-                        Button("Clear Saved Credentials") {
-                            appState.clearCredentials()
-                        }
-                    }
-                    Spacer()
-                }
-            } header: {
-                Text("Credentials")
-            } footer: {
-                SettingsNote(appState.credentialManager.hasSavedCredentials(for: appState.config)
-                    ? "Credentials for this profile are saved in the Keychain."
-                    : "No credentials are saved for this profile.")
+    @ViewBuilder
+    private var credentialSections: some View {
+        Section {
+            credentialFields
+        } header: {
+            Text(appState.config.authMode == .systemNegotiated ? "NTLMv2 Fallback Credentials" : "NTLMv2 Credentials")
+        } footer: {
+            if appState.config.authMode == .systemNegotiated {
+                SettingsNote("Used only when Kerberos fails. The Keychain is read at that moment, never eagerly.")
+            } else {
+                SettingsNote("The password is stored as an NTLMv2 hash in the Keychain. Set it with Run Setup.")
             }
+        }
+
+        Section {
+            HStack(spacing: 8) {
+                Button("Run Setup…") {
+                    appState.isShowingOnboarding = true
+                }
+                .help("Set or replace the stored password and pick up VPN DNS servers.")
+
+                if appState.config.authMode == .ntlmv2 || appState.credentialManager.hasSavedCredentials(for: appState.config) {
+                    Button("Clear Saved Credentials") {
+                        appState.clearCredentials()
+                    }
+                }
+                Spacer()
+            }
+        } header: {
+            Text("Credentials")
+        } footer: {
+            SettingsNote(appState.credentialManager.hasSavedCredentials(for: appState.config)
+                ? "Credentials for this profile are saved in the Keychain."
+                : "No credentials are saved for this profile.")
         }
     }
 

@@ -2,7 +2,7 @@
 
 - Date: 2026-12-15
 - Decision: accepted (owner, 2026-12-15, #389)
-- Implementation: partial
+- Implementation: implemented
 - Validation: pending
 - Supersedes: none
 - Superseded by: none
@@ -30,12 +30,14 @@ Two choices in the request are product decisions rather than code details: when 
    - Launch at login stays on by default on a first run.
    - [`agent-setup.md`](../agent-setup.md) keeps verifying with `curl -x`, `snapshot.json` and `events.ndjson`, because the installed app does not serve `pmctl`.
    - The NTLM password sheet stays as it is; folding it into the setup is later work.
-   - Conduit gets a real `none` sign-in mode, which sends no credentials, and the setup offers it. It is implemented in a follow-up PR, which updates this record.
+   - Conduit gets a real `none` sign-in mode, which sends no credentials, and the setup offers it. It is implemented in a follow-up PR, which updates this record (item 8).
    - The setup shows the privileged helper only while **Point macOS at Conduit** is on. The [quick start](../quick-start.md) and [agent setup](../agent-setup.md) say when the helper is needed, and the app bundle carries `uninstall-helper.sh` beside `install-helper.sh`.
+8. **The `none` sign-in mode (#NONE_PR).** `AuthenticationMode.none` sends no `Proxy-Authorization`, Negotiate or NTLM, and reads no Kerberos ticket or saved password. The setup offers it last, as **None**, with the note "Only if your proxy does not ask you to sign in."; Settings > Authentication offers it and hides the credential fields while it is chosen. When the upstream answers 407, Conduit passes it on: a plain request gets the upstream's 407 response, and a CONNECT is answered 407 instead of 502. Each 407 reports `auth.sign_in_required`, at most once a minute per upstream, suggesting Kerberos or NTLM. A health check that gets the 407 is unhealthy with HTTP 407. Because nothing is offered, the factory does not require the endpoint to be a configured upstream. The setup's test reads a 407 under None as the sign-in stage and points at Kerberos or NTLM.
+   - **Compatibility.** The configuration stores the mode as `"authMode": "none"`. Conduit 0.7.0 and earlier do not know that value, so they fail the whole load: the app starts nothing, keeps every byte of the file, records `config.load_rejected` and shows "Cannot load …/config.json. The configuration is not valid Conduit JSON. Repair the file and retry; no replacement configuration was applied. Restart Conduit after repairing the file." `pm-proxy`, `pm-dns` and `pm-tunnel` write the same event to stderr and exit. Importing such a file into 0.7.0 shows the same reason and leaves the current configuration unchanged. No data is lost, so there is no migration layer: to go back to 0.7.0, choose Kerberos or NTLM first, or set `authMode` in the file.
 
 ## Alternatives
 
-- **A "None" sign-in choice**, which the request listed. Conduit has no authentication mode that sends nothing: `systemNegotiated` sends its first Negotiate token with every CONNECT, so with no Kerberos ticket and no NTLM password the tunnel fails before an unauthenticated proxy is reached. Offering it would save a choice that cannot work. A real `none` mode is a configuration schema change for the owner to decide.
+- **A "None" sign-in choice**, which the request listed. Conduit has no authentication mode that sends nothing: `systemNegotiated` sends its first Negotiate token with every CONNECT, so with no Kerberos ticket and no NTLM password the tunnel fails before an unauthenticated proxy is reached. Offering it would save a choice that cannot work. A real `none` mode is a configuration schema change for the owner to decide. The owner chose one (item 7), and item 8 describes it.
 - **Offer the setup at every launch while nothing is configured.** The first version did this, because remembering a skip in the preferences file crosses the private editor's wire codec, its schema and its bounds (decisions 0018, 0024 and 0026). The owner chose to remember the skip; a separate app state file does it without touching that codec.
 - **Stop the other proxy for the user.** Conduit cannot know that the holder is the proxy being replaced, and stopping another program's service is outside what a user-mode app should do unasked.
 - **Choose a free port silently.** Apps and the system proxy already point at the old port, so a silent change would leave them pointing at nothing once the old proxy stops.
@@ -53,14 +55,16 @@ Two choices in the request are product decisions rather than code details: when 
 - No code path signals another process. The port check only connects to 127.0.0.1 and reads the process table (`SystemLocalPortInspector`).
 - A skipped setup writes nothing but its own record, and a relaunch after a skip does not open it: `FirstRunSetupHarnessTests`.
 - The test's Start is the saved Start, so the runtime runs what the files hold (decision 0037).
+- Under `none` no request carries `Proxy-Authorization`. A 407 reaches the client as 407 and fires `auth.sign_in_required`, and an upstream that needs no sign-in serves: `NoSignInModeTests`, and the pm-sim scenarios `auth-none-no-sign-in` and `auth-none-407`. The mode survives the configuration file and the private editor's frame: `NoSignInModeTests` and `PrivateConfigBridgeTests`.
 
 ## Implementation evidence
 
 - Flow model and diagnosis: [`FirstRunSetup.swift`](../../Sources/Conduit/App/FirstRunSetup.swift); controller: [`FirstRunSetupController.swift`](../../Sources/Conduit/App/FirstRunSetupController.swift); window: [`FirstRunSetupView.swift`](../../Sources/Conduit/Views/FirstRunSetupView.swift).
 - Checks and fakes: [`SetupProbes.swift`](../../Sources/PlatformMac/SetupProbes.swift), `FakeKerberosTicketCheck`, `FakeLocalPortInspector`, `FakeProxiedFetchProbe` and `FakeSetupStateStore` (the remembered close, behind `SetupStateStoring`) in [`PlatformFakes.swift`](../../Sources/PlatformMac/PlatformFakes.swift).
 - Tests: [`FirstRunSetupTests.swift`](../../Tests/ConduitTests/FirstRunSetupTests.swift) and [`FirstRunSetupHarnessTests.swift`](../../Tests/ConduitTests/FirstRunSetupHarnessTests.swift).
+- The `none` mode: `NoSignInAuthenticator` in [`ProxyAuthenticator.swift`](../../Sources/ProxyKernel/Abstractions/ProxyAuthenticator.swift), the factory in [`AuthenticatorFactory.swift`](../../Sources/ProxyAuth/AuthenticatorFactory.swift), the handshakes in [`ConnectionPool.swift`](../../Sources/ProxyKernel/Proxy/ConnectionPool.swift) and [`CONNECTHandler.swift`](../../Sources/ProxyKernel/Proxy/CONNECTHandler.swift); tests in [`NoSignInModeTests.swift`](../../Tests/ConduitTests/NoSignInModeTests.swift); scenarios in [`NoSignInScenarios.swift`](../../Sources/pm-sim/NoSignInScenarios.swift).
 
-Does not prove: the setup against a real Kerberos proxy, a TLS-inspecting network, or the installed app's first launch through Gatekeeper.
+Does not prove: `none` against a real proxy that needs no sign-in, the setup against a real Kerberos proxy, a TLS-inspecting network, or the installed app's first launch through Gatekeeper.
 
 ## Open questions
 

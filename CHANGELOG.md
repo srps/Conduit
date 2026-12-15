@@ -25,6 +25,15 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   scripts.
 - The app bundle carries `uninstall-helper.sh` beside `install-helper.sh`,
   in `Conduit.app/Contents/Resources`.
+- A **None** sign-in mode (`"authMode": "none"`, decision 0060) for a proxy
+  that asks for no sign-in. Conduit sends no credentials. If the upstream
+  answers 407, the client gets the 407 and `auth.sign_in_required` suggests
+  Kerberos or NTLM. The setup and Settings > Authentication offer it.
+  **Compatibility:** Conduit 0.7.0 and earlier do not know `none`, and they
+  refuse the whole file. The app starts nothing, keeps the file unchanged and
+  shows "Cannot load …/config.json. The configuration is not valid Conduit
+  JSON." An import into 0.7.0 is refused the same way. To downgrade, choose
+  Kerberos or NTLM first.
 
 ### Changed
 

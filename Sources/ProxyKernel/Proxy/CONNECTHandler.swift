@@ -373,6 +373,15 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         Task { @Sendable in
             do {
                 let auth = try provider(upstream)
+                if auth is NoSignInAuthenticator {
+                    eventLoop.execute {
+                        // No handshake follows, so the permit goes back before the CONNECT is sent.
+                        handler.finishAuthHandshake()
+                        handler.authenticator = auth
+                        handler.writeRawConnect(authHeader: nil, context: capturedCtx)
+                    }
+                    return
+                }
                 let token = try await AuthCredentialRetry.shared.initialToken(
                     from: auth, host: host, outageKey: upstream.endpoint,
                     logger: handler.logger, eventSink: handler.eventSink
@@ -428,6 +437,11 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
             return
         }
         cancelResponseTimeout()
+        if let none = authenticator as? NoSignInAuthenticator {
+            none.signInRequested(host: connection.proxy.endpoint)
+            fail(ConnectionPoolError.upstreamReturnedStatus(407, target: SensitiveValueSanitizer.observableTarget(target)), context: context)
+            return
+        }
 
         switch phase {
         case .awaitingChallenge:
@@ -474,13 +488,13 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         }
     }
 
-    private func writeRawConnect(authHeader: String, context: ChannelHandlerContext) {
+    private func writeRawConnect(authHeader: String?, context: ChannelHandlerContext) {
         // An auth callback that lands after the handshake ended (failed,
         // closed by a sweep) must not write or arm a timer.
         guard !completed, context.channel.isActive else { return }
         var request = "CONNECT \(target) HTTP/1.1\r\n"
         request += "Host: \(target)\r\n"
-        request += "Proxy-Authorization: \(authHeader)\r\n"
+        if let authHeader { request += "Proxy-Authorization: \(authHeader)\r\n" }
         request += "Proxy-Connection: Keep-Alive\r\n"
         request += "\r\n"
 

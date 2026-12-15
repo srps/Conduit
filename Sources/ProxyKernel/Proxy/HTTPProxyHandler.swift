@@ -593,7 +593,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                                 message: Self.tunnelFailureMessage(target: observableTarget, error: error)
                             )
                             self.onRequestCompleted(.failed(Self.upstreamPathFailureClass(error)), nil)
-                            self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
+                            let status: HTTPResponseStatus = ConnectionPoolError.isUpstreamSignInRequest(error) ? .proxyAuthenticationRequired : .badGateway
+                            self.writeError(status: status, message: error.displayDescription, context: ctx)
                             self.onConnectionClosed(infoID)
                             self.hintIfStrictModeTargetIsDirectlyReachable(target: target, error: error)
                         }

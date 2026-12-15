@@ -4,6 +4,8 @@ import Foundation
 package enum AuthenticationMode: String, Codable, CaseIterable, Identifiable {
     case ntlmv2
     case systemNegotiated
+    /// Sends no credentials; a 407 goes to the client as the upstream sent it (decision 0060).
+    case none
 
     package var id: String { rawValue }
 
@@ -13,6 +15,8 @@ package enum AuthenticationMode: String, Codable, CaseIterable, Identifiable {
             return "NTLMv2"
         case .systemNegotiated:
             return "System Negotiated"
+        case .none:
+            return "None"
         }
     }
 }

@@ -125,6 +125,17 @@ final class PrivateConfigBridgeTests: XCTestCase {
         XCTAssertEqual(restored.platform, platform)
     }
 
+    func testEveryAuthenticationModeSurvivesTheFrame() throws {
+        for mode in AuthenticationMode.allCases {
+            var config = richConfig()
+            config.authMode = mode
+            let frame = try PrivateConfigurationEncoder.encode(try makeRequest(config: config, platform: richPlatform(launchAtLogin: false)))
+            let decoded = try PrivateConfigurationDecoder.decode(try readOneByteAtATime(frame.bytes()))
+            let restored = try PrivateConfigurationBridge.makeValues(from: decoded, localLaunchAtLogin: false)
+            XCTAssertEqual(restored.config.authMode, mode)
+        }
+    }
+
     func testFractionalDurationsSurviveWithoutLegacyTruncation() throws {
         let config = richConfig()
         let restored = try PrivateConfigurationBridge.makeValues(

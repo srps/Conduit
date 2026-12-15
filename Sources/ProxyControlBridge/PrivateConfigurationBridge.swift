@@ -441,6 +441,7 @@ package enum PrivateConfigurationBridge {
         switch mode {
         case .ntlmv2: .ntlmv2
         case .systemNegotiated: .systemNegotiated
+        case .none: .none
         }
     }
 
@@ -448,6 +449,7 @@ package enum PrivateConfigurationBridge {
         switch mode {
         case .ntlmv2: .ntlmv2
         case .systemNegotiated: .systemNegotiated
+        case .none: .none
         }
     }
 

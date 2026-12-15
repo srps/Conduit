@@ -422,6 +422,8 @@ struct OverviewView: View {
                 return ("Kerberos", Color(nsColor: .systemPurple), "Configured Kerberos; no handshake observed yet.")
             case .ntlmv2:
                 return ("NTLMv2", Color(nsColor: .systemOrange), "Configured NTLMv2; no handshake observed yet.")
+            case .none:
+                return ("None", Color(nsColor: .secondaryLabelColor), "Configured to send no credentials.")
             }
         }
     }

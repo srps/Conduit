@@ -224,6 +224,7 @@ struct FirstRunSetupView: View {
             Picker("Sign-in", selection: $setup.flow.authentication) {
                 Text("Kerberos (recommended)").tag(FirstRunSetup.Authentication.kerberos)
                 Text("NTLM with user name and password").tag(FirstRunSetup.Authentication.ntlm)
+                Text("None").tag(FirstRunSetup.Authentication.none)
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -232,6 +233,7 @@ struct FirstRunSetupView: View {
             switch flow.authentication {
             case .kerberos: kerberos
             case .ntlm: ntlm
+            case .none: note("Only if your proxy does not ask you to sign in.")
             }
             problems
         }
@@ -586,6 +588,7 @@ struct FirstRunSetupView: View {
         switch authentication {
         case .kerberos: "Kerberos"
         case .ntlm: username.isEmpty ? "NTLM" : "NTLM as \(username)"
+        case .none: "None"
         }
     }
 

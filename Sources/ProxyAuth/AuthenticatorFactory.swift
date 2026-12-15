@@ -54,6 +54,9 @@ import ProxyKernel
 /// read. A 407 on the NTLM authenticate leg asks the provider to drop what
 /// it cached (`auth.credentials_dropped` when it did).
 ///
+/// `AuthenticationMode.none` returns a `NoSignInAuthenticator` for any endpoint; each 407 it passes on goes to `eventSink` as
+/// `auth.sign_in_required`, through a third `RuntimeEventRepeatGate`.
+///
 /// `kerberosTokenProvider` and `now` are test seams.
 package func credentialBasedAuthenticatorProvider(
     configProvider: @escaping @Sendable () -> ProxyConfig,
@@ -66,9 +69,18 @@ package func credentialBasedAuthenticatorProvider(
 ) -> @Sendable (UpstreamProxy) throws -> ProxyAuthenticator {
     let failureGate = RuntimeEventRepeatGate(now: now)
     let unavailableGate = RuntimeEventRepeatGate(now: now)
+    let signInGate = RuntimeEventRepeatGate(now: now)
     let kdcRecovery = kerberosTicketRecovery.map { KerberosKDCRecovery(recoverer: $0, now: now) }
     return { destination in
         let config = configProvider()
+        // Nothing is sent, so there is no credential to keep from an endpoint the user did not enter.
+        if config.authMode == .none {
+            return NoSignInAuthenticator { endpoint in
+                guard let suppressed = signInGate.admit(host: endpoint, reason: "none") else { return }
+                eventSink?(RuntimeEvent(kind: .auth, event: "auth.sign_in_required",
+                                        detail: "host=\(endpoint) mode=none suggest=kerberos_or_ntlm suppressed=\(suppressed)"))
+            }
+        }
         guard let upstream = config.enabledUpstreams.first(where: {
             $0.host.caseInsensitiveCompare(destination.host) == .orderedSame
                 && $0.port == destination.port
@@ -88,6 +100,8 @@ package func credentialBasedAuthenticatorProvider(
                                     detail: "host=\(host) reason=rejected"))
         }
         switch config.authMode {
+        case .none:
+            preconditionFailure("AuthenticationMode.none returns before the trust check; see the top of this closure.")
         case .systemNegotiated:
             return NegotiateAuthenticator(
                 kerberos: KerberosAuthenticator(tokenProvider: kerberosTokenProvider?()
