@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
 import PlatformMac
 import ProxyKernel
 
@@ -41,8 +42,15 @@ extension RuntimeHost {
     func applyPendingSplitDNSDetection() {
         defer { requestVPNDNSOverrideRun(pollStatus: false) }
         applyTrustedNetworkSources()
-        guard let pending = splitDNSDetection.take() else { return }
-        applyNetworkResolver(pending.network)
+        // Read before the take: every read up to this number delivered its reading before it was counted.
+        let landed = networkReadsLanded.withLockedValue { $0 }
+        let pending = splitDNSDetection.take()
+        if let pending { applyNetworkResolver(pending.network) }
+        if let mark = networkTrustHoldMark.withLockedValue({ $0 }), landed > mark {
+            networkTrustHoldMark.withLockedValue { $0 = nil }
+            orchestrator.restoreNetworkTrust()
+        }
+        guard let pending else { return }
         // Not following, the observer reads only the network's DNS, so its failures are not split DNS's.
         for change in pending.store {
             switch change {
@@ -64,6 +72,23 @@ extension RuntimeHost {
             return
         }
         applyDetectedSet(set)
+    }
+
+    /// Decision 0061: withholds the trusted-network match until a reading of the network's DNS that begins after this
+    /// lands, and asks the observer for one. While the observer is stopped it holds nothing: there is no network to
+    /// trust, and its start reads the store afresh.
+    func withholdNetworkTrust(_ reason: VPNReconcileReason) {
+        if splitDNSDetectionRunning {
+            networkTrustHoldMark.withLockedValue { $0 = pushedResolverObserver.readsBegun }
+            orchestrator.withholdNetworkTrust(reason)
+        }
+        pushedResolverObserver.requestReconcile(reason)
+    }
+
+    /// A read ended. While a hold waits, applies what it read, which ends the hold when the read began after it.
+    func networkReadLanded() {
+        guard networkTrustHoldMark.withLockedValue({ $0 }) != nil else { return }
+        applyPendingSplitDNSDetection()
     }
 
     /// Reads the configuration profile's trusted networks and Cisco Secure Client's again (decision 0058), at the

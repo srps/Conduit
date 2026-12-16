@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import NIOConcurrencyHelpers
+import NIOCore
 
 /// Decides whether the network the Mac is on is trusted to answer the proxies' names (decision 0058), and owns what
 /// that decision waits on: the pinned HTTPS probes (item 9) and the trust prompt's one test query (item 11).
@@ -15,6 +16,9 @@ final class NetworkTrustCoordinator {
     /// The forwarder's claim on the prompt's one test query per network change. Written by `evaluate`, a network change
     /// and the forwarder's claim.
     let suggestionGate = NIOLockedValueBox<TrustSuggestionGate>(TrustSuggestionGate())
+    /// What the forwarder waits on while the match is withheld (decision 0061). Moved only by `withhold`, `restore` and
+    /// the hold's expiry.
+    let hold = NetworkTrustHold()
 
     /// The snapshot's view changed. Set once by the orchestrator.
     var onDisplayChange: (NetworkTrustDisplay) -> Void = { _ in }
@@ -22,6 +26,8 @@ final class NetworkTrustCoordinator {
     private let prober: any TrustedNetworkProbing
     private let eventLog: RuntimeEventLog
     private let logger: any LogSink
+    private let holdWait: TimeAmount
+    private let sleep: @Sendable (TimeAmount) async throws -> Void
 
     private(set) var network = NetworkFingerprint.none
     private(set) var managed = ManagedTrustedNetworks.none
@@ -40,11 +46,21 @@ final class NetworkTrustCoordinator {
     private var suggestionRaised = false
     private var evaluation = NetworkTrustEvaluation.none
     private var display = NetworkTrustDisplay.none
+    /// Why the match is withheld, and the entry it withheld, from the first `withhold` until `restore`.
+    private var holdReason: VPNReconcileReason?
+    private var holdNetwork = "none"
+    private var holdExpiry: Task<Void, Never>?
 
-    init(prober: any TrustedNetworkProbing, eventLog: RuntimeEventLog, logger: any LogSink) {
+    init(
+        prober: any TrustedNetworkProbing, eventLog: RuntimeEventLog, logger: any LogSink,
+        holdWait: TimeAmount = NetworkTrustHold.freshReadingWait,
+        sleep: @escaping @Sendable (TimeAmount) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64(max(0, $0.nanoseconds))) }
+    ) {
         self.prober = prober
         self.eventLog = eventLog
         self.logger = logger
+        self.holdWait = holdWait
+        self.sleep = sleep
     }
 
     var state: NetworkTrustState { stateBox.withLockedValue { $0 } }
@@ -105,6 +121,67 @@ final class NetworkTrustCoordinator {
         evaluate()
     }
 
+    // MARK: - Hold (decision 0061)
+
+    /// The Mac woke or the path moved, and a reading of the network's DNS was asked for. Until `restore`, the match is
+    /// not used and the prompt sends no test query. Each call restarts the wait, so a path burst waits from its last change.
+    func withhold(reason: VPNReconcileReason) {
+        let generation = hold.withhold()
+        if holdReason == nil {
+            holdReason = reason
+            holdNetwork = state.match?.network.eventName ?? "none"
+            refreshSuggestionEligibility()
+            reportHold("dns.network_trust_withheld", reason: reason, network: holdNetwork, level: .info,
+                       what: "withheld until a fresh reading of this network's DNS lands")
+        }
+        let first = holdReason ?? reason, network = holdNetwork
+        holdExpiry?.cancel()
+        holdExpiry = Task.detached { [weak self, hold, sleep, holdWait] in
+            do {
+                try await sleep(holdWait)
+            } catch {
+                // Cancelled: a restore or a later withhold owns the hold now.
+                return
+            }
+            guard hold.expire(generation) else { return }
+            await self?.reportHoldExpired(reason: first, network: network)
+        }
+    }
+
+    /// A reading of the network's DNS taken after the last `withhold` has been applied, so the match is the network's own.
+    func restore() {
+        guard let reason = holdReason else { return }
+        holdReason = nil
+        holdExpiry?.cancel()
+        holdExpiry = nil
+        refreshSuggestionEligibility()
+        hold.open()
+        reportHold("dns.network_trust_restored", reason: reason, network: state.match?.network.eventName ?? "none", level: .info,
+                   what: "evaluated on a fresh reading of this network's DNS")
+    }
+
+    private func reportHoldExpired(reason: VPNReconcileReason, network: String) {
+        let waited = holdWait.nanoseconds / 1_000_000
+        reportHold(
+            "dns.network_trust_hold_expired", reason: reason, network: network, level: .warning,
+            what: "still withheld: no fresh reading of this network's DNS landed within \(waited) ms, "
+                + "so lookups go on as on an untrusted network until one does",
+            extra: " waited_ms=\(waited)"
+        )
+    }
+
+    private func reportHold(
+        _ event: String, reason: VPNReconcileReason, network: String, level: LogLevel, what: String, extra: String = ""
+    ) {
+        eventLog.append(RuntimeEvent(kind: .routing, event: event, detail: "reason=\(reason.rawValue) network=\(network)\(extra)"))
+        logger.log(level, "DNS: the trusted-network match is \(what) (\(reason.rawValue)).", category: .network)
+    }
+
+    private func refreshSuggestionEligibility() {
+        let eligibility = suggestionEligibility()
+        suggestionGate.withLockedValue { $0.eligibility = eligibility }
+    }
+
     // MARK: - Evaluation
 
     private func evaluate() {
@@ -151,11 +228,13 @@ final class NetworkTrustCoordinator {
     }
 
     /// Whether a refused credential host may send the prompt's test query now (decision 0058 item 11). Only on a
-    /// network with a fingerprint that no entry trusts and none is still probing. The dismissed list and a profile that
+    /// network with a fingerprint that no entry trusts and none is still probing, outside a hold (decision 0061). The dismissed list and a profile that
     /// forbids the user's entries suppress it. The gate checks the refused name against the network's domains, unless
     /// Cisco Secure Client's unpinned entry already vouches for the network.
     private func suggestionEligibility() -> TrustSuggestionEligibility {
-        guard evaluation.match == nil, evaluation.probesDue.isEmpty, !network.servers.isEmpty else { return .ineligible }
+        guard holdReason == nil, evaluation.match == nil, evaluation.probesDue.isEmpty, !network.servers.isEmpty else {
+            return .ineligible
+        }
         if !managed.allowsUserEntries || dismissed.contains(where: network.isSameNetwork) { return .suppressed }
         return .eligible(network: network, vouched: evaluation.importedUnpinnedMatch)
     }

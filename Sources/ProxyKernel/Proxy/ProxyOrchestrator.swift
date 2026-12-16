@@ -786,6 +786,19 @@ package final class ProxyOrchestrator {
 
     package var managedTrustedNetworks: ManagedTrustedNetworks { networkTrustCoordinator.managed }
 
+    /// Decision 0061: the host asked for a reading of the network's DNS after a wake or a path change; until it lands
+    /// (`restoreNetworkTrust`) the trusted-network match is not used.
+    package func withholdNetworkTrust(_ reason: VPNReconcileReason) {
+        networkTrustCoordinator.withhold(reason: reason)
+    }
+
+    /// A reading taken after the last `withholdNetworkTrust` has been applied.
+    package func restoreNetworkTrust() {
+        networkTrustCoordinator.restore()
+    }
+
+    package var networkTrustHold: NetworkTrustHold { networkTrustCoordinator.hold }
+
     package var networkResolverServers: [String] {
         networkTrustCoordinator.state.network.servers
     }
@@ -1339,6 +1352,7 @@ package final class ProxyOrchestrator {
         configProvider: { [configBox] in configBox.current },
         splitDNSProvider: { [splitDNSBox] in splitDNSBox.withLockedValue { $0.table } },
         networkResolverProvider: { [box = networkTrustCoordinator.stateBox] in box.withLockedValue { $0 } },
+        networkTrustHold: networkTrustCoordinator.hold,
         trustSuggestion: TrustSuggestionHooks(
             claim: { [gate = networkTrustCoordinator.suggestionGate] name in gate.withLockedValue { $0.claim(for: name) } },
             report: { [weak self] generation, result in
@@ -1532,7 +1546,10 @@ package final class ProxyOrchestrator {
         trustProbe: any TrustedNetworkProbing = UnavailableTrustedNetworkProbe()
     ) {
         self.dnsForwarderTuning = dnsForwarderTuning
-        self.networkTrustCoordinator = NetworkTrustCoordinator(prober: trustProbe, eventLog: eventLog, logger: logger)
+        self.networkTrustCoordinator = NetworkTrustCoordinator(
+            prober: trustProbe, eventLog: eventLog, logger: logger,
+            holdWait: dnsForwarderTuning.networkTrustHoldWait, sleep: dnsForwarderTuning.sleep
+        )
         self.reprobeInterval = directReprobeInterval
         self.flapClock = flapClock
         self.connectivityProbe = connectivityProbe
@@ -2896,6 +2913,13 @@ package final class ProxyOrchestrator {
             }
         }
         reconcileConnectivityMonitors(for: snapshot.directModeCause)
+    }
+
+    /// Whether `invalidateNetworkPath(path)` would act, so the host can withhold the trusted match before its transports
+    /// reset opens decision 0058 item 12's window (decision 0061).
+    package func networkPathChangeIsMaterial(_ path: NetworkPathState) -> Bool {
+        guard let previous = networkPathSeen else { return true }
+        return !path.changedFields(from: previous).isEmpty
     }
 
     /// Tier C leading edge (#198), for every path update as it arrives, before

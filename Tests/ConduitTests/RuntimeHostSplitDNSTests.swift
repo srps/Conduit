@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import NIOCore
 import NIOPosix
 import XCTest
 import ConduitShared
@@ -74,6 +75,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         primed: PushedResolverReading? = nil,
         silentDoH: Bool = false,
         instantPathSettle: Bool = false,
+        trustHoldWait: TimeAmount? = nil,
         configure: (inout ProxyConfig) -> Void = { _ in }
     ) async throws -> Running {
         let group = MultiThreadedEventLoopGroup.singleton
@@ -101,6 +103,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         self.harness = harness
         var tuning = SplitDNSProbe.tuning(["192.0.2.53": corp.port, "192.0.2.54": manual.port, "192.0.2.1": network.port])
         tuning.dohRequestTimeout = 0.3
+        if let trustHoldWait { tuning.networkTrustHoldWait = trustHoldWait }
         harness.dnsForwarderTuning = tuning
         harness.pushedResolvers.primedReading = primed
         if instantPathSettle { harness.networkPathSettle = NetworkPathSettle(interval: .zero) { _ in } }
@@ -232,6 +235,100 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         ])
     }
 
+    /// Decision 0061, with trust-first-after-wake on: after a wake a public name waits for the wake's own reading of the
+    /// network's DNS instead of going to the server the stale match names. The reading finds the same office, so the
+    /// match stands and the name is asked of it first.
+    @RuntimeActor func testAfterAWakeNoNameGoesToTheNetworkBeforeTheWakesReadingLandsAndTrustReturnsWhenItMatches() async throws {
+        let running = try await startTrustedOfficeAfterWake()
+        let port = running.port
+        let lookup = Task { try await SplitDNSProbe.resolve("www.example.com", port: port) }
+        try await waitForAWaitingLookup(running)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(running.network.totalQueries, 0, "no query reaches the network's server before its fresh reading")
+        XCTAssertEqual(running.doh.requestCount(), 0, "the lookup waits rather than going on untrusted")
+
+        running.harness.pushedResolvers.completeHeldRead(nil)
+        let answer = try await lookup.value
+        await running.host.deliveries.drain()
+
+        XCTAssertEqual(answer, networkIP, "the unchanged reading keeps the match, so the office is asked first")
+        XCTAssertEqual(running.network.queryCount("www.example.com"), 1)
+        XCTAssertEqual(running.doh.requestCount(), 0)
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
+        XCTAssertEqual(running.events("dns.network_trust_restored"), ["reason=system_wake network=Office"])
+        XCTAssertEqual(running.events("dns.trusted_network_changed").count, 1, "the match itself never changed")
+    }
+
+    /// The wake's reading finds another network: the match goes, and the office's server is never asked.
+    @RuntimeActor func testAfterAWakeOnAnotherNetworkTheOldNetworksServerIsNeverAsked() async throws {
+        let running = try await startTrustedOfficeAfterWake()
+        let port = running.port
+        let lookup = Task { try await SplitDNSProbe.resolve("www.example.com", port: port) }
+        try await waitForAWaitingLookup(running)
+
+        running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(network: NetworkResolver(
+            serviceID: "wifi", interface: "en0", servers: ["198.51.100.1"], domains: []
+        )))
+        let answer = try await lookup.value
+        await running.host.deliveries.drain()
+
+        XCTAssertEqual(answer, publicIP, "untrusted, the public name took DoH")
+        XCTAssertEqual(running.network.totalQueries, 0, "the previous network's server was never asked")
+        XCTAssertNil(running.host.orchestrator.networkTrust.match)
+        XCTAssertEqual(running.events("dns.network_trust_restored"), ["reason=system_wake network=none"])
+    }
+
+    /// No reading within the bound: the hold expires and fails closed, so lookups go on untrusted without waiting, never
+    /// on the stale match, until the reading lands and restores it.
+    @RuntimeActor func testAHoldWithNoReadingExpiresUntrustedAndTheReadingRestoresTrustLater() async throws {
+        let running = try await startTrustedOfficeAfterWake(trustHoldWait: .milliseconds(100))
+        for _ in 0..<200 where running.events("dns.network_trust_hold_expired").isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(running.events("dns.network_trust_hold_expired"), ["reason=system_wake network=Office waited_ms=100"])
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .expired)
+
+        let expired = try await SplitDNSProbe.resolve("expired.example.com", port: running.port)
+        XCTAssertEqual(expired, publicIP, "past the bound the stale match is not used")
+        XCTAssertEqual(running.network.totalQueries, 0)
+
+        running.harness.pushedResolvers.completeHeldRead(nil)
+        await running.host.deliveries.drain()
+        let restored = try await SplitDNSProbe.resolve("restored.example.com", port: running.port)
+
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
+        XCTAssertEqual(restored, networkIP, "the reading restored the match within the wake's window")
+        XCTAssertEqual(running.network.queryCount("restored.example.com"), 1)
+        XCTAssertEqual(running.events("dns.network_trust_restored"), ["reason=system_wake network=Office"])
+    }
+
+    @RuntimeActor private func waitForAWaitingLookup(_ running: Running) async throws {
+        for _ in 0..<500 where running.host.orchestrator.networkTrustHold.waiterCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.waiterCount, 1, "the lookup waits on the hold")
+    }
+
+    /// A host trusted by the office network with trust-first-after-wake on, just woken, the wake's reading held.
+    @RuntimeActor private func startTrustedOfficeAfterWake(trustHoldWait: TimeAmount? = nil) async throws -> Running {
+        let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
+        let running = try await start(primed: PushedResolverReading(network: office), trustHoldWait: trustHoldWait) {
+            $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
+            $0.dns.trustedNetworkDNSFirstAfterWake = true
+        }
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office", "precondition: trusted")
+        running.harness.pushedResolvers.holdsRequestedReads = true
+
+        running.harness.wake.emitWake()
+        await running.host.deliveries.drain()
+
+        XCTAssertTrue(running.harness.pushedResolvers.hasHeldRead, "the wake asked for a reading")
+        XCTAssertEqual(running.events("dns.network_trust_withheld"), ["reason=system_wake network=Office"])
+        XCTAssertTrue(running.events("dns.transports_reset").contains { $0.contains("source=system_wake") }, "the window is open")
+        return running
+    }
+
     /// A settled path change asks the observer for a reading too, and a network it finds is matched afresh.
     @RuntimeActor func testASettledPathChangeReadsTheNetworkAndMatchesItAfresh() async throws {
         let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
@@ -253,6 +350,9 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
 
         XCTAssertEqual(running.harness.pushedResolvers.reconcileRequests.last, .networkPath)
         XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office")
+        XCTAssertEqual(running.events("dns.network_trust_withheld").first, "reason=network_path network=none")
+        XCTAssertEqual(running.events("dns.network_trust_restored").last, "reason=network_path network=Office")
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
     }
 
     /// The real observer delivers only a reading that differs from the last, so turning following back on must

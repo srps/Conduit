@@ -2916,7 +2916,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
 
         // One synchronous turn: no delivery has run yet.
         for _ in 0..<100 { harness.wake.emitWake() }
-        XCTAssertEqual(host.deliveries.inFlightCount, 3, "one tracked delivery per repair, not one per wake")
+        XCTAssertEqual(host.deliveries.inFlightCount, 4, "one tracked delivery per repair, the trusted-network hold included, not one per wake")
         await host.deliveries.drain()
         XCTAssertEqual(kernelWakes(host), 1, "the burst ran the kernel's wake path once")
 
@@ -2929,11 +2929,11 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertTrue(harness.listings.isHoldingOne, "the DNS pass is held")
         XCTAssertEqual(kernelWakes(host), 2, "the kernel's wake path ran while the DNS pass was held")
 
-        // A burst while the DNS pass is held starts at most one delivery for each of the other two repairs and none for DNS, and the
+        // A burst while the DNS pass is held starts at most one delivery for each of the other three repairs and none for DNS, and the
         // quit admitted in the same turn drops whatever runs after it.
         let before = host.deliveries.inFlightCount
         for _ in 0..<100 { harness.wake.emitWake() }
-        XCTAssertLessThanOrEqual(host.deliveries.inFlightCount - before, 2, "no delivery for the held DNS repair, at most one for each other")
+        XCTAssertLessThanOrEqual(host.deliveries.inFlightCount - before, 3, "no delivery for the held DNS repair, at most one for each other")
         let quit = host.admitQuit(until: nil, flushing: .none)
         harness.listings.release()
         await quit.value
