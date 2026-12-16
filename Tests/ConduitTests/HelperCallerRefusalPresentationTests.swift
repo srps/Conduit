@@ -45,7 +45,11 @@ final class HelperCallerRefusalPresentationTests: XCTestCase {
         let remedy = HelperStatusPresentation.remediation(for: status) ?? ""
         XCTAssertTrue(remedy.contains("Reinstalling pins it to this build"), remedy)
         XCTAssertTrue(remedy.contains(pinMessage), "the helper's own explanation must reach the user: \(remedy)")
-        XCTAssertEqual(HelperStatusPresentation.label(for: status), "Installed, but not accepting this build")
+        XCTAssertEqual(HelperStatusPresentation.label(for: status), "Installed for a different build")
+        XCTAssertEqual(HelperStatusPresentation.privilegeHint(for: status), "(helper refuses this build)")
+        XCTAssertTrue(HelperStatusPresentation.hintBanner(for: status).contains("installed for a different build"))
+        let unspoken = HelperStatusPresentation.remediation(for: .callerNotAccepted(message: "")) ?? ""
+        XCTAssertFalse(unspoken.contains("The helper said"), "no empty quote when the wire carried no message: \(unspoken)")
     }
 
     /// A ping that ran out of time proves nothing is broken (#197): no

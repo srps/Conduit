@@ -414,7 +414,7 @@ enum HelperStatusPresentation {
         case .busy: return "Installed, busy; checking again"
         case .waitingForConsoleUser: return "Installed, waiting for a login session"
         case .unauthorized: return "Installed, but refusing this user"
-        case .callerNotAccepted: return "Installed, but not accepting this build"
+        case .callerNotAccepted: return "Installed for a different build"
         case .updateAvailable: return "Installed, update available"
         }
     }
@@ -453,8 +453,9 @@ enum HelperStatusPresentation {
     static func remediation(for status: HelperToolPrivilegeClient.Status) -> String? {
         switch status {
         case .callerNotAccepted(let message):
-            return "The helper only accepts Conduit builds signed like the one it was installed from. "
-                + "Reinstalling pins it to this build. The helper said: \(message)"
+            let remedy = "The helper only accepts Conduit builds signed like the one it was installed from, so it refuses every "
+                + "system DNS, proxy and relay change this build asks for. Reinstalling pins it to this build."
+            return message.isEmpty ? remedy : remedy + " The helper said: \(message)"
         case .busy:
             return busyNote
         case .updateAvailable:
@@ -484,11 +485,20 @@ enum HelperStatusPresentation {
 
     /// "(via helper)" or "(requires admin)" after a toggle that needs root.
     static func privilegeHint(for status: HelperToolPrivilegeClient.Status, otherwise: String = "requires admin") -> String {
-        status.serves ? "(via helper)" : "(\(otherwise))"
+        if case .callerNotAccepted = status { return "(helper refuses this build)" }
+        return status.serves ? "(via helper)" : "(\(otherwise))"
+    }
+
+    /// The DNS and Tunnels banner, for a status where `suggestsInstall` holds.
+    static func hintBanner(for status: HelperToolPrivilegeClient.Status) -> String {
+        if case .callerNotAccepted = status {
+            return "The helper was installed for a different build and refuses this one. Reinstall it in General."
+        }
+        return "Install the privileged helper to avoid admin prompts for DNS and tunnel operations."
     }
 }
 
-/// Shown at the top of DNS and Tunnels when the helper is not installed.
+/// Shown at the top of DNS and Tunnels when the helper does not serve this build.
 struct HelperHintBanner: View {
     @EnvironmentObject private var appState: AppState
 
@@ -497,7 +507,7 @@ struct HelperHintBanner: View {
             Image(systemName: "info.circle")
                 .foregroundStyle(.blue)
                 .accessibilityHidden(true)
-            Text("Install the privileged helper to avoid admin prompts for DNS and tunnel operations.")
+            Text(HelperStatusPresentation.hintBanner(for: appState.helperStatus))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)

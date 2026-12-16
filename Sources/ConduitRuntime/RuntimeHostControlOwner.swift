@@ -158,6 +158,9 @@ extension RuntimeHost: ControlCommandOwner {
             modules: ControlModuleRevisions(proxy: proxy, dns: dns, tunnels: tunnels)
         )
         var kernel = orchestrator.snapshot
+        if let notApplied = systemDNSNotApplied, platformConfig.manageSystemDNS, kernel.dnsRunState == .running, kernel.dnsError == nil {
+            kernel.dnsError = notApplied.systemDNSError
+        }
         // The host's DNS health observation is a fact of the running forwarder: the kernel's run state stays authoritative, and an error
         // of the kernel's own wins. Projected before the stamp, so its change moves the presentation revision.
         if dnsRelayUnresponsive, kernel.dnsRunState == .running, kernel.dnsError == nil {

@@ -640,8 +640,9 @@ extension RuntimeHost {
         let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
         let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
         let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-        let systemDNSWasWritten = await platformWork.run { () -> Bool in
+        let (systemDNSWasWritten, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
             var written = false
+            var applyFailure: (any Error)?
             if platform.manageSystemDNS {
                 systemDNS.serialized {
                     guard !token.isSuperseded else { return }
@@ -655,12 +656,16 @@ extension RuntimeHost {
                             written = !systemDNS.hasSavedState()
                         }
                     } catch {
-                        logger.log(.warning, "Could not \(forwarderRunning ? "set" : "restore") system DNS (non-fatal): \(error.localizedDescription)", category: .system)
+                        if forwarderRunning {
+                            applyFailure = error
+                        } else {
+                            logger.log(.warning, "Could not restore system DNS (non-fatal): \(error.localizedDescription)", category: .system)
+                        }
                     }
                 }
             }
             // `applyProxySurfaces` wrote the split-DNS entry files only; the intercept files follow the forwarder here.
-            guard platform.manageDNSResolvers else { return written }
+            guard platform.manageDNSResolvers else { return (written, applyFailure) }
             resolvers.serialized {
                 guard !token.isSuperseded else { return }
                 do {
@@ -674,9 +679,10 @@ extension RuntimeHost {
                     logger.log(.warning, "Could not apply intercept resolver files (non-fatal): \(error.localizedDescription)", category: .system)
                 }
             }
-            return written
+            return (written, applyFailure)
         }
         if systemDNSWasWritten { surfaceWritten(.systemDNS) }
+        if forwarderRunning, systemDNSWasWritten || applyFailure != nil { recordSystemDNSApply(failure: applyFailure) }
         if let stop = current() { return stop }
         guard forwarderRunning else { return .failed }
         if platform.manageSystemDNS {

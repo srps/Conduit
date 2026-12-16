@@ -374,7 +374,8 @@ struct OverviewView: View {
         let host = runtime.bindings.dnsHost ?? ProxyConfig.dnsForwarderHost
         let port = runtime.bindings.dnsPort ?? appState.config.dnsForwarderPort
         if appState.platformConfig.manageSystemDNS {
-            return "\(host):53 via :\(port) · system DNS active"
+            // The row's error says why system DNS is not, or may not be, pointed here.
+            return runtime.dnsError == nil ? "\(host):53 via :\(port) · system DNS active" : "\(host):53 via :\(port)"
         }
         return "\(host):\(port) · \(MenuBarPresentation.compactCount(runtime.dnsQueryCount)) queries"
     }
