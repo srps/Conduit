@@ -54,3 +54,28 @@ package protocol FallbackDeferringAuthenticator: ProxyAuthenticator {
     /// downgrade as the primary's outage rather than as a recovery.
     func initialToken(for host: String, allowFallback: Bool) throws -> (token: String, usedFallback: Bool)
 }
+
+/// `AuthenticationMode.none`: the handshake handlers send no `Proxy-Authorization` and pass a 407 to the client. `signInRequested`
+/// reports each 407 they pass.
+package final class NoSignInAuthenticator: ProxyAuthenticator {
+    /// The auth method a connection records for an exchange made without credentials; it never marks the connection authenticated.
+    package static let method = "none"
+
+    package let scheme = NoSignInAuthenticator.method
+    private let onSignInRequested: @Sendable (String) -> Void
+
+    package init(onSignInRequested: @escaping @Sendable (String) -> Void) {
+        self.onSignInRequested = onSignInRequested
+    }
+
+    package struct NoCredentials: Error {}
+
+    package func initialToken(for host: String) throws -> String { throw NoCredentials() }
+    package func processChallenge(headerValues: [String], host: String) throws -> String? { nil }
+    package func canHandle(scheme: String) -> Bool { false }
+    package func reset() {}
+
+    package func signInRequested(host: String) {
+        onSignInRequested(host)
+    }
+}

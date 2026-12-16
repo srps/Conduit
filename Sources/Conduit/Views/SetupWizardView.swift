@@ -28,7 +28,7 @@ struct SetupWizardView: View {
 
             settingsRow("Auth Mode") {
                 Picker("", selection: $appState.config.authMode) {
-                    ForEach(AuthenticationMode.allCases) { mode in
+                    ForEach(AuthenticationMode.allCases.filter { $0 != .none }) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }

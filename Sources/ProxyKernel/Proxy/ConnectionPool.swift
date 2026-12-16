@@ -128,6 +128,12 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
         return false
     }
 
+    /// A 407 passed on under `AuthenticationMode.none`: the client hears 407, not 502.
+    package static func isUpstreamSignInRequest(_ error: Error) -> Bool {
+        if case .upstreamReturnedStatus(407, _)? = error as? ConnectionPoolError { return true }
+        return false
+    }
+
     /// The upstream answered, with a status or with bytes that did not frame: whatever else it says, it is not silence.
     package static func isUpstreamAnswer(_ error: Error) -> Bool {
         switch error as? ConnectionPoolError {
@@ -278,7 +284,7 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
 
     package func markAuthenticated(authMethod: String?) {
         metadata.withLockedValue { state in
-            state.authenticated = true
+            state.authenticated = authMethod != NoSignInAuthenticator.method
             if let authMethod {
                 state.authMethod = authMethod
             }
@@ -303,7 +309,7 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
     /// method it used is recorded either way, since that is what it used.
     fileprivate func markAuthenticated(since generation: UInt64, authMethod: String?) {
         metadata.withLockedValue { state in
-            if state.authGeneration == generation {
+            if state.authGeneration == generation, authMethod != NoSignInAuthenticator.method {
                 state.authenticated = true
             }
             if let authMethod {
@@ -676,7 +682,8 @@ package final class ConnectionPool: @unchecked Sendable {
             let elapsed = Int(Date().timeIntervalSince(start) * 1_000)
             let code = Int(response.head.status.code)
             let upstream = response.upstream.endpoint
-            if (200..<500).contains(code) {
+            // A 407 reaches here only under `AuthenticationMode.none`, which passes it on: the upstream wants a sign-in Conduit will not send.
+            if (200..<500).contains(code), code != 407 {
                 return .healthy(summary: "Healthy via \(upstream)", activeUpstream: upstream, responseTimeMS: elapsed)
             }
             return .unhealthy(.upstreamStatus(code: code, upstream: upstream), activeUpstream: upstream, responseTimeMS: elapsed)
@@ -810,6 +817,13 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
+    /// Under `AuthenticationMode.none` a socket that signed in under another mode is not reused: an upstream that binds the sign-in to
+    /// the connection, as NTLM does, would serve it as the old identity.
+    static func holdsAnotherSignIn(_ connection: PooledUpstreamConnection, under mode: AuthenticationMode) -> Bool {
+        guard mode == .none, let method = connection.snapshot.authMethod else { return false }
+        return method != NoSignInAuthenticator.method
+    }
+
     package func switchToNextUpstream() -> String? {
         let proxies = configProvider().enabledUpstreams
         guard !proxies.isEmpty else { return nil }
@@ -932,7 +946,7 @@ package final class ConnectionPool: @unchecked Sendable {
                 while let existing = idleConnections[proxy.id]?.popLast(preferring: preferredLoop) {
                     guard allConnections[existing.id] != nil else { continue }
                     if isConnectionExpired(existing, now: .now) || !existing.channel.isActive || existing.wasRetiredByVPNTransition
-                        || !namesCurrentEndpointLocked(existing.proxy) {
+                        || !namesCurrentEndpointLocked(existing.proxy) || Self.holdsAnotherSignIn(existing, under: config.authMode) {
                         retired.append(contentsOf: retireConnectionsLocked(ids: [existing.id]))
                         continue
                     }
@@ -1460,8 +1474,12 @@ package final class ConnectionPool: @unchecked Sendable {
     /// `origin`, which counts only across origins. A status the upstream answered with is an answer, so
     /// it clears the pending silences and then counts as the failure it was before. A local refusal counts nothing.
     /// Nothing counts when a breaker reset came after `attempt` started: the reset forgave the path it ran on.
+    /// A 407 passed on under `AuthenticationMode.none` counts nothing either: the upstream works, and opening the breaker would hide
+    /// that it wants a sign-in.
     private func recordExchangeError(_ error: Error, for attempt: UpstreamAttempt, origin: ExchangeOrigin) {
-        if ConnectionPoolError.isUpstreamResponseTimedOut(error) {
+        if ConnectionPoolError.isUpstreamSignInRequest(error) {
+            return
+        } else if ConnectionPoolError.isUpstreamResponseTimedOut(error) {
             recordSilence(for: attempt, origin: origin)
         } else if ConnectionPoolError.isUpstreamAnswer(error) {
             recordFailure(of: attempt, answered: true, origin: origin.description)
@@ -1907,6 +1925,8 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     private var streamedResponseEnded = false
     private var authenticator: ProxyAuthenticator?
     private var lastAuthMethod: String?
+    /// `AuthenticationMode.none`: a 407 is the client's response, not a challenge to answer.
+    private var passesChallenges = false
     private var authPermit: AuthHandshakePermit?
     private var backpressure: HTTPResponseBackpressureController?
     private var responseTimeoutTask: Scheduled<Void>?
@@ -2015,6 +2035,17 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             Task { @Sendable in
                 do {
                     let auth = try provider(upstream)
+                    if auth is NoSignInAuthenticator {
+                        eventLoop.execute {
+                            // No handshake follows, so the permit goes back before the request is sent.
+                            handler.finishAuthHandshake()
+                            handler.authenticator = auth
+                            handler.passesChallenges = true
+                            handler.lastAuthMethod = NoSignInAuthenticator.method
+                            handler.sendRequest(authHeader: nil, context: capturedCtx)
+                        }
+                        return
+                    }
                     let token = try await AuthCredentialRetry.shared.initialToken(
                         from: auth, host: host, outageKey: upstream.endpoint, eventSink: handler.eventSink
                     )
@@ -2035,7 +2066,10 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         switch part {
         case .head(let head):
             responseHead = head
-            if head.status == .proxyAuthenticationRequired {
+            if head.status == .proxyAuthenticationRequired, passesChallenges {
+                (authenticator as? NoSignInAuthenticator)?.signInRequested(host: connection.proxy.endpoint)
+            }
+            if head.status == .proxyAuthenticationRequired, !passesChallenges {
                 // The challenge cannot be answered before its body ends, so the body gets a deadline of its own.
                 resetResponseTimeout(context: context)
                 challengeHeaders = head.headers["Proxy-Authenticate"]
@@ -2043,7 +2077,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
                 finishAuthHandshake()
                 cancelResponseTimeout()
             }
-            if head.status != .proxyAuthenticationRequired, let clientChannel {
+            if head.status != .proxyAuthenticationRequired || passesChallenges, let clientChannel {
                 isStreaming = true
                 cancelResponseTimeout()
                 var clientHead = head
@@ -2173,7 +2207,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             return
         }
 
-        if head.status != .proxyAuthenticationRequired {
+        if head.status != .proxyAuthenticationRequired || passesChallenges {
             context.pipeline.removeHandler(self, promise: nil)
             succeedBuffered(
                 UpstreamExchangeResponse(

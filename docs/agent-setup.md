@@ -66,7 +66,7 @@ Conduit reads its configuration from `~/Library/Application Support/Conduit/conf
 | `upstreams[].name` | A label for the UI. May be empty. |
 | `upstreams[].host`, `port` | The proxy's host name or IP address, and its port. |
 | `upstreams[].enabled` | `false` keeps the entry but sends no traffic to it. |
-| `authMode` | `systemNegotiated` sends a Kerberos token from the user's ticket with each HTTPS request, falling back to NTLM with a saved password; with neither, requests fail. `ntlmv2` uses `username` and `domain` and a password saved in the app. |
+| `authMode` | `systemNegotiated` sends a Kerberos token from the user's ticket with each HTTPS request, falling back to NTLM with a saved password; with neither, requests fail. `ntlmv2` uses `username` and `domain` and a password saved in the app. `none` sends no credentials, for a proxy that asks for none; a `407` then reaches the client, and Conduit 0.7.0 and earlier refuse to load the file. |
 | `localHost`, `localPort` | Where Conduit listens. Keep `127.0.0.1` unless the user asks for gateway mode. |
 
 For a PAC file instead of a fixed proxy, leave `upstreams` empty and add `"pacURL": "http://pac.example.com/proxy.pac"` and `"pacRoutingEnabled": true`.

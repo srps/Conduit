@@ -24,6 +24,7 @@ struct FirstRunSetup: Equatable {
     enum Authentication: String, CaseIterable, Equatable {
         case kerberos
         case ntlm
+        case none
     }
 
     enum PortCheck: Equatable {
@@ -111,7 +112,11 @@ struct FirstRunSetup: Equatable {
         upstreamHost = first?.host ?? ""
         upstreamPort = String(first?.port ?? Self.defaultUpstreamPort)
         pacURL = pac
-        authentication = config.authMode == .ntlmv2 ? .ntlm : .kerberos
+        authentication = switch config.authMode {
+        case .ntlmv2: .ntlm
+        case .none: .none
+        case .systemNegotiated: .kerberos
+        }
         username = config.username
         domain = config.domain
         localPort = String(config.localPort == 0 ? Self.defaultLocalPort : config.localPort)
@@ -357,6 +362,8 @@ struct FirstRunSetup: Equatable {
             config.authMode = .ntlmv2
             config.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
             config.domain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .none:
+            config.authMode = .none
         }
         if let port = Self.port(localPort) { config.localPort = port }
         return config
@@ -408,6 +415,7 @@ extension FirstRunSetup {
     /// side of the tunnel.
     static let authenticationFailureEvents: Set<String> = [
         "auth.kerberos_failed", "auth.credentials_unavailable", "auth.credential_outage", "auth.upstream_not_trusted",
+        "auth.sign_in_required",
     ]
     static let pacFailureEvents: Set<String> = ["pac.refresh_failed"]
     static let upstreamFailureEvents: Set<String> = [
@@ -492,6 +500,12 @@ extension FirstRunSetup {
                 stage: .authentication,
                 summary: "The proxy asked for Kerberos, and this Mac has no Kerberos ticket.",
                 remedy: Self.kerberosTicketHint
+            )
+        case .none:
+            return SetupFailure(
+                stage: .authentication,
+                summary: "The proxy asked you to sign in, and Conduit is set to send no credentials.",
+                remedy: "Go back to Sign-in and choose Kerberos, or NTLM with your user name and password. Then test again."
             )
         case .kerberos:
             return SetupFailure(

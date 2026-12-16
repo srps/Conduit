@@ -573,7 +573,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             // Reported where it was decided; no DIRECT
                             // fallback, no upstream failure, no strict hint.
                             self.refuseLocally(error, context: ctx, infoID: infoID)
-                        } else if hasDirectFallback {
+                        } else if hasDirectFallback, !ConnectionPoolError.isUpstreamSignInRequest(error) {
                             self.logger.log(.warning, "CONNECT via upstream failed for \(SensitiveValueSanitizer.observableTarget(head.uri)), falling back to DIRECT (PAC chain includes DIRECT).", category: .proxy)
                             self.handleDirectConnect(head: head, target: target, infoID: infoID, context: ctx)
                         } else if Self.isBenignTunnelSetupRace(error), !ctx.channel.isActive {
@@ -593,7 +593,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                                 message: Self.tunnelFailureMessage(target: observableTarget, error: error)
                             )
                             self.onRequestCompleted(.failed(Self.upstreamPathFailureClass(error)), nil)
-                            self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
+                            let status: HTTPResponseStatus = ConnectionPoolError.isUpstreamSignInRequest(error) ? .proxyAuthenticationRequired : .badGateway
+                            self.writeError(status: status, message: error.displayDescription, context: ctx)
                             self.onConnectionClosed(infoID)
                             self.hintIfStrictModeTargetIsDirectlyReachable(target: target, error: error)
                         }

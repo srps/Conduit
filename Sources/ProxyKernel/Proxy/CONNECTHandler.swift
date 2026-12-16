@@ -103,8 +103,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         ).flatMapError { [weak self] error in
             // Local refusals end here: another upstream would not help, and
             // after a VPN-transition sweep routing may have left the upstreams.
+            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
             if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) {
+                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
                 let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
                 return el.makeFailedFuture(error)
             }
@@ -128,8 +129,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         return attemptTunnel(target: target, authSource: authSource, forcedProxy: nil, on: clientLoop).flatMapError { [weak self] error -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
             // Local refusals end here: another upstream would not help, and
             // after a VPN-transition sweep routing may have left the upstreams.
+            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
             if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) {
+                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
                 let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
                 return el.makeFailedFuture(error)
             }
@@ -373,6 +375,16 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         Task { @Sendable in
             do {
                 let auth = try provider(upstream)
+                if auth is NoSignInAuthenticator {
+                    eventLoop.execute {
+                        // No handshake follows, so the permit goes back before the CONNECT is sent.
+                        handler.finishAuthHandshake()
+                        handler.authenticator = auth
+                        handler.lastAuthMethod = NoSignInAuthenticator.method
+                        handler.writeRawConnect(authHeader: nil, context: capturedCtx)
+                    }
+                    return
+                }
                 let token = try await AuthCredentialRetry.shared.initialToken(
                     from: auth, host: host, outageKey: upstream.endpoint,
                     logger: handler.logger, eventSink: handler.eventSink
@@ -428,6 +440,11 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
             return
         }
         cancelResponseTimeout()
+        if let none = authenticator as? NoSignInAuthenticator {
+            none.signInRequested(host: connection.proxy.endpoint)
+            fail(ConnectionPoolError.upstreamReturnedStatus(407, target: SensitiveValueSanitizer.observableTarget(target)), context: context)
+            return
+        }
 
         switch phase {
         case .awaitingChallenge:
@@ -474,13 +491,13 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         }
     }
 
-    private func writeRawConnect(authHeader: String, context: ChannelHandlerContext) {
+    private func writeRawConnect(authHeader: String?, context: ChannelHandlerContext) {
         // An auth callback that lands after the handshake ended (failed,
         // closed by a sweep) must not write or arm a timer.
         guard !completed, context.channel.isActive else { return }
         var request = "CONNECT \(target) HTTP/1.1\r\n"
         request += "Host: \(target)\r\n"
-        request += "Proxy-Authorization: \(authHeader)\r\n"
+        if let authHeader { request += "Proxy-Authorization: \(authHeader)\r\n" }
         request += "Proxy-Connection: Keep-Alive\r\n"
         request += "\r\n"
 

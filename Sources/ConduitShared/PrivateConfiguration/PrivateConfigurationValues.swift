@@ -73,6 +73,7 @@ package struct PrivateURLValue: Sendable, Equatable, CustomStringConvertible,
 package enum PrivateAuthenticationMode: String, Sendable, CaseIterable {
     case ntlmv2
     case systemNegotiated
+    case none
 }
 
 /// Mirrors `SystemProxyMode`.
