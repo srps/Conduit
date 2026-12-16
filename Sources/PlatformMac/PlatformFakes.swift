@@ -1811,10 +1811,21 @@ package final class ScriptedPushedResolverStore: @unchecked Sendable {
 /// delivered on each stopped-to-started transition, as the monitor reports
 /// its first read; `emit` delivers only between `start()` and `stop()`, and so
 /// does `requestReconcile`, which delivers `reconciledReading`. They run the
-/// callback on the calling thread. Mirrors `FakeVPNStatusObserver`.
+/// callback on the calling thread. Each is one read: it is numbered
+/// (`readsBegun`) and reported to `onRead` after its delivery. With
+/// `holdsRequestedReads`, a request's read waits for `completeHeldRead`.
+/// Mirrors `FakeVPNStatusObserver`.
 package final class FakePushedResolverObserver: PushedResolverObserving, @unchecked Sendable {
     private let lock = NSLock()
     private var callback: (@Sendable (PushedResolverReading) -> Void)?
+    private var readCallback: (@Sendable (UInt64) -> Void)?
+    private var reads: UInt64 = 0
+    private var delivered: UInt64 = 0
+    /// Bumped by each stop, so a read of an earlier session delivers nothing.
+    private var sessions: UInt64 = 0
+    private let deliveryLock = NSLock()
+    private var holdsRequests = false
+    private var heldRequest = false
     private var started = false
     private var starts = 0
     private var primed: PushedResolverReading?
@@ -1850,31 +1861,82 @@ package final class FakePushedResolverObserver: PushedResolverObserving, @unchec
 
     package func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void) {}
 
+    package var readsBegun: UInt64 { lock.withLock { reads } }
+
+    package func setOnRead(_ onRead: @Sendable @escaping (UInt64) -> Void) {
+        lock.withLock { readCallback = onRead }
+    }
+
+    /// Requests are counted, and their read waits for `completeHeldRead`. Requests while one waits share it.
+    package var holdsRequestedReads: Bool {
+        get { lock.withLock { holdsRequests } }
+        set { lock.withLock { holdsRequests = newValue } }
+    }
+
+    /// Whether a requested read is waiting for `completeHeldRead`.
+    package var hasHeldRead: Bool { lock.withLock { heldRequest } }
+
     package func requestReconcile(_ reason: VPNReconcileReason) {
-        let delivery = lock.withLock { () -> (() -> Void)? in
+        let read = lock.withLock { () -> (() -> Void)? in
             guard started else { return nil }
             requests = (requests.count + 1, reason)
-            guard let reconciled, let callback else { return nil }
-            return { callback(reconciled) }
+            if holdsRequests {
+                heldRequest = true
+                return nil
+            }
+            return beginRead(reconciled)
         }
-        delivery?()
+        read?()
+    }
+
+    /// Runs the held request's read now, finding the store as `reading` says (`nil` delivers nothing). Does nothing when
+    /// no read is held or the observer stopped.
+    package func completeHeldRead(_ reading: PushedResolverReading?) {
+        let read = lock.withLock { () -> (() -> Void)? in
+            guard heldRequest, started else { return nil }
+            heldRequest = false
+            return beginRead(reading)
+        }
+        read?()
     }
 
     package func start() {
-        let delivery = lock.withLock { () -> (() -> Void)? in
+        let read = lock.withLock { () -> (() -> Void)? in
             defer { started = true }
-            if !started { starts += 1 }
-            guard !started, let primed, let callback else { return nil }
-            return { callback(primed) }
+            guard !started else { return nil }
+            starts += 1
+            return beginRead(primed)
         }
-        delivery?()
+        read?()
     }
 
-    package func stop() { lock.withLock { started = false } }
+    package func stop() {
+        lock.withLock {
+            started = false
+            heldRequest = false
+            sessions &+= 1
+        }
+    }
 
     package func emit(_ reading: PushedResolverReading) {
-        let delivery = lock.withLock { started ? callback : nil }
-        delivery?(reading)
+        let read = lock.withLock { started ? beginRead(reading) : nil }
+        read?()
+    }
+
+    /// Numbers a read and returns its delivery, to run outside the lock. Call with the lock held. Deliveries run one at a
+    /// time in number order, as the monitor's queue runs them, and one a stop overtook delivers nothing.
+    private func beginRead(_ reading: PushedResolverReading?) -> () -> Void {
+        reads &+= 1
+        let number = reads, session = sessions
+        return { [self] in
+            deliveryLock.withLock {
+                guard lock.withLock({ started && sessions == session && number > delivered }) else { return }
+                lock.withLock { delivered = number }
+                let (callback, readCallback) = lock.withLock { (self.callback, self.readCallback) }
+                if let reading { callback?(reading) }
+                readCallback?(number)
+            }
+        }
     }
 }
 
