@@ -655,6 +655,10 @@ package final class RuntimeHost {
             splitDNSDetection.receive(reading)
             pushedResolverUpdates.deliver(using: deliveries) { self?.applyPendingSplitDNSDetection() }
         }
+        self.pushedResolverObserver.setOnEvent { [diagnosticsEventLog, logger] event, level in
+            diagnosticsEventLog.append(event)
+            logger.log(level, "Network DNS: \(event.event) \(event.detail ?? "")", category: .network)
+        }
         reconciler.host = self
 
         // Crash recovery: a run that was `SIGKILL`ed never tore down, so the
@@ -1331,10 +1335,11 @@ package final class RuntimeHost {
         networkPathSettleSerial &+= 1
     }
 
-    /// The refresh for a burst that has settled on `path`, after asking the VPN monitor for a reading: a path change can come with a
-    /// tunnel change whose notification never arrived.
+    /// The refresh for a burst that has settled on `path`, after asking the VPN monitor and the pushed-resolver observer for a
+    /// reading: a path change can come with a tunnel or network DNS change whose notification never arrived.
     private func settleNetworkPath(_ path: NetworkPathState) async {
         vpnStatusMonitor.requestReconcile(.networkPath)
+        pushedResolverObserver.requestReconcile(.networkPath)
         await NetworkPathReports.receive(
             path, orchestrator: orchestrator,
             act: { [orchestrator] change in await orchestrator.handleNetworkChange(change) },

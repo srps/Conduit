@@ -3,6 +3,7 @@ import Foundation
 import SystemConfiguration
 import XCTest
 @testable import PlatformMac
+import ProxyKernel
 
 /// The store parser over fixture dictionaries shaped like
 /// `SCDynamicStoreCopyMultiple` output, and the fake observer. Domains and
@@ -324,6 +325,86 @@ final class PushedResolverMonitorTests: XCTestCase {
         XCTAssertEqual(store.creates, 2)
     }
 
+    // MARK: - A reading on request (wake, path change; #387)
+
+    private static func network(_ servers: [String], service: String = "wifi", interface: String = "en0") -> [String: Any] { [
+        "State:/Network/Service/\(service)/DNS": ["ServerAddresses": servers, "DomainName": "corp.example"] as [String: Any],
+        "State:/Network/Service/\(service)/IPv4": ["InterfaceName": interface] as [String: Any],
+        PushedResolverReading.globalIPv4Key: ["PrimaryService": service] as [String: Any],
+    ] }
+
+    func testARequestReadsANetworkChangeWhoseNotificationNeverCameAndSaysWhy() {
+        let store = ScriptedPushedResolverStore(keys: Self.network(["192.0.2.1"]))
+        let monitor = PushedResolverMonitor(calls: store.calls, clock: FakeStoreObserverClock().clock)
+        let received = ReadingRecorder(monitor)
+        let events = EventRecorder(monitor)
+        defer { monitor.stop() }
+        monitor.start()
+        XCTAssertEqual(received.await(1).last?.network?.servers, ["192.0.2.1"])
+        store.replace(Self.network(["198.51.100.1"], service: "ethernet", interface: "en7"))
+
+        monitor.requestReconcile(.systemWake)
+
+        XCTAssertEqual(events.await(1), ["dns.network_reading_requested reason=system_wake"])
+        XCTAssertEqual(received.await(2).last?.network?.servers, ["198.51.100.1"], "read with no notification")
+        let reads = store.reads
+        monitor.requestReconcile(.networkPath)
+        XCTAssertEqual(events.await(2).last, "dns.network_reading_requested reason=network_path")
+        XCTAssertTrue(store.awaitReads(reads + 1), "each request reads")
+        store.replace(Self.network(["203.0.113.1"]))
+        monitor.requestReconcile(.systemWake)
+        XCTAssertEqual(received.await(3).map { $0.network?.servers ?? [] }, [["192.0.2.1"], ["198.51.100.1"], ["203.0.113.1"]],
+                       "the reading that changed nothing delivered nothing")
+    }
+
+    /// A burst of requests while one is queued shares its reading, so at most one waits.
+    func testRequestsWhileOneIsQueuedShareItsReading() {
+        let store = ScriptedPushedResolverStore(keys: Self.network(["192.0.2.1"]))
+        let monitor = PushedResolverMonitor(calls: store.calls, clock: FakeStoreObserverClock().clock)
+        let events = EventRecorder(monitor)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let held = LockedFlag()
+        monitor.setOnChange { _ in
+            guard !held.value else { return }
+            held.set()
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        defer { monitor.stop() }
+        monitor.start()
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the first reading holds the monitor's queue")
+        let reads = store.reads
+
+        for _ in 0..<5 { monitor.requestReconcile(.systemWake) }
+        release.signal()
+        XCTAssertEqual(events.await(1), ["dns.network_reading_requested reason=system_wake"])
+        monitor.requestReconcile(.networkPath)
+
+        XCTAssertEqual(events.await(2), ["dns.network_reading_requested reason=system_wake", "dns.network_reading_requested reason=network_path"])
+        XCTAssertTrue(store.awaitReads(reads + 2))
+        XCTAssertEqual(events.await(3).count, 2, "one event and one read for the burst, one for the request after it began")
+        XCTAssertEqual(store.reads, reads + 2)
+    }
+
+    func testARequestWhileStoppedReadsNothing() {
+        let store = ScriptedPushedResolverStore(keys: Self.network(["192.0.2.1"]))
+        let monitor = PushedResolverMonitor(calls: store.calls, clock: FakeStoreObserverClock().clock)
+        let received = ReadingRecorder(monitor)
+        let events = EventRecorder(monitor)
+        monitor.requestReconcile(.systemWake)
+        monitor.start()
+        XCTAssertEqual(received.await(1).count, 1)
+        monitor.stop()
+        let reads = store.reads
+
+        monitor.requestReconcile(.networkPath)
+
+        XCTAssertEqual(events.await(1), [], "neither request was taken")
+        XCTAssertEqual(store.reads, reads)
+        XCTAssertEqual(received.await(2).count, 1)
+    }
+
     // MARK: - Stop is a barrier for deliveries
 
     /// The review's ordering on #316: a reading of the old session passed its check and was on its way to the consumer
@@ -435,4 +516,37 @@ private final class LockedReadings: @unchecked Sendable {
     private var readings: [PushedResolverReading] = []
     var all: [PushedResolverReading] { lock.withLock { readings } }
     func append(_ reading: PushedResolverReading) { lock.withLock { readings.append(reading) } }
+}
+
+/// The events a monitor reported, as `event detail`, waited for with a bound.
+private final class EventRecorder: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var events: [String] = []
+
+    init(_ monitor: PushedResolverMonitor) {
+        monitor.setOnEvent { [self] event, _ in
+            condition.withLock {
+                events.append("\(event.event) \(event.detail ?? "")")
+                condition.broadcast()
+            }
+        }
+    }
+
+    /// The events once there are at least `count`, or after half a second when there are fewer: a test that expects no
+    /// more waits out that bound.
+    func await(_ count: Int) -> [String] {
+        let limit = Date(timeIntervalSinceNow: 0.5)
+        condition.lock()
+        defer { condition.unlock() }
+        while events.count < count, condition.wait(until: limit) {}
+        return events
+    }
+}
+
+private extension ScriptedPushedResolverStore {
+    /// Whether the monitor has made at least `count` reads, within five seconds.
+    func awaitReads(_ count: Int) -> Bool {
+        for _ in 0..<500 where reads < count { Thread.sleep(forTimeInterval: 0.01) }
+        return reads >= count
+    }
 }

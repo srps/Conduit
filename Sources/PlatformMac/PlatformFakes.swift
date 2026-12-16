@@ -1731,11 +1731,12 @@ package final class FakeStoreObserverClock: @unchecked Sendable {
 /// counted without the machine's own store changes reaching them.
 package final class ScriptedPushedResolverStore: @unchecked Sendable {
     private let lock = NSLock()
-    private let keys: NSDictionary
+    private var keys: NSDictionary
     private var createFailures: Int
     private var subscribeFailures: Int
     private var readFailures: Int
     private var createCount = 0
+    private var readCount = 0
 
     package init(keys: [String: Any], createFailures: Int = 0, subscribeFailures: Int = 0, readFailures: Int = 0) {
         self.keys = keys as NSDictionary
@@ -1746,6 +1747,15 @@ package final class ScriptedPushedResolverStore: @unchecked Sendable {
 
     /// Sessions the monitor asked for, failed ones included.
     package var creates: Int { lock.withLock { createCount } }
+
+    /// Reads the monitor made, failed ones included.
+    package var reads: Int { lock.withLock { readCount } }
+
+    /// Replaces what the next read returns, with no notification: the session
+    /// watches a key nothing writes.
+    package func replace(_ keys: [String: Any]) {
+        lock.withLock { self.keys = keys as NSDictionary }
+    }
 
     package var calls: PushedResolverMonitor.Calls {
         var calls = PushedResolverMonitor.Calls()
@@ -1758,7 +1768,17 @@ package final class ScriptedPushedResolverStore: @unchecked Sendable {
             !fails(\.subscribeFailures)
                 && SCDynamicStoreSetNotificationKeys(store, ["State:/Conduit/Scripted/Never"] as CFArray, nil)
         }
-        calls.copyMultiple = { [self] _, _ in fails(\.readFailures) ? nil : keys as CFDictionary }
+        calls.copyMultiple = { [self] _, _ in
+            guard !fails(\.readFailures) else {
+                lock.withLock { readCount += 1 }
+                return nil
+            }
+            let current: NSDictionary = lock.withLock {
+                readCount += 1
+                return keys
+            }
+            return current as CFDictionary
+        }
         return calls
     }
 
@@ -1773,14 +1793,17 @@ package final class ScriptedPushedResolverStore: @unchecked Sendable {
 
 /// Stands in for `PushedResolverMonitor`. `primedReading`, when set, is
 /// delivered on each stopped-to-started transition, as the monitor reports
-/// its first read; `emit` delivers only between `start()` and `stop()`. Both
-/// run the callback on the calling thread. Mirrors `FakeVPNStatusObserver`.
+/// its first read; `emit` delivers only between `start()` and `stop()`, and so
+/// does `requestReconcile`, which delivers `reconciledReading`. They run the
+/// callback on the calling thread. Mirrors `FakeVPNStatusObserver`.
 package final class FakePushedResolverObserver: PushedResolverObserving, @unchecked Sendable {
     private let lock = NSLock()
     private var callback: (@Sendable (PushedResolverReading) -> Void)?
     private var started = false
     private var starts = 0
     private var primed: PushedResolverReading?
+    private var reconciled: PushedResolverReading?
+    private var requests: (count: Int, last: VPNReconcileReason?) = (0, nil)
 
     package init() {}
 
@@ -1795,8 +1818,30 @@ package final class FakePushedResolverObserver: PushedResolverObserving, @unchec
     /// Whether `start()` has been called since the last `stop()`.
     package var isObserving: Bool { lock.withLock { started } }
 
+    /// The store as a requested read finds it, a change no notification
+    /// reported. `nil`, the default, delivers nothing.
+    package var reconciledReading: PushedResolverReading? {
+        get { lock.withLock { reconciled } }
+        set { lock.withLock { reconciled = newValue } }
+    }
+
+    /// How many `requestReconcile` calls came while started, and the last one's reason.
+    package var reconcileRequests: (count: Int, last: VPNReconcileReason?) { lock.withLock { requests } }
+
     package func setOnChange(_ onChange: @Sendable @escaping (PushedResolverReading) -> Void) {
         lock.withLock { callback = onChange }
+    }
+
+    package func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void) {}
+
+    package func requestReconcile(_ reason: VPNReconcileReason) {
+        let delivery = lock.withLock { () -> (() -> Void)? in
+            guard started else { return nil }
+            requests = (requests.count + 1, reason)
+            guard let reconciled, let callback else { return nil }
+            return { callback(reconciled) }
+        }
+        delivery?()
     }
 
     package func start() {

@@ -17,6 +17,16 @@ package protocol PushedResolverObserving: AnyObject, Sendable {
     /// times in a row.
     func setOnChange(_ onChange: @Sendable @escaping (PushedResolverReading) -> Void)
 
+    /// Set by the host before `start()`: where the observer reports a reading
+    /// it was asked for, with the level to log it at. Any queue.
+    func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void)
+
+    /// Reads the store now and delivers the reading as any reading would, so
+    /// a change no notification reported, across a wake or a path change, is
+    /// read. Any thread. Does nothing while stopped, and a request a stop
+    /// overtakes reads nothing.
+    func requestReconcile(_ reason: VPNReconcileReason)
+
     /// Reads the store once and reports it, then observes. Idempotent.
     func start()
 
@@ -37,7 +47,8 @@ package protocol PushedResolverObserving: AnyObject, Sendable {
 /// first failure drops the detected set at once and a store that stays broken
 /// costs a few readings an hour. The first good reading after a failure
 /// carries the count of the attempts it ended. There is no audit read: a
-/// healthy session reads only when the store notifies.
+/// healthy session reads when the store notifies and when the host asks
+/// (`requestReconcile`, on a wake or a settled path change).
 ///
 /// Threading follows `VPNStatusMonitor`: the store dispatches on
 /// `monitorQueue`, the schedule and `lastDelivered` are touched only there,
@@ -66,6 +77,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
 
     private let monitorQueue = DispatchQueue(label: "io.github.srps.Conduit.PushedResolverMonitor")
     private let onChangeBox = NIOLockedValueBox<(@Sendable (PushedResolverReading) -> Void)?>(nil)
+    private let onEventBox = NIOLockedValueBox<(@Sendable (RuntimeEvent, LogLevel) -> Void)?>(nil)
     private let lifecycleBox = NIOLockedValueBox<LifecycleState>(.init())
     private let barrier = ObserverStopBarrier()
     private let calls: Calls
@@ -73,6 +85,8 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     /// Touched only on `monitorQueue`; reset by each generation's first attempt.
     private var schedule = StoreReadSchedule(audit: nil)
     private var lastDelivered: PushedResolverReading?
+    /// The generation whose start block has run. Touched only on `monitorQueue`.
+    private var openedGeneration: UInt64?
 
     private struct LifecycleState {
         var started = false
@@ -84,6 +98,9 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         /// it is still the newest.
         var wake: Task<Void, Never>?
         var wakeID: UInt64 = 0
+        /// A requested read is queued and has not begun: a later request of
+        /// the same generation shares it, so at most one waits.
+        var requestQueued = false
     }
 
     private static let notificationPatterns = [
@@ -116,6 +133,10 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         onChangeBox.withLockedValue { $0 = onChange }
     }
 
+    package func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void) {
+        onEventBox.withLockedValue { $0 = onEvent }
+    }
+
     package func start() {
         let generation = lifecycleBox.withLockedValue { state -> UInt64? in
             guard !state.started else { return nil }
@@ -128,6 +149,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
             guard let self, self.isCurrent(generation) else { return }
             self.schedule = StoreReadSchedule(audit: nil)
             self.lastDelivered = nil
+            self.openedGeneration = generation
             self.attempt(generation)
         }
     }
@@ -141,6 +163,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
                     state.generation &+= 1
                     state.store = nil
                     state.wake = nil
+                    state.requestQueued = false
                 }
                 return (state.store, state.wake)
             }
@@ -148,6 +171,30 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         teardown.1?.cancel()
         guard let store = teardown.0 else { return }
         _ = calls.setDispatchQueue(store, nil)
+    }
+
+    /// Queues an `attempt` for the current generation, the same read a
+    /// wake-up makes, unless one is already queued and not begun, which
+    /// serves this request too. A request that lands before its generation's
+    /// start block reads nothing: that block's own first read serves it.
+    package func requestReconcile(_ reason: VPNReconcileReason) {
+        let generation = lifecycleBox.withLockedValue { state -> UInt64? in
+            guard state.started, !state.requestQueued else { return nil }
+            state.requestQueued = true
+            return state.generation
+        }
+        guard let generation else { return }
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            lifecycleBox.withLockedValue { if $0.generation == generation { $0.requestQueued = false } }
+            guard openedGeneration == generation else { return }
+            barrier.deliver {
+                guard isCurrent(generation) else { return }
+                let event = RuntimeEvent(kind: .health, event: "dns.network_reading_requested", detail: "reason=\(reason.rawValue)")
+                onEventBox.withLockedValue { $0 }?(event, .info)
+            }
+            attempt(generation)
+        }
     }
 
     /// One read of the live store with no subscription, for diagnostics.

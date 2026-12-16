@@ -102,6 +102,10 @@ final class InteractiveHostHarness {
         let managedPreferences = FakeManagedPreferences()
         let trustProbe = FakeTrustedNetworkProbe()
         let ciscoProfiles = FakeCiscoProfileDirectory()
+        let wake = FakeSystemWakeObserver()
+        let networkPath = FakeNetworkPathObserver()
+        /// How the host waits for a path burst to settle; a test that settles paths names an instant one before `makeHost()`.
+        var networkPathSettle = NetworkPathSettle.standard
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
         var dnsForwarderTuning = DNSForwarderTuning()
         /// The PAC evaluator the orchestrator fetches through; a test that holds a Start before its bind names a `HeldPACFetch`.
@@ -175,7 +179,7 @@ final class InteractiveHostHarness {
                         return dnsProbe.liveness(onPort: port)
                     },
                     relayRecheckPause: { _ in },
-                    networkPath: FakeNetworkPathObserver(),
+                    networkPath: networkPath,
                     networkLocation: locationObserver,
                     networkLocationStoreFactory: { _ in locationStore },
                     vpnStatusMonitor: { _, _ in vpn },
@@ -183,13 +187,14 @@ final class InteractiveHostHarness {
                     managedPreferences: managedPreferences,
                     trustProbe: trustProbe,
                     ciscoProfiles: ciscoProfiles,
-                    wake: FakeSystemWakeObserver(),
+                    wake: wake,
                     homeDirectory: directory.appendingPathComponent("home", isDirectory: true),
                     resolverDirectory: machine.resolverDirectory.path,
                     stateFiles: stateFiles
                 ),
                 reapplyRetrySchedule: ConfigReapplyRetry.Schedule(delays: [.seconds(3600)]),
                 splitDNSHelperCheckInterval: .seconds(3600),
+                networkPathSettle: networkPathSettle,
                 dnsForwarderTuning: dnsForwarderTuning,
                 dnsHealthProbeInterval: dnsHealthProbeInterval
             )
