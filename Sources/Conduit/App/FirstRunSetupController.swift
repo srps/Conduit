@@ -242,7 +242,11 @@ final class FirstRunSetupController: ObservableObject {
         flow.testProgressed(.starting)
         let started = await app.startProxyForSetup()
         guard current() else { return }
-        if case .failed(let reason) = started { return fail(.start, reason) }
+        switch started {
+        case .running: break
+        case .failed(let reason): return fail(.start, reason)
+        case .notApplied(let reason): return fail(FirstRunSetup.notApplied(reason))
+        }
         flow.testProgressed(.fetching)
         let url = app.setupTestURL
         let outcome = await probes.fetch.fetch(url, proxyHost: config.effectiveClientHost, proxyPort: config.localPort) { [weak app] event in
@@ -262,7 +266,11 @@ final class FirstRunSetupController: ObservableObject {
     }
 
     private func fail(_ stage: SetupFailure.Stage, _ reason: String) {
-        let failure = FirstRunSetup.failure(stage, reason)
+        fail(FirstRunSetup.failure(stage, reason))
+    }
+
+    private func fail(_ failure: SetupFailure) {
+        let stage = failure.stage
         flow.testFailed(failure)
         stopCollectingTestEvents()
         record("setup.test_completed", "outcome=failed stage=\(stage.rawValue)", level: .warning)

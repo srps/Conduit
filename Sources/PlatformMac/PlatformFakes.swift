@@ -2664,3 +2664,41 @@ package final class FakeUserNotifications: UserNotifying {
         handler?(TrustNotificationResponse(action: action, suggestionID: suggestionID))
     }
 }
+
+/// The setup's record in memory. `loadProblem` makes the record unreadable; `saveError` makes saving fail.
+package final class FakeSetupStateStore: SetupStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _state: SetupState
+    private var _loadProblem: String?
+    private var _saveError: (any Error)?
+
+    package init(state: SetupState = SetupState()) {
+        _state = state
+    }
+
+    package var state: SetupState {
+        get { lock.withLock { _state } }
+        set { lock.withLock { _state = newValue } }
+    }
+
+    package var loadProblem: String? {
+        get { lock.withLock { _loadProblem } }
+        set { lock.withLock { _loadProblem = newValue } }
+    }
+
+    package var saveError: (any Error)? {
+        get { lock.withLock { _saveError } }
+        set { lock.withLock { _saveError = newValue } }
+    }
+
+    package func load() -> (state: SetupState, problem: String?) {
+        lock.withLock { _loadProblem.map { (SetupState(), $0) } ?? (_state, nil) }
+    }
+
+    package func save(_ state: SetupState) throws {
+        try lock.withLock {
+            if let error = _saveError { throw error }
+            _state = state
+        }
+    }
+}

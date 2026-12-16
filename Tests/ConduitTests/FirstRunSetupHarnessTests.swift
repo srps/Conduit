@@ -96,15 +96,15 @@ final class FirstRunSetupHarnessTests: XCTestCase {
     }
 
     /// Skips the setup in a first launch and returns the record it left; the first app is released before its harness is torn down.
-    private func skipInAFirstLaunch() async throws -> Data {
+    private func skipInAFirstLaunch() async throws -> SetupState {
         let first = try makeHarness()
         let state = await first.ready()
         XCTAssertTrue(state.setup.isPresented)
         state.setup.close()
-        XCTAssertNotNil(SetupStateStore(file: first.environment.setupStateFile).load().state.closedAt)
+        XCTAssertNotNil(first.setupState.state.closedAt)
         XCTAssertFalse(try String(contentsOf: first.environment.configFile, encoding: .utf8).contains("closedAt"),
                        "the skip is app state, never part of an exportable configuration")
-        return try Data(contentsOf: first.environment.setupStateFile)
+        return first.setupState.state
     }
 
     func testASkipIsRememberedAcrossLaunches() async throws {
@@ -112,7 +112,7 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         await harness.tearDown()
 
         let relaunched = try makeHarness()
-        try record.write(to: relaunched.environment.setupStateFile)
+        relaunched.setupState.state = record
         let again = await relaunched.ready()
         XCTAssertFalse(again.setup.isPresented, "a skipped setup does not open at launch")
         XCTAssertTrue(events(again, named: "setup.offered").isEmpty)
@@ -122,10 +122,21 @@ final class FirstRunSetupHarnessTests: XCTestCase {
 
     func testAnUnreadableRecordOffersTheSetupAndSaysWhy() async throws {
         let harness = try makeHarness()
-        try Data("not json".utf8).write(to: harness.environment.setupStateFile)
+        harness.setupState.loadProblem = "cannot decode setup-state.json"
         let state = await harness.ready()
         XCTAssertTrue(state.setup.isPresented)
-        XCTAssertFalse(events(state, named: "setup.state_unreadable").isEmpty)
+        XCTAssertEqual(events(state, named: "setup.state_unreadable").last?.detail, "reason=cannot decode setup-state.json")
+    }
+
+    func testARecordThatCannotBeSavedSaysWhy() async throws {
+        struct DiskFull: Error, LocalizedError { var errorDescription: String? { "disk full" } }
+        let harness = try makeHarness()
+        harness.setupState.saveError = DiskFull()
+        let state = await harness.ready()
+        state.setup.close()
+        XCTAssertFalse(state.setup.isPresented)
+        XCTAssertEqual(events(state, named: "setup.state_not_saved").last?.detail, "reason=disk full")
+        XCTAssertNil(harness.setupState.state.closedAt)
     }
 
     // MARK: A whole run
@@ -249,6 +260,36 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         guard case .failed(let failure) = state.setup.flow.test else { return XCTFail("the test failed: \(state.setup.flow.test)") }
         XCTAssertEqual(failure.stage, .start)
         XCTAssertTrue(harness.fetch.requests.isEmpty, "nothing was fetched through a proxy that did not start")
+    }
+
+    func testARerunThatSavesWithoutApplyingFailsAndNamesTheBlocker() async throws {
+        let harness = try makeHarness()
+        let port = try reserveLoopbackPort()
+        let state = await harness.ready()
+        await runManualSetup(state, port: port)
+        XCTAssertEqual(state.setup.flow.test, .passed(url: AppPreferences.defaultBrowserTestURL, status: 200))
+        state.setup.close()
+
+        var blocked = try harness.savedConfig
+        blocked.maxConnections = 0
+        XCTAssertFalse(blocked.startBlockingProblems.isEmpty, "the fixture must block a start")
+        let file = harness.homeDirectory.appendingPathComponent("blocked.json")
+        try CanonicalJSON.encoder(prettyPrinted: true).encode(blocked).write(to: file)
+
+        state.setup.open(.menu)
+        state.setup.importConfiguration(from: file)
+        XCTAssertEqual(state.setup.flow.step, .authentication)
+        state.setup.continueFromAuthentication(password: "")
+        await harness.settle("the port check answered") { ![.notChecked, .checking].contains(state.setup.flow.portCheck) }
+        state.setup.continueFromLocalPort()
+        XCTAssertEqual(state.setup.flow.step, .test)
+        await harness.settle("the test ended", timeoutMilliseconds: 10_000) { !state.setup.flow.isTesting && state.setup.flow.test != .notRun }
+
+        guard case .failed(let failure) = state.setup.flow.test else { return XCTFail("the test must fail: \(state.setup.flow.test)") }
+        XCTAssertEqual(failure.stage, .start)
+        XCTAssertTrue(failure.summary.contains("saved") && failure.summary.contains("maxConnections"), failure.summary)
+        XCTAssertEqual(try harness.savedConfig.maxConnections, 0, "the import was saved")
+        XCTAssertEqual(harness.fetch.requests.count, 1, "nothing was fetched through the proxy still running the old settings")
     }
 
     // MARK: Import

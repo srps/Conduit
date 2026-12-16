@@ -666,6 +666,7 @@ final class AppState: ObservableObject {
             notice(unverified)
         }
         let save = SettingsSave(submission.kind)
+        if case .configurationSettled(let receipt) = outcome { lastConfigurationApplied = receipt.applied }
         if case .configurationSettled(let receipt) = outcome,
            !receipt.runtime.write.isVerified || !receipt.platform.write.isVerified {
             // A mismatch an own command's write may still explain is resubmitted once it does; it is no failure yet.
@@ -1944,7 +1945,11 @@ final class AppState: ObservableObject {
 
     // MARK: - First-run setup (decision 0060)
 
-    private var setupStateStore: SetupStateStore { SetupStateStore(file: stateSession.environment.setupStateFile) }
+    /// Whether the setup's last save submitted a configuration, and whether the runtime then took it (`ControlConfigurationReceipt.applied`).
+    private var setupSaveSubmitted = false
+    private var lastConfigurationApplied: Bool?
+
+    private var setupStateStore: any SetupStateStoring { composition.setupState(stateSession.environment.setupStateFile) }
 
     /// A skipped or finished setup is offered again only from the menu. An unreadable record offers it, and says why.
     private func setupWasClosed() -> Bool {
@@ -1972,6 +1977,8 @@ final class AppState: ObservableObject {
         await editor.settle()
         if self.config != config { self.config = config }
         if platformConfig != platform { platformConfig = platform }
+        setupSaveSubmitted = editor.ledger.isDirty(.configuration)
+        lastConfigurationApplied = nil
         saveConfig()
         await editor.settle()
         return !editor.ledger.isDirty(.configuration)
@@ -1992,13 +1999,22 @@ final class AppState: ObservableObject {
     enum SetupStart: Equatable {
         case running
         case failed(String)
+        /// Saved, but the proxy does not run on what was saved.
+        case notApplied(String)
     }
 
-    /// The setup test's Start, the menu's own saved Start. A proxy that already runs took the saved values with the save.
+    /// The setup test's Start, the menu's own saved Start. A proxy that already runs is ready only once the runtime took the saved values:
+    /// a configuration that blocks a start is saved only, and the running proxy keeps the old one.
     func startProxyForSetup() async -> SetupStart {
         guard controlsEnabled, let modules = runtime.stamp?.modules else { return .failed("Conduit's runtime is not ready yet.") }
+        if let blocker = editor?.ledger.saved.config.startBlockingProblems.first {
+            return .notApplied(blocker.localizedDescription)
+        }
         switch runtime.runtimeStatus.state {
         case .running, .degraded, .recovering:
+            guard !setupSaveSubmitted || lastConfigurationApplied == true else {
+                return .notApplied("the running proxy did not take the saved settings. Open Events for the reason.")
+            }
             return .running
         case .starting:
             return .failed("the proxy is already starting. Test again in a moment.")

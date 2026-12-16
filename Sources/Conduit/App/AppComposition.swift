@@ -32,6 +32,8 @@ struct AppComposition {
     let launchOverrides: AppLaunchOverrides
     /// The first-run setup's read-only checks.
     let setupProbes: SetupProbes
+    /// Where a skipped or finished setup is remembered, given the state root's `setupStateFile`.
+    let setupState: @Sendable (URL) -> any SetupStateStoring
     let timing: AppTiming
     let hostSchedules: AppHostSchedules
 }
@@ -168,6 +170,7 @@ extension AppComposition {
             currentVersion: (hostBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "unbundled",
             launchOverrides: AppLaunchOverrides.parse(arguments),
             setupProbes: .system,
+            setupState: { SetupStateStore(file: $0) },
             timing: AppTiming(),
             hostSchedules: AppHostSchedules()
         )

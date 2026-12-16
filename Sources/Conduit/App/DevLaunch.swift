@@ -565,6 +565,7 @@ enum DevLaunch {
                 localPorts: SystemLocalPortInspector(),
                 fetch: SystemProxiedFetchProbe()
             ),
+            setupState: { _ in FakeSetupStateStore() },
             timing: AppTiming(),
             hostSchedules: AppHostSchedules()
         )

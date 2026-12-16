@@ -361,6 +361,22 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertEqual(setup.step, .summary, "the summary has no way back")
     }
 
+    // MARK: The remembered close
+
+    func testTheSystemStoreRoundTripsAndNamesAnUnreadableRecord() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SetupStateStore(file: directory.appendingPathComponent("setup-state.json"))
+        XCTAssertEqual(store.load().state, SetupState(), "a missing record is a setup never closed")
+        XCTAssertNil(store.load().problem)
+        let closed = SetupState(closedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        try store.save(closed)
+        XCTAssertEqual(store.load().state, closed)
+        try Data("not json".utf8).write(to: store.file)
+        XCTAssertNotNil(store.load().problem)
+        XCTAssertEqual(store.load().state, SetupState())
+    }
+
     // MARK: Diagnosis
 
     func testAnAuthenticationEventOutranksTheFetchsOwnError() {

@@ -517,6 +517,14 @@ extension FirstRunSetup {
     }
 
     /// One step failed before any request was sent.
+    static func notApplied(_ reason: String) -> SetupFailure {
+        SetupFailure(
+            stage: .start,
+            summary: "The settings were saved, but the proxy is not running on them: \(reason)",
+            remedy: "Correct it in Settings, or go back and change it. Then test again."
+        )
+    }
+
     static func failure(_ stage: SetupFailure.Stage, _ reason: String) -> SetupFailure {
         switch stage {
         case .save:

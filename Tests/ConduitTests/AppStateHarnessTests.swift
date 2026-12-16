@@ -64,6 +64,7 @@ final class AppStateHarness {
     let kerberosTickets = FakeKerberosTicketCheck(status: .present)
     let localPorts = FakeLocalPortInspector()
     let fetch = FakeProxiedFetchProbe()
+    let setupState = FakeSetupStateStore()
     /// The host store's file access; a scenario that holds or refuses a store step names its own before `launch()`.
     var stateFiles: any StateFileAccessing = StateFileAccess.operatingSystem()
     private(set) var appState: AppState?
@@ -162,6 +163,7 @@ final class AppStateHarness {
             currentVersion: currentVersion,
             launchOverrides: overrides,
             setupProbes: SetupProbes(kerberosTickets: kerberosTickets, localPorts: localPorts, fetch: fetch),
+            setupState: { [setupState] _ in setupState },
             timing: timing,
             hostSchedules: hostSchedules
         )

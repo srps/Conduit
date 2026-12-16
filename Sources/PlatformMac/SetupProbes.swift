@@ -177,14 +177,20 @@ package struct SetupState: Codable, Equatable, Sendable {
     }
 }
 
-package struct SetupStateStore: Sendable {
+/// Where the setup's record lives. `load` treats a missing record as a setup never closed, and returns an unreadable one's reason.
+package protocol SetupStateStoring: Sendable {
+    func load() -> (state: SetupState, problem: String?)
+    func save(_ state: SetupState) throws
+}
+
+/// `setup-state.json` in the state root's configuration directory.
+package struct SetupStateStore: SetupStateStoring {
     package let file: URL
 
     package init(file: URL) {
         self.file = file
     }
 
-    /// A missing file is a setup never closed. An unreadable one comes back as the reason, with the setup treated as never closed.
     package func load() -> (state: SetupState, problem: String?) {
         let data: Data
         do {
