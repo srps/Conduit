@@ -325,6 +325,35 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.network.totalQueries, 0)
     }
 
+    /// When the 0049 pass holds the ending reading's set, the hold stays until that pass applies the set, so a released
+    /// lookup never routes on the table from before the reading.
+    @RuntimeActor func testAHoldEndedByAReadingWhoseSetThe0049PassHoldsOpensOnlyOnceThatSetIsApplied() async throws {
+        let running = try await startTrustedOfficeAfterWake(trustHoldWait: .seconds(30)) {
+            $0.upstreams[0].host = "proxy.corp.example"
+        }
+        await running.report(.connected, live: ["utun6"])
+        running.host.vpnDNSOverrideRunning = true
+        let port = running.port
+        let lookup = Task { try await SplitDNSProbe.resolve("proxy.corp.example", port: port) }
+        try await waitForAWaitingLookup(running)
+
+        running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
+        await running.host.deliveries.drain()
+        XCTAssertNotNil(running.host.vpnDNSOverrideHeldSet, "precondition: the pass holds the reading's set")
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .waiting, "the hold waits for the held set")
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.waiterCount, 1)
+
+        running.host.vpnDNSOverrideRunning = false
+        await running.host.runVPNDNSOverride(pollStatus: false)
+        let answer = try await lookup.value
+
+        XCTAssertNil(running.host.vpnDNSOverrideHeldSet)
+        XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
+        XCTAssertEqual(answer, corpIP, "the released lookup went to the servers the held set brought")
+        XCTAssertEqual(running.network.totalQueries, 0)
+        XCTAssertEqual(running.events("dns.network_trust_restored"), ["reason=system_wake network=Office"])
+    }
+
     /// With the tunnel connected before the lookup, so no transport reset re-runs it, resolves `name` while it waits on
     /// the hold, then ends the hold with a reading that brings the tunnel's pushed resolvers for corp.example.
     @RuntimeActor private func resolveWhileTheEndingReadingPushes(_ name: String, _ running: Running) async throws -> String? {

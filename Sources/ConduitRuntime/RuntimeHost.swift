@@ -327,6 +327,8 @@ package final class RuntimeHost {
     let networkReadLandings = CoalescedObserverDelivery()
     let vpnDNSOverride: VPNResolverOverrideController
     var vpnDNSOverrideHeldSet: LiveSplitDNSDetection.DetectedSet?
+    /// The hold mark a reading satisfied while a set was held for the 0049 pass; the hold opens when that set is applied.
+    var networkTrustOpensWithHeldSet: UInt64?
     var vpnDNSOverrideRunning = false
     var vpnDNSOverrideWanted = false
     var vpnDNSOverridePoll = false

@@ -45,11 +45,15 @@ extension RuntimeHost {
         // Read before the take: every read up to this number delivered its reading before it was counted.
         let landed = networkReadsLanded.withLockedValue { $0 }
         let pending = splitDNSDetection.take()
-        // A lookup the hold released routes on what this reading brought, pushed rules included, so it opens last.
+        // A lookup the hold released routes on what this reading brought, pushed rules included, so it opens last, and
+        // with a set held for the 0049 pass, only once that pass applies it.
         defer {
             if let mark = networkTrustHoldMark.withLockedValue({ $0 }), landed > mark {
-                networkTrustHoldMark.withLockedValue { $0 = nil }
-                orchestrator.restoreNetworkTrust()
+                if vpnDNSOverrideHeldSet != nil {
+                    networkTrustOpensWithHeldSet = mark
+                } else {
+                    openNetworkTrust()
+                }
             }
         }
         if let pending { applyNetworkResolver(pending.network) }
@@ -75,6 +79,18 @@ extension RuntimeHost {
             return
         }
         applyDetectedSet(set)
+    }
+
+    /// Opens the hold a held set kept, once that set is applied, unless a newer hold began meanwhile.
+    func openNetworkTrustWithTheHeldSet() {
+        guard let mark = networkTrustOpensWithHeldSet else { return }
+        networkTrustOpensWithHeldSet = nil
+        if networkTrustHoldMark.withLockedValue({ $0 }) == mark { openNetworkTrust() }
+    }
+
+    private func openNetworkTrust() {
+        networkTrustHoldMark.withLockedValue { $0 = nil }
+        orchestrator.restoreNetworkTrust()
     }
 
     /// Decision 0061: withholds the trusted-network match until a reading of the network's DNS that begins after this

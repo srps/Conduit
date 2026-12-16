@@ -33,6 +33,7 @@ extension RuntimeHost {
                 heldBack = nil
                 vpnDNSOverrideHeldSet = nil
                 applyDetectedSet(held)
+                openNetworkTrustWithTheHeldSet()
                 vpnDNSOverrideWanted = true
             }
         }
