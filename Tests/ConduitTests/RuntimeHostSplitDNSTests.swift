@@ -307,20 +307,36 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     /// tunnel's pushed resolvers, so the name goes to the tunnel's server, not to the network the stale table named.
     @RuntimeActor func testAProxyNameWaitingOnTheHoldGoesToTheServersTheEndingReadingPushed() async throws {
         let running = try await startTrustedOfficeAfterWake { $0.upstreams[0].host = "proxy.corp.example" }
-        let port = running.port
-        let lookup = Task { try await SplitDNSProbe.resolve("proxy.corp.example", port: port) }
-        try await waitForAWaitingLookup(running)
-        running.harness.vpn.liveInterfaceNames = ["utun6"]
-        running.harness.vpn.connectedInterfaceName = "utun6"
-        running.harness.vpn.emit(.connected)
-
-        running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
-        let answer = try await lookup.value
-        await running.host.deliveries.drain()
+        let answer = try await resolveWhileTheEndingReadingPushes("proxy.corp.example", running)
 
         XCTAssertEqual(answer, corpIP, "the pushed server answered the proxy's name")
         XCTAssertEqual(running.network.totalQueries, 0, "the network's server was not asked for the proxy's name")
         XCTAssertEqual(running.events("dns.network_trust_restored").count, 1)
+    }
+
+    /// The same for a name that would have gone to the network first after the wake (decision 0058 item 12): once the
+    /// ending reading's rules cover it, it is an internal name, so it goes to the tunnel's server and not to DoH.
+    @RuntimeActor func testANameWaitingToAskTheNetworkFirstGoesToTheServersTheEndingReadingPushed() async throws {
+        let running = try await startTrustedOfficeAfterWake()
+        let answer = try await resolveWhileTheEndingReadingPushes("app.corp.example", running)
+
+        XCTAssertEqual(answer, corpIP, "the pushed server answered the name its rules now cover")
+        XCTAssertEqual(running.doh.requestCount(), 0, "the newly internal name did not go to DoH")
+        XCTAssertEqual(running.network.totalQueries, 0)
+    }
+
+    /// With the tunnel connected before the lookup, so no transport reset re-runs it, resolves `name` while it waits on
+    /// the hold, then ends the hold with a reading that brings the tunnel's pushed resolvers for corp.example.
+    @RuntimeActor private func resolveWhileTheEndingReadingPushes(_ name: String, _ running: Running) async throws -> String? {
+        await running.report(.connected, live: ["utun6"])
+        let port = running.port
+        let lookup = Task { try await SplitDNSProbe.resolve(name, port: port) }
+        try await waitForAWaitingLookup(running)
+
+        running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
+        let answer = try await lookup.value
+        await running.host.deliveries.drain()
+        return answer
     }
 
     @RuntimeActor private func waitForAWaitingLookup(_ running: Running) async throws {

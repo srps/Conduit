@@ -1100,7 +1100,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         var table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
         // The reading that ends a hold can also bring pushed rules, so the lookup routes on the table read after it.
         let mayUseTrust = table.rule(matching: domain) == nil
-            && trustedNetworkRoute(for: domain, table: table, config: config) != nil
+            && (trustedNetworkRoute(for: domain, table: table, config: config) != nil
+                || networkFirstAfterWake(for: domain, table: table, config: config) != nil)
         let trusted = mayUseTrust ? await trustInEffect() : false
         if mayUseTrust {
             table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
@@ -1196,7 +1197,7 @@ final class DNSResolutionCore: @unchecked Sendable {
                     viaNetworkResolver = true
                 }
             }
-        } else if table.firstServers.isEmpty,
+        } else if table.firstServers.isEmpty, trusted,
                   let first = await askNetworkFirstAfterWake(query: queryBytes, name: domain, table: table, config: config, began: began) {
             // Decision 0058 item 12: right after a wake or a network change, the trusted network's reply, NXDOMAIN
             // included, is the answer, and is cached as the decision 0050 fallback's is.
@@ -1399,21 +1400,12 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// option on (the profile's word, else the setting), goes to the matched trusted network's DNS before DoH, while
     /// no pushed servers are in use. One attempt, under the network resolver's label and circuit, within what is left
     /// of the lookup window. Nil when the option does not apply or the network stayed silent: the lookup then goes
-    /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`.
+    /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`. The caller asks only
+    /// once `trustInEffect` allows the match.
     private func askNetworkFirstAfterWake(
         query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
     ) async -> [UInt8]? {
-        func firstAfterWake() -> (match: SourcedTrustedNetwork, servers: [String])? {
-            guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
-                  splitDNSProvider?().usesPushedServers != true,
-                  let state = networkResolverProvider?(), let match = state.match,
-                  state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
-                  !state.network.servers.isEmpty, !DNSWireFormat.isMulticastDNSName(name),
-                  !isProtectedHost(name, config: config) else { return nil }
-            return (match, state.network.servers)
-        }
-        guard firstAfterWake() != nil, await trustInEffect(), let first = firstAfterWake() else { return nil }
-        let match = first.match, servers = first.servers
+        guard let (match, servers) = networkFirstAfterWake(for: name, table: table, config: config) else { return nil }
         let remaining = tuning.lookupWindow - (NIODeadline.now() - began)
         let attempt = await askInternalServers(
             servers, query: query, timeout: tuning.networkResolverTimeout, askingAtMost: 1,
@@ -1423,6 +1415,18 @@ final class DNSResolutionCore: @unchecked Sendable {
         let outcome = attempt.response != nil ? "answered" : attempt.asked.isEmpty ? "not_asked" : "silent"
         reportNetworkFirstAfterWake(name: name, network: match.network.eventName, servers: servers.count, outcome: outcome)
         return attempt.response
+    }
+
+    private func networkFirstAfterWake(
+        for name: String, table: SplitDNSTable, config: ProxyConfig
+    ) -> (match: SourcedTrustedNetwork, servers: [String])? {
+        guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
+              splitDNSProvider?().usesPushedServers != true,
+              let state = networkResolverProvider?(), let match = state.match,
+              state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
+              !state.network.servers.isEmpty, !DNSWireFormat.isMulticastDNSName(name),
+              !isProtectedHost(name, config: config) else { return nil }
+        return (match, state.network.servers)
     }
 
     private var isInRecoveryWindow: Bool {
