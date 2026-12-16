@@ -110,6 +110,7 @@ enum PMSim {
               dns-no-split-entries    DNS: with no enabled split-DNS entry a public name makes no internal attempt (#296)
               dns-internal-server-circuit  DNS: a silent internal server's circuit opens, is skipped, probed closed and reset; servers in order; longest suffix (#290)
               dns-internal-stage-budget  DNS: six silent servers under one entry still answer inside the relay window; unasked servers see nothing (#290)
+              dns-internal-connect-fails  DNS: an internal server whose connect fails falls back at once and counts toward its circuit (#376)
               dns-split-follows-vpn   DNS: the actual host asks the server a connected VPN pushed, and stops on disconnect, with no forwarder restart (0044)
               dns-split-flap-holds    DNS: a VPN flap with the DNS key withdrawn keeps the pushed server answering; a disconnect stops it (0044)
               dns-split-detection-failed DNS: a pushed-resolver store that cannot be read drops the detected set; the next reading restores it (0044)
@@ -346,6 +347,7 @@ enum PMSim {
         "dns-no-split-entries",
         "dns-internal-server-circuit",
         "dns-internal-stage-budget",
+        "dns-internal-connect-fails",
         "dns-split-follows-vpn",
         "dns-split-flap-holds",
         "dns-split-detection-failed",
@@ -597,6 +599,8 @@ enum PMSim {
             return [try await DNSHealthScenarios.internalServerCircuit(verbose: verbose)]
         case "dns-internal-stage-budget":
             return [try await DNSHealthScenarios.internalStageBudget(verbose: verbose)]
+        case "dns-internal-connect-fails":
+            return [try await DNSHealthScenarios.internalConnectFails(verbose: verbose)]
         case "dns-split-follows-vpn":
             return [try await SplitDNSFollowsVPNScenarios.followsVPN()]
         case "dns-split-flap-holds":

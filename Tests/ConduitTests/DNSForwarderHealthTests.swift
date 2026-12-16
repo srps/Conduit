@@ -400,6 +400,28 @@ final class DNSForwarderHealthTests: XCTestCase {
         XCTAssertEqual(events(named: "dns.internal_server_circuit_closed").count, 0, "a reset closes without a probe and without an event")
     }
 
+    /// A server whose connect fails (#376) ends its attempt at once rather than after the timeout, counts as a silence toward its
+    /// circuit, and the lookup falls back. Port 0 makes the UDP connect fail with EADDRNOTAVAIL.
+    @MainActor
+    func testAFailedInternalConnectFallsBackAtOnceAndCountsTowardTheCircuit() async throws {
+        let doh = try await provider(ip: "198.51.100.7")
+        let port = try await startForwarder(
+            entries: [DomainDNSEntry(domain: "corp.example", servers: ["192.0.2.1"])],
+            endpoints: ["192.0.2.1": 0], dohPort: doh.port, internalTimeout: .seconds(30)
+        )
+        let began = ContinuousClock.now
+        for index in 0..<3 {
+            let reply = try await ask(DNSWireFormat.buildQuery(domain: "host-\(index).corp.example", txID: 0x7780 + UInt16(index)), port: port)
+            XCTAssertEqual(reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip, "198.51.100.7", "a failed connect falls back")
+        }
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(10), "a failed connect must not wait out the 30 s internal timeout")
+        XCTAssertEqual(events(named: "dns.internal_server_circuit_opened").map(\.detail), ["server=192.0.2.1 silences=3 suppressed=0"])
+        XCTAssertEqual(
+            events(named: "dns.split_dns_doh_fallback").map(\.detail),
+            ["domain=corp.example name=host-0.corp.example server=192.0.2.1 outcome=answered suppressed=0"]
+        )
+    }
+
     // MARK: - #290: per-entry servers
 
     @MainActor

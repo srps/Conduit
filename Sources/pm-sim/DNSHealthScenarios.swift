@@ -406,6 +406,66 @@ enum DNSHealthScenarios {
         )
     }
 
+    /// `pm-sim dns-internal-connect-fails` (#376). The internal server's
+    /// endpoint is loopback port 0, so each attempt's UDP connect fails at
+    /// once with EADDRNOTAVAIL, unlike a silent server, which waits out the
+    /// internal timeout (30 s here).
+    ///
+    /// | # | condition                         | expected                                                   |
+    /// |---|-----------------------------------|------------------------------------------------------------|
+    /// | A | 3 split-DNS lookups               | 3 DoH answers, well inside the internal timeout            |
+    /// | B | events                            | one `..._circuit_opened` after 3 silences, one fallback    |
+    @RuntimeActor
+    static func internalConnectFails(verbose: Bool) async throws -> ScenarioResult {
+        let name = "dnsInternalConnectFails"
+        let start = Date()
+        var notes: [String] = []
+        let group = MultiThreadedEventLoopGroup.singleton
+        let logger = RecordingConsoleLogSink(minLevel: verbose ? .debug : .warning)
+
+        let provider = FakeAnsweringDoHProvider(group: group, ip: publicIP)
+        ScenarioCleanup.register { await provider.stop() }
+        try await provider.start()
+        let events = NIOLockedValueBox<[RuntimeEvent]>([])
+        let forwarder = try await startForwarder(
+            group: group, logger: logger, provider: provider, events: events,
+            entries: [DomainDNSEntry(domain: "corp.example", servers: [serverA])],
+            endpoints: [serverA: 0], internalDomainTimeout: .seconds(30), internalAttemptTimeout: .seconds(30)
+        )
+        let port = forwarder.listeningPort ?? 0
+        func details(_ event: String) -> [String] {
+            events.withLockedValue { $0 }.filter { $0.event == event }.map { $0.detail ?? "" }
+        }
+
+        let asked = Date()
+        var ips: [String] = []
+        for index in 0..<3 {
+            let reply = try await DNSProbe.overUDP(
+                query: DNSWireFormat.buildQuery(domain: "host-\(index).corp.example", txID: 0x5D00 + UInt16(index)), port: port, timeout: 12
+            )
+            ips.append(reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip ?? "none")
+        }
+        let seconds = Date().timeIntervalSince(asked)
+        notes.append("A ips=\(ips) in \(String(format: "%.2f", seconds))s")
+        let passA = ips.allSatisfy { $0 == publicIP } && seconds < 10
+
+        let opened = details("dns.internal_server_circuit_opened")
+        let fallbacks = details("dns.split_dns_doh_fallback")
+        notes.append("B opened=\(opened) fallbacks=\(fallbacks)")
+        let passB = opened == ["server=\(serverA) silences=3 suppressed=0"]
+            && fallbacks == ["domain=corp.example name=host-0.corp.example server=\(serverA) outcome=answered suppressed=0"]
+
+        let checks = [passA, passB]
+        notes.append(checks.allSatisfy { $0 } ? "PASS — a failed connect falls back at once and counts toward the circuit" : "FAIL — see per-case lines above")
+        return result(
+            name: name, start: start, notes: notes, clients: 3, answered: ips.filter { $0 == publicIP }.count,
+            assertions: [
+                .init("lookups whose internal connect fails get the DoH answer without waiting out the internal timeout", passA),
+                .init("the failures open the server's circuit and report one fallback", passB),
+            ]
+        )
+    }
+
     // MARK: - Fixtures
 
     @RuntimeActor
