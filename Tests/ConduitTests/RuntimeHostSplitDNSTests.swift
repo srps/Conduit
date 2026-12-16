@@ -73,6 +73,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         platform: PlatformIntegrationConfig = PlatformIntegrationConfig(),
         primed: PushedResolverReading? = nil,
         silentDoH: Bool = false,
+        instantPathSettle: Bool = false,
         configure: (inout ProxyConfig) -> Void = { _ in }
     ) async throws -> Running {
         let group = MultiThreadedEventLoopGroup.singleton
@@ -102,6 +103,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         tuning.dohRequestTimeout = 0.3
         harness.dnsForwarderTuning = tuning
         harness.pushedResolvers.primedReading = primed
+        if instantPathSettle { harness.networkPathSettle = NetworkPathSettle(interval: .zero) { _ in } }
         let host = try await harness.makeHost()
         try await host.startRuntime()
         await host.deliveries.drain()
@@ -203,6 +205,54 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
             XCTAssertEqual(running.events(name), [], name)
         }
         XCTAssertFalse(running.host.orchestrator.eventLog.events.contains { $0.event.hasPrefix("dns.vpn_override_") })
+    }
+
+    /// #387: a trusted match made on network A is dropped after waking on network B when no store notification
+    /// arrives. The wake asks the observer for a reading, and the reading takes the normal path: the network's servers,
+    /// the trust re-evaluation and their events.
+    @RuntimeActor func testATrustedMatchOnOneNetworkIsDroppedAfterWakingOnAnotherWithNoStoreNotification() async throws {
+        let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
+        let home = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["198.51.100.1"], domains: [])
+        let running = try await start(primed: PushedResolverReading(network: office)) {
+            $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
+        }
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office", "precondition: trusted on A")
+        running.harness.pushedResolvers.reconciledReading = PushedResolverReading(network: home)
+
+        running.harness.wake.emitWake()
+        await running.host.deliveries.drain()
+
+        XCTAssertEqual(running.harness.pushedResolvers.reconcileRequests.last, .systemWake)
+        XCTAssertNil(running.host.orchestrator.networkTrust.match, "the stale match on A is gone")
+        XCTAssertEqual(running.host.orchestrator.networkResolverServers, ["198.51.100.1"])
+        XCTAssertEqual(running.events("dns.network_resolver_changed").last, "interface=en0 servers=1 domains=0 skipped=0")
+        XCTAssertEqual(running.events("dns.trusted_network_changed"), [
+            "network=Office source=user servers=1 domains=1", "network=none source=none servers=1 domains=0",
+        ])
+    }
+
+    /// A settled path change asks the observer for a reading too, and a network it finds is matched afresh.
+    @RuntimeActor func testASettledPathChangeReadsTheNetworkAndMatchesItAfresh() async throws {
+        let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
+        let home = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["198.51.100.1"], domains: [])
+        let running = try await start(primed: PushedResolverReading(network: home), instantPathSettle: true) {
+            $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
+        }
+        XCTAssertNil(running.host.orchestrator.networkTrust.match)
+        running.harness.pushedResolvers.reconciledReading = PushedResolverReading(network: office)
+
+        running.harness.networkPath.emit(NetworkPathState(
+            status: .satisfied, interfaces: [.init(name: "en0", type: "wifi")], gateways: ["192.0.2.254"],
+            supportsIPv4: true, supportsIPv6: false, supportsDNS: true
+        ))
+        for _ in 0..<500 where running.harness.pushedResolvers.reconcileRequests.count == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await running.host.deliveries.drain()
+
+        XCTAssertEqual(running.harness.pushedResolvers.reconcileRequests.last, .networkPath)
+        XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office")
     }
 
     /// The real observer delivers only a reading that differs from the last, so turning following back on must

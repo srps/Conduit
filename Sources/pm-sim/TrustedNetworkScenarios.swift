@@ -342,4 +342,176 @@ enum TrustedNetworkScenarios {
             assertions: assertions, notes: notes
         )
     }
+
+    /// #387: the real `PushedResolverMonitor` over a store that never notifies. A trusted match made on one network stays
+    /// while the store moves to another network unnotified; a wake reads the store and drops it, and a settled path
+    /// change reads it again and matches the first network afresh.
+    @RuntimeActor
+    static func trustRefreshedOnWakeAndPath() async throws -> ScenarioResult {
+        let name = "dns-trusted-network-refresh-on-wake"
+        let began = Date()
+        var assertions: [ScenarioAssertion] = []
+        func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
+        var notes: [String] = []
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(name)-\(UUID().uuidString)", isDirectory: true)
+        let home = scratch.appendingPathComponent("home", isDirectory: true)
+        let environment = RuntimeEnvironment.isolated(stateDirectory: scratch.appendingPathComponent("state", isDirectory: true))
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let releaseFailures = NIOLockedValueBox(0)
+        var session: StateRootSession?
+        switch StateRootBootstrap.acquire(
+            environment, createRootIfMissing: true, fileSystem: OSStateRootFileSystem(), leasing: OSStateWriterLeasing(),
+            onReleaseFailure: { _ in releaseFailures.withLockedValue { $0 += 1 } }
+        ) {
+        case .success(let taken): session = taken
+        case .failure(let failure): throw ScenarioExecutionError(message: "state root refused: \(failure)")
+        }
+
+        let entry = TrustedNetwork(name: "Office", dnsServers: [officeServer], domains: ["corp.example"])
+        var config = GenericDefaults.shared.makeConfig()
+        config.localPort = 0
+        config.localPACEnabled = false
+        config.pacRoutingEnabled = false
+        config.upstreams = [UpstreamProxy(name: "Office proxy", host: "127.0.0.1", port: 9, priority: 0)]
+        config.dnsForwarderEnabled = true
+        config.dnsForwarderPort = 0
+        config.dnsEntries = []
+        config.dnsTrustedNetworks = [entry]
+        try ProxyConfigPersistence.save(config, in: environment)
+        try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
+
+        func network(_ server: String, domains: [String]) -> [String: Any] { [
+            "State:/Network/Service/wifi/DNS": ["ServerAddresses": [server], "SearchDomains": domains] as [String: Any],
+            "State:/Network/Service/wifi/IPv4": ["InterfaceName": "en0"] as [String: Any],
+            PushedResolverReading.globalIPv4Key: ["PrimaryService": "wifi"] as [String: Any],
+        ] }
+        let office = network(officeServer, domains: ["corp.example"])
+        let store = ScriptedPushedResolverStore(keys: office)
+        let monitor = PushedResolverMonitor(calls: store.calls, clock: FakeStoreObserverClock().clock)
+        let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
+        let vpn = FakeVPNStatusObserver()
+        let wake = FakeSystemWakeObserver()
+        let path = FakeNetworkPathObserver()
+        let host = try await RuntimeHost.open(
+            stateSession: session!,
+            logger: DiscardingLogSink(),
+            startupAllowsMissing: false,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            terminalExit: {},
+            effects: RuntimeHostEffects(
+                privilege: { _ in RuntimePrivilegeAdapters(client: machine, helperStatus: nil) },
+                credentials: InMemorySecretStore(),
+                kerberosTicketRecovery: FakeKerberosTicketRecovery(),
+                gss: .injected { NoGSS() },
+                pacEvaluator: FakePacEvaluator(),
+                connectivityProbe: .injected(SimulatedUpstreams.unreachable),
+                portHolderProbe: FakeListenerPortHolderProbe(),
+                loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
+                commandRunner: { try machine.run($0, $1) },
+                dnsProbe: FakeDNSProbe().liveness(onPort:),
+                relayRecheckPause: { _ in },
+                networkPath: path,
+                networkLocation: FakeNetworkLocationObserver(),
+                networkLocationStoreFactory: { _ in nil },
+                vpnStatusMonitor: { _, _ in vpn },
+                pushedResolvers: monitor,
+                managedPreferences: FakeManagedPreferences(),
+                trustProbe: FakeTrustedNetworkProbe(),
+                ciscoProfiles: FakeCiscoProfileDirectory(),
+                wake: wake,
+                homeDirectory: home,
+                resolverDirectory: machine.resolverDirectory.path,
+                stateFiles: StateFileAccess.operatingSystem()
+            ),
+            networkPathSettle: NetworkPathSettle(interval: .zero) { _ in }
+        )
+
+        do {
+            try await host.startRuntime()
+            let clients = try host.makeInMemoryControlClient(
+                limits: try SplitDNSFollowsVPNScenarios.controlLimits(),
+                clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
+            )
+            func settles(_ condition: (ControlNetworkTrust) -> Bool) async throws -> Bool {
+                for _ in 0..<1000 {
+                    let trust = try await clients.control.readSnapshot(deadline: .after(.seconds(30), from: ContinuousClock.now)).networkTrust
+                    if condition(trust) { return true }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                return false
+            }
+
+            vpn.emit(.disconnected(reason: .userInitiated))
+            check("on the office network the entry matches", try await settles {
+                $0.servers == [officeServer] && $0.matchedID == entry.id
+            })
+            let reads = store.reads
+            store.replace(network(otherServer, domains: []))
+            try await Task.sleep(for: .milliseconds(200))
+            check("with no notification the store is not read and the match goes stale", try await settles {
+                $0.servers == [officeServer] && $0.matchedID == entry.id
+            } && store.reads == reads)
+
+            wake.emitWake()
+            check("a wake reads the store and drops the match", try await settles {
+                $0.servers == [otherServer] && $0.matchedID == nil
+            })
+
+            store.replace(office)
+            path.emit(NetworkPathState(
+                status: .satisfied, interfaces: [.init(name: "en0", type: "wifi")], gateways: ["192.0.2.254"],
+                supportsIPv4: true, supportsIPv6: false, supportsDNS: true
+            ))
+            check("a settled path change reads the store and matches the office again", try await settles {
+                $0.servers == [officeServer] && $0.matchedID == entry.id
+            })
+        } catch {
+            notes.append("failed: \(error)")
+            check("the scenario ran to its end", false)
+        }
+
+        await host.stopRuntime()
+        let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
+        let flush = await host.flushEvents()
+        check("the host settles and flushes", settled == .settled && flush.allConfirmed)
+        do {
+            let events = try String(contentsOf: environment.eventsFile, encoding: .utf8).split(separator: "\n").map {
+                try CanonicalJSON.decoder().decode(RuntimeEvent.self, from: Data($0.utf8))
+            }
+            let details = { (event: String) in events.filter { $0.event == event }.compactMap(\.detail) }
+            let requested = details("dns.network_reading_requested")
+            notes.append("dns.network_reading_requested: \(requested)")
+            check("each request is reported with its reason", requested.contains("reason=system_wake")
+                && requested.contains("reason=network_path"))
+            let changed = details("dns.trusted_network_changed")
+            notes.append("dns.trusted_network_changed: \(changed)")
+            check("the match is reported made, dropped and made again before the stop", Array(changed.prefix(3)) == [
+                "network=Office source=user servers=1 domains=1",
+                "network=none source=none servers=1 domains=0",
+                "network=Office source=user servers=1 domains=1",
+            ])
+            check("no event carries a network server's address", !events.contains {
+                let detail = $0.detail ?? ""
+                return detail.contains(officeServer) || detail.contains(otherServer)
+            })
+        } catch {
+            notes.append("events unreadable: \(error)")
+            check("the events file is readable", false)
+        }
+
+        session = nil
+        if settled == .settled, flush.allConfirmed, releaseFailures.withLockedValue({ $0 }) == 0 {
+            do { try FileManager.default.removeItem(at: scratch) } catch { notes.append("scratch kept at \(scratch.path): \(error.localizedDescription)") }
+        } else {
+            notes.append("shutdown not confirmed: scratch kept at \(scratch.path)")
+        }
+        let passed = assertions.filter(\.passed).count
+        return ScenarioResult(
+            name: name, clientCount: assertions.count, clientsOpened: assertions.count, clientsWithFirstByte: passed,
+            clientsClosedEarly: assertions.count - passed, totalBytes: 0, durationSeconds: Date().timeIntervalSince(began),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: assertions, notes: notes
+        )
+    }
 }
