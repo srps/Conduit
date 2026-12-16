@@ -121,6 +121,7 @@ enum PMSim {
               dns-proxy-names-via-trusted-network DNS: off the VPN on a trusted network, the proxy's name asks the network's server; untrusted it is refused, tested once and offered; a pinned probe gates trust (0058)
               dns-proxy-names-via-trusted-network-not-following DNS: the same with dnsFollowVPNResolvers off (0059)
               dns-trusted-network-refresh-on-wake DNS: a wake and a settled path change read the network's DNS, so a trusted match a lost notification left stale is dropped (#387)
+              dns-trusted-network-withheld-after-wake DNS: after a wake the trusted match waits for the wake's own reading, so no lookup reaches the previous network's server; past the bound it fails closed (0061)
               dns-vpn-override-publishes DNS: a full tunnel gets the helper's own key once the set is live; the VPN's key is never written (0049)
               dns-vpn-override-disconnect DNS: a removed VPN key withdraws the own key at once; a disconnect disarms; a reconnect publishes again (0049)
               dns-vpn-override-stop DNS: Manage system DNS off and a Stop each disarm before the relay stops (0049)
@@ -360,6 +361,7 @@ enum PMSim {
         "dns-proxy-names-via-trusted-network",
         "dns-proxy-names-via-trusted-network-not-following",
         "dns-trusted-network-refresh-on-wake",
+        "dns-trusted-network-withheld-after-wake",
         "dns-vpn-override-publishes",
         "dns-vpn-override-disconnect",
         "dns-vpn-override-stop",
@@ -625,6 +627,8 @@ enum PMSim {
             return [try await TrustedNetworkScenarios.proxyNamesViaTrustedNetwork(following: false)]
         case "dns-trusted-network-refresh-on-wake":
             return [try await TrustedNetworkScenarios.trustRefreshedOnWakeAndPath()]
+        case "dns-trusted-network-withheld-after-wake":
+            return [try await TrustedNetworkScenarios.trustWithheldAfterWake()]
         case "dns-vpn-override-publishes":
             return [try await VPNDNSOverrideScenarios.publishes()]
         case "dns-vpn-override-disconnect":

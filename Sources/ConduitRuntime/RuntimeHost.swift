@@ -318,8 +318,17 @@ package final class RuntimeHost {
     private let pushedResolverUpdates = CoalescedObserverDelivery()
     /// Whether the observer is started. Written only by `reconcileSplitDNSDetection`.
     var splitDNSDetectionRunning = false
+    /// The observer's `readsBegun` when the trusted-network match was last withheld; nil while it is not (decision 0061).
+    /// Written on the owner; the observer's queue reads it, so an ended read hops to the owner only while a hold waits.
+    let networkTrustHoldMark = NIOLockedValueBox<UInt64?>(nil)
+    /// The number of the newest read the observer has ended, written on its queue.
+    let networkReadsLanded = NIOLockedValueBox<UInt64>(0)
+    /// One delivery to the owner for a burst of ended reads while a hold waits.
+    let networkReadLandings = CoalescedObserverDelivery()
     let vpnDNSOverride: VPNResolverOverrideController
     var vpnDNSOverrideHeldSet: LiveSplitDNSDetection.DetectedSet?
+    /// The hold mark a reading satisfied while a set was held for the 0049 pass; the hold opens when that set is applied.
+    var networkTrustOpensWithHeldSet: UInt64?
     var vpnDNSOverrideRunning = false
     var vpnDNSOverrideWanted = false
     var vpnDNSOverridePoll = false
@@ -663,6 +672,11 @@ package final class RuntimeHost {
         self.pushedResolverObserver.setOnChange { [weak self, deliveries, splitDNSDetection, pushedResolverUpdates] reading in
             splitDNSDetection.receive(reading)
             pushedResolverUpdates.deliver(using: deliveries) { self?.applyPendingSplitDNSDetection() }
+        }
+        self.pushedResolverObserver.setOnRead { [weak self, deliveries, networkReadsLanded, networkReadLandings, networkTrustHoldMark] number in
+            networkReadsLanded.withLockedValue { $0 = max($0, number) }
+            guard networkTrustHoldMark.withLockedValue({ $0 }) != nil else { return }
+            networkReadLandings.deliver(using: deliveries) { self?.networkReadLanded() }
         }
         self.pushedResolverObserver.setOnEvent { [diagnosticsEventLog, logger] event, level in
             diagnosticsEventLog.append(event)
@@ -1321,6 +1335,9 @@ package final class RuntimeHost {
     /// One settle task at most, whatever the update rate: an update while one waits only moves its target and pushes its deadline on,
     /// so the burst ends between one and two intervals after its last update. The seam is a plain sleep, with no clock to read.
     private func receiveNetworkPath(_ path: NetworkPathState) {
+        if orchestrator.networkPathChangeIsMaterial(path) {
+            withholdNetworkTrust(.networkPath)
+        }
         orchestrator.invalidateNetworkPath(path)
         // A stopped observer arms nothing: the update was claimed before the stop, and the next start reports the path afresh.
         guard networkPathObserving else { return }
@@ -1362,10 +1379,11 @@ package final class RuntimeHost {
     }
 
     /// The refresh for a burst that has settled on `path`, after asking the VPN monitor and the pushed-resolver observer for a
-    /// reading: a path change can come with a tunnel or network DNS change whose notification never arrived.
+    /// reading: a path change can come with a tunnel or network DNS change whose notification never arrived. The trusted
+    /// match waits for that reading, so the refresh's own lookups never use a stale one (decision 0061).
     private func settleNetworkPath(_ path: NetworkPathState) async {
         vpnStatusMonitor.requestReconcile(.networkPath)
-        pushedResolverObserver.requestReconcile(.networkPath)
+        withholdNetworkTrust(.networkPath)
         await NetworkPathReports.receive(
             path, orchestrator: orchestrator,
             act: { [orchestrator] change in await orchestrator.handleNetworkChange(change) },

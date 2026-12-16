@@ -49,6 +49,9 @@ package struct DNSForwarderTuning: Sendable {
     /// How long after a transports reset for a wake or a network change a public name is asked of a trusted network's
     /// DNS first, when `dns.trustedNetworkDNSFirstAfterWake` or the profile asks for it (decision 0058 item 12).
     package var recoveryWindow: TimeAmount = .seconds(30)
+    /// How long a lookup waits for the network's fresh DNS reading before a withheld trusted match counts as untrusted
+    /// (decision 0061).
+    package var networkTrustHoldWait: TimeAmount = NetworkTrustHold.freshReadingWait
     /// The clock `recoveryWindow` is measured on, so a test can step past it.
     package var now: @Sendable () -> NIODeadline = { .now() }
     /// Waits out what is left of `lookupWindow` for a lookup re-run after a transports reset; throws when cancelled.
@@ -71,6 +74,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
     private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
+    private let networkTrustHold: NetworkTrustHold?
     private let trustSuggestion: TrustSuggestionHooks?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
@@ -119,6 +123,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         // The split-DNS table each query consults. Nil reads the manual entries from `configProvider`.
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
         networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
+        // A trusted match is withheld while this waits or has expired (decision 0061).
+        networkTrustHold: NetworkTrustHold? = nil,
         // The trust prompt's test query when decision 0050 item 8 refuses a credential host (decision 0058 item 11).
         trustSuggestion: TrustSuggestionHooks? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
@@ -142,6 +148,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         self.configProvider = configProvider
         self.splitDNSProvider = splitDNSProvider
         self.networkResolverProvider = networkResolverProvider
+        self.networkTrustHold = networkTrustHold
         self.trustSuggestion = trustSuggestion
         self.proxyHostsProvider = proxyHostsProvider
         self.onResolutionRecovered = onResolutionRecovered
@@ -217,6 +224,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             configProvider: configProvider,
             splitDNSProvider: splitDNSProvider,
             networkResolverProvider: networkResolverProvider,
+            networkTrustHold: networkTrustHold,
             trustSuggestion: trustSuggestion,
             proxyHostsProvider: proxyHostsProvider,
             onResolutionRecovered: onResolutionRecovered,
@@ -638,6 +646,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let splitDNSProvider: (@Sendable () -> SplitDNSTable)?
     private let networkResolverProvider: (@Sendable () -> NetworkTrustState)?
+    private let networkTrustHold: NetworkTrustHold?
     private let trustSuggestion: TrustSuggestionHooks?
     private let proxyHostsProvider: (@Sendable () -> ProxyHostNames)?
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
@@ -755,6 +764,8 @@ final class DNSResolutionCore: @unchecked Sendable {
         configProvider: @escaping () -> ProxyConfig,
         splitDNSProvider: (@Sendable () -> SplitDNSTable)? = nil,
         networkResolverProvider: (@Sendable () -> NetworkTrustState)? = nil,
+        // A trusted match is withheld while this waits or has expired (decision 0061).
+        networkTrustHold: NetworkTrustHold? = nil,
         // The trust prompt's test query when decision 0050 item 8 refuses a credential host (decision 0058 item 11).
         trustSuggestion: TrustSuggestionHooks? = nil,
         proxyHostsProvider: (@Sendable () -> ProxyHostNames)? = nil,
@@ -775,6 +786,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         self.configProvider = configProvider
         self.splitDNSProvider = splitDNSProvider
         self.networkResolverProvider = networkResolverProvider
+        self.networkTrustHold = networkTrustHold
         self.trustSuggestion = trustSuggestion
         self.proxyHostsProvider = proxyHostsProvider
         self.onResolutionRecovered = onResolutionRecovered
@@ -1085,11 +1097,20 @@ final class DNSResolutionCore: @unchecked Sendable {
     private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
         let domain = DNSWireFormat.extractDomainName(from: queryBytes)
         let config = configProvider()
-        let table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        var table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        // The reading that ends a hold can also bring pushed rules, so the lookup routes on the table read after it.
+        let mayUseTrust = table.rule(matching: domain) == nil
+            && (trustedNetworkRoute(for: domain, table: table, config: config) != nil
+                || networkFirstAfterWake(for: domain, table: table, config: config) != nil)
+        let trusted = mayUseTrust ? await trustInEffect() : false
+        if mayUseTrust {
+            table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        }
         let rule = table.rule(matching: domain)
         let isMulticast = DNSWireFormat.isMulticastDNSName(domain)
         let isProxyHostViaTunnel = rule == nil && table.usesPushedServers && asksOnlyTheTunnel(domain, config: config)
-        let trustedNetwork = rule == nil ? trustedNetworkRoute(for: domain, table: table, config: config) : nil
+        let trustedNetwork = rule == nil && trusted
+            ? trustedNetworkRoute(for: domain, table: table, config: config) : nil
         let isInternal = rule != nil || isMulticast || isProxyHostViaTunnel || trustedNetwork != nil
         let queryType = DNSWireFormat.extractQueryType(from: queryBytes)
         let cacheKey = DNSCacheKey(domain: domain.lowercased(), queryType: queryType)
@@ -1176,7 +1197,7 @@ final class DNSResolutionCore: @unchecked Sendable {
                     viaNetworkResolver = true
                 }
             }
-        } else if table.firstServers.isEmpty,
+        } else if table.firstServers.isEmpty, trusted,
                   let first = await askNetworkFirstAfterWake(query: queryBytes, name: domain, table: table, config: config, began: began) {
             // Decision 0058 item 12: right after a wake or a network change, the trusted network's reply, NXDOMAIN
             // included, is the answer, and is cached as the decision 0050 fallback's is.
@@ -1379,17 +1400,12 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// option on (the profile's word, else the setting), goes to the matched trusted network's DNS before DoH, while
     /// no pushed servers are in use. One attempt, under the network resolver's label and circuit, within what is left
     /// of the lookup window. Nil when the option does not apply or the network stayed silent: the lookup then goes
-    /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`.
+    /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`. The caller asks only
+    /// once `trustInEffect` allows the match.
     private func askNetworkFirstAfterWake(
         query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
     ) async -> [UInt8]? {
-        guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
-              splitDNSProvider?().usesPushedServers != true,
-              let state = networkResolverProvider?(), let match = state.match,
-              state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
-              !state.network.servers.isEmpty, !DNSWireFormat.isMulticastDNSName(name),
-              !isProtectedHost(name, config: config) else { return nil }
-        let servers = state.network.servers
+        guard let (match, servers) = networkFirstAfterWake(for: name, table: table, config: config) else { return nil }
         let remaining = tuning.lookupWindow - (NIODeadline.now() - began)
         let attempt = await askInternalServers(
             servers, query: query, timeout: tuning.networkResolverTimeout, askingAtMost: 1,
@@ -1399,6 +1415,18 @@ final class DNSResolutionCore: @unchecked Sendable {
         let outcome = attempt.response != nil ? "answered" : attempt.asked.isEmpty ? "not_asked" : "silent"
         reportNetworkFirstAfterWake(name: name, network: match.network.eventName, servers: servers.count, outcome: outcome)
         return attempt.response
+    }
+
+    private func networkFirstAfterWake(
+        for name: String, table: SplitDNSTable, config: ProxyConfig
+    ) -> (match: SourcedTrustedNetwork, servers: [String])? {
+        guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
+              splitDNSProvider?().usesPushedServers != true,
+              let state = networkResolverProvider?(), let match = state.match,
+              state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
+              !state.network.servers.isEmpty, !DNSWireFormat.isMulticastDNSName(name),
+              !isProtectedHost(name, config: config) else { return nil }
+        return (match, state.network.servers)
     }
 
     private var isInRecoveryWindow: Bool {
@@ -1436,13 +1464,20 @@ final class DNSResolutionCore: @unchecked Sendable {
 
     /// The matched trusted network's name and servers, when `name` is a credential host to ask them for (decision 0058):
     /// a trusted network matches, no pushed servers are in use, and the name is one `isProtectedHost` keeps from an
-    /// untrusted network's server. The caller asks only for a name under no split-DNS rule.
+    /// untrusted network's server. The caller asks only for a name under no split-DNS rule, and only once
+    /// `trustInEffect` allows the match.
     private func trustedNetworkRoute(
         for name: String, table: SplitDNSTable, config: ProxyConfig
     ) -> (name: String, servers: [String])? {
         guard !table.usesPushedServers, let state = networkResolverProvider?(), let match = state.match,
               !state.network.servers.isEmpty, isProtectedHost(name, config: config) else { return nil }
         return (match.network.eventName, state.network.servers)
+    }
+
+    /// Whether a trusted match may be used, after waiting out a hold (decision 0061). The match is read again after it.
+    private func trustInEffect() async -> Bool {
+        guard let networkTrustHold else { return true }
+        return await networkTrustHold.trustInEffect()
     }
 
     /// A proxy host, or a search-expanded form of a proxy, PAC or upstream host. A name configured exactly keeps its

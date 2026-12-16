@@ -27,6 +27,14 @@ package protocol PushedResolverObserving: AnyObject, Sendable {
     /// overtakes reads nothing.
     func requestReconcile(_ reason: VPNReconcileReason)
 
+    /// How many reads of the store have begun, failed ones included. A read numbered above a value taken now begins
+    /// after it (decision 0061).
+    var readsBegun: UInt64 { get }
+
+    /// Set by the host before `start()`: called with a read's number once the read has ended and its reading, if it
+    /// differed, has been delivered to `onChange`. Not called for a read a stop overtook. Any queue.
+    func setOnRead(_ onRead: @Sendable @escaping (UInt64) -> Void)
+
     /// Reads the store once and reports it, then observes. Idempotent.
     func start()
 
@@ -78,6 +86,8 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     private let monitorQueue = DispatchQueue(label: "io.github.srps.Conduit.PushedResolverMonitor")
     private let onChangeBox = NIOLockedValueBox<(@Sendable (PushedResolverReading) -> Void)?>(nil)
     private let onEventBox = NIOLockedValueBox<(@Sendable (RuntimeEvent, LogLevel) -> Void)?>(nil)
+    private let onReadBox = NIOLockedValueBox<(@Sendable (UInt64) -> Void)?>(nil)
+    private let readCount = NIOLockedValueBox<UInt64>(0)
     private let lifecycleBox = NIOLockedValueBox<LifecycleState>(.init())
     private let barrier = ObserverStopBarrier()
     private let calls: Calls
@@ -135,6 +145,12 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
 
     package func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void) {
         onEventBox.withLockedValue { $0 = onEvent }
+    }
+
+    package var readsBegun: UInt64 { readCount.withLockedValue { $0 } }
+
+    package func setOnRead(_ onRead: @Sendable @escaping (UInt64) -> Void) {
+        onReadBox.withLockedValue { $0 = onRead }
     }
 
     package func start() {
@@ -222,14 +238,29 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     /// then reads. Runs on `monitorQueue`.
     private func attempt(_ generation: UInt64) {
         guard isCurrent(generation) else { return }
-        if let store = lifecycleBox.withLockedValue({ $0.store }) {
-            read(store, generation)
-            return
+        numbered(generation) {
+            if let store = lifecycleBox.withLockedValue({ $0.store }) {
+                read(store, generation)
+                return
+            }
+            switch install(generation) {
+            case .installed(let store): read(store, generation)
+            case .failed(let failure): failed(failure, generation)
+            case .superseded: return
+            }
         }
-        switch install(generation) {
-        case .installed(let store): read(store, generation)
-        case .failed(let failure): failed(failure, generation)
-        case .superseded: return
+    }
+
+    /// Numbers a read before it begins and reports the number once it has ended. Runs on `monitorQueue`.
+    private func numbered(_ generation: UInt64, _ read: () -> Void) {
+        let number = readCount.withLockedValue { count -> UInt64 in
+            count &+= 1
+            return count
+        }
+        read()
+        barrier.deliver {
+            guard isCurrent(generation) else { return }
+            onReadBox.withLockedValue { $0 }?(number)
         }
     }
 
@@ -364,7 +395,8 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
 
         /// Runs on `monitorQueue`.
         func storeChanged(_ store: SCDynamicStore) {
-            monitor?.read(store, generation)
+            guard let monitor, monitor.isCurrent(generation) else { return }
+            monitor.numbered(generation) { monitor.read(store, generation) }
         }
     }
 }

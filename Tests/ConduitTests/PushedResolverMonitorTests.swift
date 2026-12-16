@@ -405,6 +405,29 @@ final class PushedResolverMonitorTests: XCTestCase {
         XCTAssertEqual(received.await(2).count, 1)
     }
 
+    /// Decision 0061: each read is numbered before it begins and reported once it ended, a read that changed nothing
+    /// included, so the host can tell a reading taken after it withheld trust.
+    func testEachReadIsNumberedAndReportedOnceItEndedEvenWhenItChangedNothing() {
+        let store = ScriptedPushedResolverStore(keys: Self.network(["192.0.2.1"]))
+        let monitor = PushedResolverMonitor(calls: store.calls, clock: FakeStoreObserverClock().clock)
+        let received = ReadingRecorder(monitor)
+        let ended = LockedNumbers()
+        monitor.setOnRead { ended.append($0) }
+        defer { monitor.stop() }
+        XCTAssertEqual(monitor.readsBegun, 0)
+        monitor.start()
+        XCTAssertEqual(received.await(1).count, 1)
+        XCTAssertTrue(ended.await(1))
+        let mark = monitor.readsBegun
+
+        monitor.requestReconcile(.systemWake)
+
+        XCTAssertTrue(ended.await(2), "the requested read is reported")
+        XCTAssertEqual(ended.all, [mark, mark + 1])
+        XCTAssertEqual(monitor.readsBegun, mark + 1)
+        XCTAssertEqual(received.await(2).count, 1, "the unchanged store delivered no reading")
+    }
+
     // MARK: - Stop is a barrier for deliveries
 
     /// The review's ordering on #316: a reading of the old session passed its check and was on its way to the consumer
@@ -548,5 +571,29 @@ private extension ScriptedPushedResolverStore {
     func awaitReads(_ count: Int) -> Bool {
         for _ in 0..<500 where reads < count { Thread.sleep(forTimeInterval: 0.01) }
         return reads >= count
+    }
+}
+
+/// The read numbers a monitor reported, waited for with a bound.
+private final class LockedNumbers: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var numbers: [UInt64] = []
+
+    var all: [UInt64] { condition.withLock { numbers } }
+
+    func append(_ number: UInt64) {
+        condition.withLock {
+            numbers.append(number)
+            condition.broadcast()
+        }
+    }
+
+    /// Whether there are at least `count` within five seconds.
+    func await(_ count: Int) -> Bool {
+        let limit = Date(timeIntervalSinceNow: 5)
+        condition.lock()
+        defer { condition.unlock() }
+        while numbers.count < count, condition.wait(until: limit) {}
+        return numbers.count >= count
     }
 }
