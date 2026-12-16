@@ -84,3 +84,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0058](0058-trust-a-named-network-for-the-proxies-names.md) | Trust a named network to answer for the proxies' names | accepted | implemented | pending |
 | [0059](0059-read-the-network-whether-or-not-vpn-resolvers-are-followed.md) | Read the network's DNS whether or not the VPN's resolvers are followed | accepted | implemented | none |
 | [0060](0060-first-run-setup.md) | First-run setup: when it appears, and a held port is never taken | accepted | implemented | pending |
+| [0061](0061-withhold-network-trust-until-the-fresh-reading.md) | Withhold network trust after a wake or a path change until the network's fresh reading lands | accepted | implemented | pending |
