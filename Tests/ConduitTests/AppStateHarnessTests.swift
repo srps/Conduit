@@ -60,6 +60,11 @@ final class AppStateHarness {
     var dnsProbe = FakeDNSProbe()
     var relayRecheckPause: @Sendable (TimeInterval) -> Void = { _ in }
     var loopbackPortProbe = FakeLoopbackPortProbe()
+    /// The first-run setup's checks: no `klist`, no port is dialled and no request leaves the process.
+    let kerberosTickets = FakeKerberosTicketCheck(status: .present)
+    let localPorts = FakeLocalPortInspector()
+    let fetch = FakeProxiedFetchProbe()
+    let setupState = FakeSetupStateStore()
     /// The host store's file access; a scenario that holds or refuses a store step names its own before `launch()`.
     var stateFiles: any StateFileAccessing = StateFileAccess.operatingSystem()
     private(set) var appState: AppState?
@@ -157,6 +162,8 @@ final class AppStateHarness {
             updaterAvailability: .available,
             currentVersion: currentVersion,
             launchOverrides: overrides,
+            setupProbes: SetupProbes(kerberosTickets: kerberosTickets, localPorts: localPorts, fetch: fetch),
+            setupState: { [setupState] _ in setupState },
             timing: timing,
             hostSchedules: hostSchedules
         )

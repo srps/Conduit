@@ -1392,6 +1392,96 @@ package final class FakeLoopbackPortProbe: @unchecked Sendable {
     }
 }
 
+// MARK: - First-run setup checks
+
+/// Answers the setup's ticket check without running `klist` or reading the ticket cache.
+package final class FakeKerberosTicketCheck: KerberosTicketChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _status: KerberosTicketStatus
+    private var count = 0
+
+    package init(status: KerberosTicketStatus = .absent) {
+        _status = status
+    }
+
+    package var status: KerberosTicketStatus {
+        get { lock.withLock { _status } }
+        set { lock.withLock { _status = newValue } }
+    }
+
+    package var checkCount: Int { lock.withLock { count } }
+
+    package func ticketStatus() -> KerberosTicketStatus {
+        lock.withLock {
+            count += 1
+            return _status
+        }
+    }
+}
+
+/// Answers the setup's port check from a table: a port it names is in use by that holder (nil for an unnamed one), a port in
+/// `inconclusive` gives no answer, and every other port is free. Nothing is dialled.
+package final class FakeLocalPortInspector: LocalPortInspecting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _held: [Int: String?]
+    private var _inconclusive: Set<Int>
+    private var asked: [Int] = []
+
+    package init(held: [Int: String?] = [:], inconclusive: Set<Int> = []) {
+        _held = held
+        _inconclusive = inconclusive
+    }
+
+    package var held: [Int: String?] {
+        get { lock.withLock { _held } }
+        set { lock.withLock { _held = newValue } }
+    }
+
+    /// Every port asked about, in order.
+    package var inspected: [Int] { lock.withLock { asked } }
+
+    package func inspect(port: Int) -> LocalPortReport {
+        lock.withLock {
+            asked.append(port)
+            if let holder = _held[port] { return .inUse(holder: holder) }
+            return _inconclusive.contains(port) ? .inconclusive : .free
+        }
+    }
+}
+
+/// Answers the setup's test fetch with a scripted outcome, and keeps each request, so no request leaves the process.
+package final class FakeProxiedFetchProbe: ProxiedFetchProbing, @unchecked Sendable {
+    package struct Request: Equatable, Sendable {
+        package let url: URL
+        package let proxyHost: String
+        package let proxyPort: Int
+    }
+
+    private let lock = NSLock()
+    private var _outcome: ProxiedFetchOutcome
+    private var _requests: [Request] = []
+
+    package init(outcome: ProxiedFetchOutcome = .response(status: 200)) {
+        _outcome = outcome
+    }
+
+    package var outcome: ProxiedFetchOutcome {
+        get { lock.withLock { _outcome } }
+        set { lock.withLock { _outcome = newValue } }
+    }
+
+    package var requests: [Request] { lock.withLock { _requests } }
+
+    package func fetch(
+        _ url: URL, proxyHost: String, proxyPort: Int, report: @escaping @Sendable (RuntimeEvent) -> Void
+    ) async -> ProxiedFetchOutcome {
+        lock.withLock {
+            _requests.append(Request(url: url, proxyHost: proxyHost, proxyPort: proxyPort))
+            return _outcome
+        }
+    }
+}
+
 /// Names no holder for a port. It counts the lookups and keeps the last one, so a host or simulator never runs the
 /// platform's process lookup, and a test sees how often a bind failure asked.
 package final class FakeListenerPortHolderProbe: ListenerPortHolderProbing, @unchecked Sendable {
@@ -2572,5 +2662,43 @@ package final class FakeUserNotifications: UserNotifying {
     /// What the system delivers when the user acts on a trust suggestion.
     package func respond(_ action: TrustNotificationAction, to suggestionID: String?) {
         handler?(TrustNotificationResponse(action: action, suggestionID: suggestionID))
+    }
+}
+
+/// The setup's record in memory. `loadProblem` makes the record unreadable; `saveError` makes saving fail.
+package final class FakeSetupStateStore: SetupStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _state: SetupState
+    private var _loadProblem: String?
+    private var _saveError: (any Error)?
+
+    package init(state: SetupState = SetupState()) {
+        _state = state
+    }
+
+    package var state: SetupState {
+        get { lock.withLock { _state } }
+        set { lock.withLock { _state = newValue } }
+    }
+
+    package var loadProblem: String? {
+        get { lock.withLock { _loadProblem } }
+        set { lock.withLock { _loadProblem = newValue } }
+    }
+
+    package var saveError: (any Error)? {
+        get { lock.withLock { _saveError } }
+        set { lock.withLock { _saveError = newValue } }
+    }
+
+    package func load() -> (state: SetupState, problem: String?) {
+        lock.withLock { _loadProblem.map { (SetupState(), $0) } ?? (_state, nil) }
+    }
+
+    package func save(_ state: SetupState) throws {
+        try lock.withLock {
+            if let error = _saveError { throw error }
+            _state = state
+        }
     }
 }

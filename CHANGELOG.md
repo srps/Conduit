@@ -7,7 +7,24 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
-The 0.7.1 notes below are prepared for packaging. 0.7.0 is the latest published release.
+### Added
+
+- **Set Up Conduit**, a setup window that opens at launch while no upstream
+  and no PAC URL are configured, and from **Set Up Conduit…** in the menu
+  (decision 0060, #389). It imports a colleague's exported file or asks for the
+  organization's proxy or PAC URL, the sign-in (Kerberos with a ticket
+  check, or NTLM) and the local port. It names a program that already
+  holds the port and suggests a free one, and never stops that program.
+  It then saves, starts the proxy and loads a page through it, and says
+  which part failed when the test does not pass. Its decisions are
+  `setup.*` events. Once skipped or finished, it opens only from the menu;
+  `setup-state.json` remembers that, outside the exported configuration.
+- [Quick start](docs/quick-start.md) for people installing a release, with
+  switching from another local proxy on port 3128 and when the privileged
+  helper is needed, and [agent setup](docs/agent-setup.md) for agents and
+  scripts.
+- The app bundle carries `uninstall-helper.sh` beside `install-helper.sh`,
+  in `Conduit.app/Contents/Resources`.
 
 ### Changed
 

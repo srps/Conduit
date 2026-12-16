@@ -30,8 +30,23 @@ struct AppComposition {
     let currentVersion: String
     /// The explicit launch overrides, committed save-only before the controls are enabled.
     let launchOverrides: AppLaunchOverrides
+    /// The first-run setup's read-only checks.
+    let setupProbes: SetupProbes
+    /// Where a skipped or finished setup is remembered, given the state root's `setupStateFile`.
+    let setupState: @Sendable (URL) -> any SetupStateStoring
     let timing: AppTiming
     let hostSchedules: AppHostSchedules
+}
+
+/// The first-run setup's read-only checks (decision 0060): the Kerberos ticket, the local port and the test fetch through the proxy.
+struct SetupProbes {
+    let kerberosTickets: any KerberosTicketChecking
+    let localPorts: any LocalPortInspecting
+    let fetch: any ProxiedFetchProbing
+
+    static let system = SetupProbes(
+        kerberosTickets: SystemKerberosTicketCheck(), localPorts: SystemLocalPortInspector(), fetch: SystemProxiedFetchProbe()
+    )
 }
 
 /// Wraps the authoritative destination guard the app's file log is built with: the one `diagnosticDestinationGuard(for:
@@ -154,6 +169,8 @@ extension AppComposition {
             updaterAvailability: UpdaterAvailability.of(hostBundle: hostBundle),
             currentVersion: (hostBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "unbundled",
             launchOverrides: AppLaunchOverrides.parse(arguments),
+            setupProbes: .system,
+            setupState: { SetupStateStore(file: $0) },
             timing: AppTiming(),
             hostSchedules: AppHostSchedules()
         )

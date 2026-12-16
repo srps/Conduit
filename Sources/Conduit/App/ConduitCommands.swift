@@ -22,6 +22,11 @@ struct ConduitCommands: Commands {
             }
             .keyboardShortcut(",", modifiers: [.command])
 
+            Button("Set Up Conduit…") {
+                appState.setup.open(.menu)
+            }
+            .disabled(appState.phase != .ready)
+
             Button("Check for Updates…") {
                 appState.checkForUpdates()
             }

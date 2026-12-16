@@ -72,6 +72,8 @@ final class AppState: ObservableObject {
     @Published private(set) var appWindowRequest: AppWindowRequest?
 
     let runtime = RuntimePresentationAdapter()
+    /// The first-run setup (decision 0060).
+    let setup: FirstRunSetupController
     let logStore: AppLogStore
     let credentialManager: CredentialManager
     let helperLifecycle: any HelperLifecycleManaging
@@ -177,6 +179,8 @@ final class AppState: ObservableObject {
         )
         self.updateCoordinator = updateCoordinator
         self.updateStatus = updateCoordinator.status
+        self.setup = FirstRunSetupController(probes: composition.setupProbes)
+        setup.attach(self)
         observeDrafts()
         runtime.$dnsTestScope.dropFirst().sink { [weak self] _ in
             guard let self, self.dnsTest != .idle else { return }
@@ -435,7 +439,11 @@ final class AppState: ObservableObject {
 
     private func finishOpening() {
         phase = .ready
-        isShowingOnboarding = config.authMode == .ntlmv2 && !credentialManager.hasSavedCredentials(for: config)
+        if FirstRunSetup.isNeeded(by: config), !setupWasClosed() {
+            setup.open(.launch)
+        } else {
+            isShowingOnboarding = config.authMode == .ntlmv2 && !credentialManager.hasSavedCredentials(for: config)
+        }
         updateCoordinator.onStatus = { [weak self] status in self?.updateStatus = status }
         updateCoordinator.start(automaticChecks: appPreferences.automaticUpdateChecks)
         updateStatus = updateCoordinator.status
@@ -658,6 +666,7 @@ final class AppState: ObservableObject {
             notice(unverified)
         }
         let save = SettingsSave(submission.kind)
+        if case .configurationSettled(let receipt) = outcome { lastConfigurationApplied = receipt.applied }
         if case .configurationSettled(let receipt) = outcome,
            !receipt.runtime.write.isVerified || !receipt.platform.write.isVerified {
             // A mismatch an own command's write may still explain is resubmitted once it does; it is no failure yet.
@@ -780,9 +789,13 @@ final class AppState: ObservableObject {
     func importConfiguration(from url: URL) throws {
         // A panel answered after the quit began starts nothing.
         guard !quitFence else { return }
-        let imported = try ProxyConfigPersistence.loadImport(from: url)
-        config = imported
+        config = try loadImport(from: url)
         saveConfig()
+    }
+
+    /// An import file read through the startup load's gate, assigned to nothing.
+    func loadImport(from url: URL) throws -> ProxyConfig {
+        try ProxyConfigPersistence.loadImport(from: url)
     }
 
     /// Writes the draft to a file the user chose. The destination passes the state root's own guard first, so an export cannot write
@@ -802,17 +815,31 @@ final class AppState: ObservableObject {
     func savePassword(_ password: String) {
         // After the quit's fence no app administration starts: the store is not written, and the host is not told.
         guard !quitFence else { return }
+        let hash: SecretBytes
         do {
             // The only plaintext entry in the credential pipeline is the `SecureField` string, released when this returns.
-            let hash: SecretBytes = try NTLMAuth.ntHash(for: password)
-            try credentialManager.saveHash(hash, for: config)
-            isShowingOnboarding = false
-            logStore.log(.notice, "Saved proxy credentials to Keychain.", category: .auth)
-            notifyCredentialsChanged()
+            hash = try NTLMAuth.ntHash(for: password)
         } catch {
             lastErrorMessage = error.localizedDescription
             logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
+            return
         }
+        if saveCredentialHash(hash) { isShowingOnboarding = false }
+    }
+
+    /// Saves an NTLM hash for the draft's identity and tells the host. False, with the banner, when it was not saved.
+    func saveCredentialHash(_ hash: SecretBytes) -> Bool {
+        guard !quitFence else { return false }
+        do {
+            try credentialManager.saveHash(hash, for: config)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
+            return false
+        }
+        logStore.log(.notice, "Saved proxy credentials to Keychain.", category: .auth)
+        notifyCredentialsChanged()
+        return true
     }
 
     func clearCredentials() {
@@ -1304,6 +1331,7 @@ final class AppState: ObservableObject {
 
     /// Typed recovery events classify the generic notifications; no event is paired with a snapshot.
     private func observed(_ events: [ControlRuntimeEvent]) {
+        setup.observe(events)
         for event in events {
             if case .configWorkflow(.held(phase: .start, input: _, reason: .inputReplaced))? = event.typed {
                 // Decision 0037: a newer write replaced the input a Start captured, so the host held its remaining work (the whole Start,
@@ -1913,6 +1941,119 @@ final class AppState: ObservableObject {
         if let failure = result.observationFailure {
             logStore.log(.warning, "Quit: observation ended early (\(failure)).", category: .system)
         }
+    }
+
+    // MARK: - First-run setup (decision 0060)
+
+    /// Whether the setup's last save submitted a configuration, and whether the runtime then took it (`ControlConfigurationReceipt.applied`).
+    private var setupSaveSubmitted = false
+    private var lastConfigurationApplied: Bool?
+
+    private var setupStateStore: any SetupStateStoring { composition.setupState(stateSession.environment.setupStateFile) }
+
+    /// A skipped or finished setup is offered again only from the menu. An unreadable record offers it, and says why.
+    private func setupWasClosed() -> Bool {
+        let (state, problem) = setupStateStore.load()
+        if let problem {
+            recordSetupEvent(RuntimeEvent(kind: .config, event: "setup.state_unreadable", detail: "reason=\(problem)"), level: .warning)
+        }
+        return state.closedAt != nil
+    }
+
+    /// A window closed by Quit is not a skip.
+    func rememberSetupClosed() {
+        guard !quitFence else { return }
+        do {
+            try setupStateStore.save(SetupState(closedAt: Date()))
+        } catch {
+            recordSetupEvent(RuntimeEvent(kind: .config, event: "setup.state_not_saved", detail: "reason=\(error.localizedDescription)"),
+                             level: .warning)
+        }
+    }
+
+    /// Saves both drafts now through the editor and waits for it: true when the files hold them.
+    func saveSetupDrafts(config: ProxyConfig, platform: PlatformIntegrationConfig) async -> Bool {
+        guard phase == .ready, !quitFence, let editor else { return false }
+        await editor.settle()
+        if self.config != config { self.config = config }
+        if platformConfig != platform { platformConfig = platform }
+        setupSaveSubmitted = editor.ledger.isDirty(.configuration)
+        lastConfigurationApplied = nil
+        saveConfig()
+        await editor.settle()
+        return !editor.ledger.isDirty(.configuration)
+    }
+
+    /// The login item, written alone once the editor is idle. The saved flag when it is the one asked for, nil otherwise.
+    func setLaunchAtLoginForSetup(_ enabled: Bool) async -> Bool? {
+        guard let editor else { return nil }
+        await editor.settle()
+        if editor.ledger.saved.platform.launchAtLogin != enabled {
+            setLaunchAtLogin(enabled)
+            await editor.settle()
+        }
+        guard editor.ledger.saved.platform.launchAtLogin == enabled, !loginItemRegistrationOwed else { return nil }
+        return enabled
+    }
+
+    enum SetupStart: Equatable {
+        case running
+        case failed(String)
+        /// Saved, but the proxy does not run on what was saved.
+        case notApplied(String)
+    }
+
+    /// The setup test's Start, the menu's own saved Start. A proxy that already runs is ready only once the runtime took the saved values:
+    /// a configuration that blocks a start is saved only, and the running proxy keeps the old one.
+    func startProxyForSetup() async -> SetupStart {
+        guard controlsEnabled, let modules = runtime.stamp?.modules else { return .failed("Conduit's runtime is not ready yet.") }
+        if let blocker = editor?.ledger.saved.config.startBlockingProblems.first {
+            return .notApplied(blocker.localizedDescription)
+        }
+        switch runtime.runtimeStatus.state {
+        case .running, .degraded, .recovering:
+            guard !setupSaveSubmitted || lastConfigurationApplied == true else {
+                return .notApplied("the running proxy did not take the saved settings. Open Events for the reason.")
+            }
+            return .running
+        case .starting:
+            return .failed("the proxy is already starting. Test again in a moment.")
+        case .stopped, .failed:
+            guard mayStart() else { return .failed(activationHeld ?? "a start is held.") }
+            let outcome = await withCheckedContinuation { continuation in
+                send(.start(.proxy, ifModuleRevision: modules.proxy, conditionalDNSRevision: modules.dns)) { outcome in
+                    continuation.resume(returning: outcome)
+                }
+            }
+            proxyStarted(outcome, restart: false)
+            if case .configurationSettled(let receipt)? = outcome,
+               receipt.modules.contains(ControlModuleReceipt(module: .proxy, result: .started)) {
+                return .running
+            }
+            return .failed(runtime.proxyError ?? (outcome == nil ? "the start was not admitted." : "the proxy did not start."))
+        }
+    }
+
+    /// Whether this app's own running proxy is bound to `port`.
+    func servesProxy(onPort port: Int) -> Bool {
+        [.running, .degraded, .recovering].contains(runtime.runtimeStatus.state) && runtime.bindings.proxyPort == port
+    }
+
+    /// The Browser Test URL from Settings, or the default when the saved one does not parse. The setup shows the URL it fetched.
+    var setupTestURL: URL {
+        do {
+            return try PACPreviewTarget.parse(appPreferences.preferredBrowserTestURL)
+        } catch {
+            return Self.defaultSetupTestURL
+        }
+    }
+
+    static let defaultSetupTestURL = URL(string: AppPreferences.defaultBrowserTestURL)!
+
+    /// Event first, log line derived from it.
+    func recordSetupEvent(_ event: RuntimeEvent, level: LogLevel) {
+        eventLog.append(event)
+        logStore.log(level, "Setup: \(event.event) \(event.detail ?? "")", category: .system)
     }
 
     // MARK: - Events

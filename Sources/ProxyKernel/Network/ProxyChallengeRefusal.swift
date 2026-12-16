@@ -49,6 +49,7 @@ package final class ProxyChallengeRefusingDelegate: NSObject, URLSessionTaskDele
     package enum Client: String, Sendable {
         case doh
         case originResolver = "origin_resolver"
+        case setupTest = "setup_test"
     }
 
     private let client: Client

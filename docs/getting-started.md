@@ -1,6 +1,6 @@
-# Getting Started
+# Getting Started from source
 
-This guide walks you through building Conduit from source and getting a working proxy in under 5 minutes.
+This guide is for contributors: it builds Conduit from source and runs it headless or as an app. To install a release and set it up, see the [quick start](quick-start.md). Agents and scripts that configure an installed Conduit should use [agent setup](agent-setup.md).
 
 ## Prerequisites
 
@@ -42,21 +42,23 @@ Create a config file at `/tmp/pm-proxy/config.json`:
 
 ```json
 {
-  "proxy": {
-    "port": 3128,
-    "upstreamProxies": [
-      {
-        "host": "your-corporate-proxy.example.com",
-        "port": 8080,
-        "enabled": true
-      }
-    ]
-  },
-  "auth": {
-    "mode": "systemNegotiated"
-  }
+  "schemaVersion": 2,
+  "localPort": 3128,
+  "upstreams": [
+    {
+      "id": "6F1C2B0E-6D7A-4C59-9C8E-0E5E8C1F2A01",
+      "name": "",
+      "host": "proxy.example.com",
+      "port": 8080,
+      "enabled": true,
+      "priority": 0
+    }
+  ],
+  "authMode": "systemNegotiated"
 }
 ```
+
+[Agent setup](agent-setup.md#3-write-the-configuration) explains each field.
 
 Then run with that state dir:
 
@@ -68,10 +70,8 @@ swift run pm-proxy --state-dir /tmp/pm-proxy
 
 | Mode | What it does |
 |------|-------------|
-| `systemNegotiated` | Kerberos (from your `kinit` TGT) with NTLM fallback |
-| `kerberos` | Kerberos only — requires an active TGT |
-| `ntlmv2` | NTLMv2 only — requires saved credentials |
-| `none` | No upstream auth (for unauthenticated proxies) |
+| `systemNegotiated` | Kerberos from your ticket, with NTLM fallback. Conduit answers only when the proxy asks, so it also suits a proxy that asks for nothing |
+| `ntlmv2` | NTLMv2 only; requires a password saved in the app |
 
 For Kerberos, ensure you have a valid ticket:
 
@@ -94,10 +94,7 @@ On first launch, macOS may show a Gatekeeper warning because the app is ad-hoc s
 
 ### First-Time Setup
 
-1. The app opens a setup wizard on first launch
-2. Choose your auth mode (Kerberos recommended if your enterprise uses it)
-3. Configure your upstream proxy address
-4. Click "Enable" — the proxy starts and macOS system proxy is configured
+When no upstream and no PAC URL are configured, the app opens **Set Up Conduit**: the upstream, sign-in, local port, a test through the proxy, and the login and system options. The [quick start](quick-start.md#3-follow-the-setup) describes each screen. **Set Up Conduit…** in the menu bar popover opens it again.
 
 ### Privileged Helper (Optional)
 
