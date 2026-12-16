@@ -45,11 +45,14 @@ extension RuntimeHost {
         // Read before the take: every read up to this number delivered its reading before it was counted.
         let landed = networkReadsLanded.withLockedValue { $0 }
         let pending = splitDNSDetection.take()
-        if let pending { applyNetworkResolver(pending.network) }
-        if let mark = networkTrustHoldMark.withLockedValue({ $0 }), landed > mark {
-            networkTrustHoldMark.withLockedValue { $0 = nil }
-            orchestrator.restoreNetworkTrust()
+        // A lookup the hold released routes on what this reading brought, pushed rules included, so it opens last.
+        defer {
+            if let mark = networkTrustHoldMark.withLockedValue({ $0 }), landed > mark {
+                networkTrustHoldMark.withLockedValue { $0 = nil }
+                orchestrator.restoreNetworkTrust()
+            }
         }
+        if let pending { applyNetworkResolver(pending.network) }
         guard let pending else { return }
         // Not following, the observer reads only the network's DNS, so its failures are not split DNS's.
         for change in pending.store {

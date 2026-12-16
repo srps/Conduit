@@ -16,6 +16,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     private let manualIP = "198.51.100.20"
     private let publicIP = "203.0.113.7"
     private let networkIP = "203.0.113.40"
+    private let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
 
     override func tearDown() async throws {
         await harness?.tearDown()
@@ -302,6 +303,26 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.events("dns.network_trust_restored"), ["reason=system_wake network=Office"])
     }
 
+    /// A proxy's name waiting on the hold routes on the table the ending reading leaves: here that reading brings the
+    /// tunnel's pushed resolvers, so the name goes to the tunnel's server, not to the network the stale table named.
+    @RuntimeActor func testAProxyNameWaitingOnTheHoldGoesToTheServersTheEndingReadingPushed() async throws {
+        let running = try await startTrustedOfficeAfterWake { $0.upstreams[0].host = "proxy.corp.example" }
+        let port = running.port
+        let lookup = Task { try await SplitDNSProbe.resolve("proxy.corp.example", port: port) }
+        try await waitForAWaitingLookup(running)
+        running.harness.vpn.liveInterfaceNames = ["utun6"]
+        running.harness.vpn.connectedInterfaceName = "utun6"
+        running.harness.vpn.emit(.connected)
+
+        running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
+        let answer = try await lookup.value
+        await running.host.deliveries.drain()
+
+        XCTAssertEqual(answer, corpIP, "the pushed server answered the proxy's name")
+        XCTAssertEqual(running.network.totalQueries, 0, "the network's server was not asked for the proxy's name")
+        XCTAssertEqual(running.events("dns.network_trust_restored").count, 1)
+    }
+
     @RuntimeActor private func waitForAWaitingLookup(_ running: Running) async throws {
         for _ in 0..<500 where running.host.orchestrator.networkTrustHold.waiterCount == 0 {
             try await Task.sleep(for: .milliseconds(10))
@@ -310,11 +331,13 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     }
 
     /// A host trusted by the office network with trust-first-after-wake on, just woken, the wake's reading held.
-    @RuntimeActor private func startTrustedOfficeAfterWake(trustHoldWait: TimeAmount? = nil) async throws -> Running {
-        let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
+    @RuntimeActor private func startTrustedOfficeAfterWake(
+        trustHoldWait: TimeAmount? = nil, configure: (inout ProxyConfig) -> Void = { _ in }
+    ) async throws -> Running {
         let running = try await start(primed: PushedResolverReading(network: office), trustHoldWait: trustHoldWait) {
             $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
             $0.dns.trustedNetworkDNSFirstAfterWake = true
+            configure(&$0)
         }
         await running.report(.disconnected(reason: .userInitiated), live: [])
         XCTAssertEqual(running.host.orchestrator.networkTrust.match?.network.name, "Office", "precondition: trusted")

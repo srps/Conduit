@@ -1097,11 +1097,19 @@ final class DNSResolutionCore: @unchecked Sendable {
     private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
         let domain = DNSWireFormat.extractDomainName(from: queryBytes)
         let config = configProvider()
-        let table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        var table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        // The reading that ends a hold can also bring pushed rules, so the lookup routes on the table read after it.
+        let mayUseTrust = table.rule(matching: domain) == nil
+            && trustedNetworkRoute(for: domain, table: table, config: config) != nil
+        let trusted = mayUseTrust ? await trustInEffect() : false
+        if mayUseTrust {
+            table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
+        }
         let rule = table.rule(matching: domain)
         let isMulticast = DNSWireFormat.isMulticastDNSName(domain)
         let isProxyHostViaTunnel = rule == nil && table.usesPushedServers && asksOnlyTheTunnel(domain, config: config)
-        let trustedNetwork = rule == nil ? await trustedNetworkRoute(for: domain, table: table, config: config) : nil
+        let trustedNetwork = rule == nil && trusted
+            ? trustedNetworkRoute(for: domain, table: table, config: config) : nil
         let isInternal = rule != nil || isMulticast || isProxyHostViaTunnel || trustedNetwork != nil
         let queryType = DNSWireFormat.extractQueryType(from: queryBytes)
         let cacheKey = DNSCacheKey(domain: domain.lowercased(), queryType: queryType)
@@ -1452,17 +1460,14 @@ final class DNSResolutionCore: @unchecked Sendable {
 
     /// The matched trusted network's name and servers, when `name` is a credential host to ask them for (decision 0058):
     /// a trusted network matches, no pushed servers are in use, and the name is one `isProtectedHost` keeps from an
-    /// untrusted network's server. The caller asks only for a name under no split-DNS rule.
+    /// untrusted network's server. The caller asks only for a name under no split-DNS rule, and only once
+    /// `trustInEffect` allows the match.
     private func trustedNetworkRoute(
         for name: String, table: SplitDNSTable, config: ProxyConfig
-    ) async -> (name: String, servers: [String])? {
-        func route() -> (name: String, servers: [String])? {
-            guard !table.usesPushedServers, let state = networkResolverProvider?(), let match = state.match,
-                  !state.network.servers.isEmpty, isProtectedHost(name, config: config) else { return nil }
-            return (match.network.eventName, state.network.servers)
-        }
-        guard route() != nil, await trustInEffect() else { return nil }
-        return route()
+    ) -> (name: String, servers: [String])? {
+        guard !table.usesPushedServers, let state = networkResolverProvider?(), let match = state.match,
+              !state.network.servers.isEmpty, isProtectedHost(name, config: config) else { return nil }
+        return (match.network.eventName, state.network.servers)
     }
 
     /// Whether a trusted match may be used, after waiting out a hold (decision 0061). The match is read again after it.
