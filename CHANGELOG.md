@@ -38,6 +38,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 ### Changed
 
 - With `dnsFollowVPNResolvers` off, trusted networks match and DoH's silence falls back to the network's own DNS server in plaintext, as with it on (decision 0059, #367).
+- A new app icon in the macOS icon shape with real transparency, so the Dock, Finder and the disk image no longer show a checkerboard (#285). `scripts/make-app-icon.py` rebuilds it from `Resources/AppIconSource/artwork-1024.png`.
 
 ## 0.7.1
 
