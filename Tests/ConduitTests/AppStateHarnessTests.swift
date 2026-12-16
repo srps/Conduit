@@ -1904,6 +1904,48 @@ final class AppStateHarnessTests: XCTestCase {
         await harness.settle("the replaced helper's busy reading shows") { state.helperStatus == .busy }
     }
 
+    /// A helper pinned to a different build (#282): Settings says so and offers the reinstall, the refusal is asked once rather than
+    /// per command, and DNS does not read as applied. The reinstall's status read releases the hold, and the next Start applies.
+    func testAHelperInstalledForADifferentBuildIsShownAskedOnceAndNeverReadAsApplied() async throws {
+        let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
+        let pinMessage = HelperCallerRefusal.notPinned(identifier: "io.github.srps.Conduit").message
+        harness.helper.status = .callerNotAccepted(message: pinMessage)
+        harness.machine.privilege.refusingCaller = pinMessage
+        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["192.0.2.1"] }
+        let state = await harness.ready()
+        await harness.settle("the refusal is the helper's status") { state.helperStatus == .callerNotAccepted(message: "") }
+        XCTAssertEqual(HelperStatusPresentation.label(for: state.helperStatus), "Installed for a different build")
+        XCTAssertEqual(HelperStatusPresentation.primaryActionTitle(for: state.helperStatus), "Reinstall Helper")
+        XCTAssertEqual(HelperStatusPresentation.privilegeHint(for: state.helperStatus), "(helper refuses this build)")
+
+        state.toggleDNS()
+        await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
+        await harness.settle("DNS says system DNS was not applied") {
+            state.runtime.dnsError == SurfaceNotApplied.helperRefused.systemDNSError
+        }
+        XCTAssertEqual(wifi.dnsServers, ["192.0.2.1"], "system DNS was never pointed at the relay")
+        XCTAssertEqual(harness.machine.privilege.commands.map(\.command), [.startDNSRelay],
+                       "the first refused command holds the refusal; nothing after it asks the helper")
+        await harness.settle("the host reported why") {
+            self.harness.hostEventsText.contains("platform.surface_not_applied")
+                && self.harness.hostEventsText.contains("surface=system_dns reason=helper_refused")
+                && self.harness.hostEventsText.contains("auth.privilege_helper_refusal_held")
+        }
+
+        harness.machine.privilege.refusingCaller = nil
+        state.installHelper()
+        await harness.settle("the reinstalled helper serves") { state.helperStatus == .installed }
+        await harness.settle("the reinstall's status read released the hold") {
+            self.harness.hostEventsText.contains("auth.privilege_helper_refusal_released")
+        }
+        state.toggleDNS()
+        await harness.settle("DNS stops") { state.runtime.dnsRunState == .stopped }
+        state.toggleDNS()
+        await harness.settle("DNS runs again") { state.runtime.dnsRunState == .running }
+        await harness.settle("system DNS points at the relay") { self.wifi.dnsServers == ["127.0.0.1"] }
+        await harness.settle("the DNS error cleared") { state.runtime.dnsError == nil }
+    }
+
     // MARK: Import, banners and Apply (L3)
 
     /// A valid import passes the startup gate, becomes the draft and is saved as a commit; the source file keeps its bytes.

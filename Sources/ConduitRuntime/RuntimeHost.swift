@@ -85,6 +85,9 @@ package final class RuntimeHost {
     /// side-effect paths (apply on start, revert on a failed start) without
     /// touching the real system configuration.
     private let privilegeClient: any PrivilegeClient
+    /// Between the base client and the audit: a helper that refuses this caller is asked once per burst, and the host's status
+    /// reads release or start the hold.
+    let helperRefusalHold: HelperRefusalHold
     private let auditedPrivilegeClient: any PrivilegeClient
     /// The subprocess runner behind the `networksetup` and `launchctl`
     /// managers, and the directories they write. Supplied by `effects`, so a
@@ -241,6 +244,11 @@ package final class RuntimeHost {
     /// snapshots project it as the DNS error while the kernel runs the forwarder and reports no error of its own (`snapshot()`).
     private(set) var dnsRelayUnresponsive = false {
         didSet { if dnsRelayUnresponsive != oldValue { onControlStateChange?() } }
+    }
+    /// Why the last write of system DNS for the running forwarder did not land; `nil` once one did. Projected as the DNS error while
+    /// management is on and the forwarder runs, so the app never reads system DNS as on when it was never applied.
+    private(set) var systemDNSNotApplied: SurfaceNotApplied? {
+        didSet { if systemDNSNotApplied != oldValue { onControlStateChange?() } }
     }
     private(set) var declinedLaunchRecovery: [PlatformSurface: LaunchRecoveryOutcome] = [:] {
         didSet {
@@ -517,8 +525,9 @@ package final class RuntimeHost {
         self.privilegeClient = privilege.client
         self.helperStatusSource = privilege.helperStatus
         self.splitDNSHelperCheckInterval = splitDNSHelperCheckInterval
+        self.helperRefusalHold = HelperRefusalHold(base: privilege.client, eventSink: { diagnosticsEventLog.append($0) })
         self.auditedPrivilegeClient = AuditingPrivilegeClient(
-            base: self.privilegeClient,
+            base: self.helperRefusalHold,
             eventSink: { diagnosticsEventLog.append($0) }
         )
         // The flap-window readers close over the box, not a copy of its values: a reload's new timings reach the monitor.
@@ -765,6 +774,17 @@ package final class RuntimeHost {
         declinedLaunchRecovery[surface] = nil
     }
 
+    /// The outcome of a write that points system DNS at the running forwarder. A failure is reported every time it happens.
+    func recordSystemDNSApply(failure: (any Error)?) {
+        guard let failure else {
+            systemDNSNotApplied = nil
+            return
+        }
+        let event = SurfaceNotApplied.event(surface: "system_dns", error: failure)
+        systemDNSNotApplied = SurfaceNotApplied(failure)
+        recordLifecycle(event, level: .warning)
+    }
+
     /// The relay system DNS points at answers this run. A reading that lands after management went off stopped its timer and relay,
     /// so it says nothing about the machine.
     private func relayAnswered() {
@@ -828,6 +848,7 @@ package final class RuntimeHost {
         let environment = environmentManager
         let resolvers = dnsManager
         let logger = self.logger
+        let events = orchestrator.eventLog
         let endpoints = advertisedEndpoints(for: config, source: "start",
                                             advertised: platform.manageSystemProxy || platform.manageEnvironmentVariables)
         let vpnConnected = splitDNSGate.entriesWanted
@@ -842,7 +863,9 @@ package final class RuntimeHost {
                     do {
                         try systemProxy.apply(config: config, mode: platform.systemProxyMode, logger: logger, endpoints: endpoints)
                     } catch {
-                        logger.log(.warning, "Could not apply system proxy settings (non-fatal): \(error.localizedDescription)", category: .system)
+                        let event = SurfaceNotApplied.event(surface: "system_proxy", error: error)
+                        events.append(event)
+                        logger.log(.warning, "Lifecycle: \(event.event) \(event.detail ?? "")", category: .system)
                     }
                 }
             }
@@ -1257,9 +1280,10 @@ package final class RuntimeHost {
                 recordLifecycle(RuntimeEvent(kind: .config, event: "platform.location_restore_withheld",
                                              detail: "surface=\(kind.rawValue) reason=launch_recovery_declined"))
             }
-            let (proxyRetry, systemDNSApplied) = await platformWork.run { () -> (Duration?, Bool) in
+            let (proxyRetry, systemDNSApplied, dnsFailure) = await platformWork.run { () -> (Duration?, Bool, (any Error)?) in
                 var retry: Duration?
                 var systemDNSApplied = false
+                var dnsFailure: (any Error)?
                 do {
                     if !proxyToken.isSuperseded && !withholdProxyRestore {
                         retry = try proxy.reconcileLocation(config: config, mode: platform.systemProxyMode, endpoints: endpoints,
@@ -1275,14 +1299,16 @@ package final class RuntimeHost {
                         systemDNSApplied = try dns.reconcileLocation(apply: applyDNS, forwarderPort: forwarderPort, logger: logger)
                     }
                 } catch {
+                    if applyDNS { dnsFailure = error }
                     let event = RuntimeEvent(kind: .config, event: "platform.location_failed", detail: "operation=reconcile surface=systemDNS reason=\(error.localizedDescription)")
                     events.append(event)
                     logger.log(.warning, "Network location: \(event.detail ?? "")", category: .system)
                 }
-                return (retry, systemDNSApplied)
+                return (retry, systemDNSApplied, dnsFailure)
             }
             // The apply restarted the relay at this run's forwarder before writing, so the machine is this run's.
             if systemDNSApplied { surfaceWritten(.systemDNS) }
+            if systemDNSApplied || dnsFailure != nil { recordSystemDNSApply(failure: dnsFailure) }
             if let proxyRetry { scheduleProxyRepairRetry(after: proxyRetry) }
         } while locationReconcileWanted
     }
@@ -1532,6 +1558,7 @@ package final class RuntimeHost {
                     DispatchQueue.global(qos: .utility).async { continuation.resume(returning: helper.status) }
                 }
                 guard !Task.isCancelled else { return }
+                self?.helperRefusalHold.observe(reading)
                 if self?.observeHelperForSplitDNS(available: reading.serves, trigger: "helper_check") == true { return }
             }
             self?.splitDNSHelperCheck = nil
@@ -1894,7 +1921,7 @@ extension RuntimeHost {
             writer.record(event)
         }
         let privilege = effects.privilege(emit)
-        let audited = AuditingPrivilegeClient(base: privilege.client, eventSink: emit)
+        let audited = AuditingPrivilegeClient(base: HelperRefusalHold(base: privilege.client, eventSink: emit), eventSink: emit)
         let runner = effects.commandRunner
         let journal = PlatformStateJournal(fileURL: environment.platformStateFile, logger: logger, eventSink: emit)
         let locationRecovery = effects.networkLocationStoreFactory(audited).map {
@@ -2225,15 +2252,19 @@ extension RuntimeHost: RuntimeReconcilerHost {
             // (`quiesceEffects`), so it stops the timer armed here.
             let systemDNS = systemDNSManager
             let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-            let landed = await platformWork.run { () -> Bool in
+            let (saved, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
                 let saved = attemptFlagStep("Could not save current DNS state (non-fatal)", logger: logger) {
                     try systemDNS.saveCurrentDNS(logger: logger)
                 }
-                let applied = attemptFlagStep("Could not set system DNS after the setting changed", logger: logger) {
+                do {
                     try systemDNS.apply(forwarderPort: forwarderPort, logger: logger)
+                    return (saved, nil)
+                } catch {
+                    return (saved, error)
                 }
-                return saved && applied
             }
+            let landed = saved && applyFailure == nil
+            recordSystemDNSApply(failure: applyFailure)
             startDNSHealthTimer(forwarderPort: forwarderPort)
             if landed { surfaceWritten(.systemDNS) }
             requestVPNDNSOverrideRun(pollStatus: true)

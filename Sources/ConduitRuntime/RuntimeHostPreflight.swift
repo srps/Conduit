@@ -81,6 +81,7 @@ extension RuntimeHost {
             }
         }
         guard generation == preflight.generation, !workflow.isTerminal else { return .failed(.staleRevision) }
+        helperRefusalHold.observe(reading)
         let verdict = held.updated(by: reading)
         let becameAvailable = verdict.serves && !preflight.heldHelperStatus.serves
         preflight.heldHelperStatus = verdict

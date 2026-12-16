@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import AppKit
 import ConduitRuntime
+import ConduitShared
 import Darwin
 import Foundation
 import PlatformMac
@@ -65,6 +66,9 @@ struct DevLaunchOptions: Equatable {
     /// Start the proxy once the runtime can take a Start, as the menu's
     /// switch would, so a screenshot shows a serving instance without a click.
     var start = false
+    /// The fake helper answers as one installed for a different build: its
+    /// status and every privileged call are the caller-pin refusal.
+    var helperRefuses = false
 
     static var defaultStateDirectory: URL {
         URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -118,7 +122,7 @@ struct DevLaunchOptions: Equatable {
         protectedDirectories: [URL] = productionStateDirectories
     ) throws -> DevLaunchOptions? {
         let args = Array(arguments.dropFirst())
-        let devFlags: Set<String> = ["--dev-state-dir", "--section", "--vpn", "--upstream", "--start"]
+        let devFlags: Set<String> = ["--dev-state-dir", "--section", "--vpn", "--upstream", "--start", "--helper-refuses"]
         let flagged = args.contains(flag)
         guard flagged || isDevBundle(bundleIdentifier) else {
             if let stray = args.first(where: { devFlags.contains($0) }) {
@@ -167,6 +171,8 @@ struct DevLaunchOptions: Equatable {
                 options.upstream = try endpoint(from: try value())
             case "--start":
                 options.start = true
+            case "--helper-refuses":
+                options.helperRefuses = true
             default:
                 break
             }
@@ -480,6 +486,11 @@ enum DevLaunch {
         // The helper's status and install/uninstall, and the saved password, which the app writes and the host reads: without these the
         // dev instance would reach the installed helper and the login Keychain.
         let helper = FakeHelperLifecycle()
+        if options.helperRefuses {
+            let refusal = HelperCallerRefusal.notPinned(identifier: DevLaunchOptions.devBundleIdentifier).message
+            helper.status = .callerNotAccepted(message: refusal)
+            machine.privilege.refusingCaller = refusal
+        }
         let secrets = InMemorySecretStore()
         let composition = devComposition(
             machine: machine, vpn: vpn, loginItems: loginItems, helper: helper, secrets: secrets, home: home

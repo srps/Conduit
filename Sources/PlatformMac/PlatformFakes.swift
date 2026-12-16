@@ -92,6 +92,18 @@ package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendab
     }
     private var _atLoginwindow = false
 
+    /// Answers as a helper whose caller pin refuses this build: every call, recorded first, is refused `.unauthorized` with this message.
+    package var refusingCaller: String? {
+        get { lock.withLock { _refusingCaller } }
+        set { lock.withLock { _refusingCaller = newValue } }
+    }
+    private var _refusingCaller: String?
+
+    /// The refusal a call gets while `refusingCaller` is set.
+    package var callerRefusal: PrivilegeClientError? {
+        refusingCaller.map { PrivilegeClientError.refused(.unauthorized, $0) }
+    }
+
     /// The value lists of every recorded `operation`.
     package func commands(matching operation: PrivilegedOperation) -> [[String]] {
         commands.filter { $0.command == operation }.map(\.values)
@@ -109,6 +121,7 @@ package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendab
 
     package func dnsRelayStatus() throws -> DNSRelayStatus? {
         if let error { throw error }
+        if let callerRefusal { throw callerRefusal }
         return relayStatus
     }
 
@@ -128,6 +141,7 @@ package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendab
         try lock.withLock {
             _vpnDNSOverrideRequests.append(request)
             if let error { throw error }
+            if let _refusingCaller { throw PrivilegeClientError.refused(.unauthorized, _refusingCaller) }
             return _vpnDNSOverrideReply
         }
     }
@@ -143,6 +157,7 @@ package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendab
             if onMainThread { _mainThreadOperations.append(contentsOf: batch.map(\.operation)) }
             _commands.append(contentsOf: batch.map { ($0.operation, $0.values) })
             if let error { return error }
+            if let _refusingCaller { return PrivilegeClientError.refused(.unauthorized, _refusingCaller) }
             for step in batch {
                 if _atLoginwindow {
                     let command = HelperCommand(step.operation)
@@ -196,7 +211,7 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
         var autoproxyURL = ""
         var autoproxyEnabled = false
         var bypassDomains: [String] = []
-        var dnsServers: [String] = []
+        package var dnsServers: [String] = []
 
         /// Whether anything on the service routes traffic through a proxy.
         package var routesThroughAProxy: Bool {
@@ -437,7 +452,8 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
     // MARK: PrivilegeClient
 
     package func dnsRelayStatus() throws -> DNSRelayStatus? {
-        try lock.withLock {
+        if let refusal = privilege.callerRefusal { throw refusal }
+        return try lock.withLock {
             if let _relayStatusFailure { throw _relayStatusFailure }
             guard let _relayTarget else { return nil }
             guard _dnsRelayRunning, let _dnsRelayTargetPort else { return .notRunning }
