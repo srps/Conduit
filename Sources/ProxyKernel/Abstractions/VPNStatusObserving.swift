@@ -44,8 +44,9 @@ package protocol VPNStatusObserving: AnyObject, Sendable {
     var liveInterfaceNames: [String] { get }
 }
 
-/// What asked the VPN observer for a reading outside its own schedule
-/// (`vpn.reconcile_requested reason=`).
+/// What asked an observer of the dynamic store for a reading outside its own
+/// schedule: the VPN observer (`vpn.reconcile_requested reason=`) and the
+/// pushed-resolver observer (`dns.network_reading_requested reason=`).
 package enum VPNReconcileReason: String, Sendable {
     case systemWake = "system_wake"
     case networkPath = "network_path"
