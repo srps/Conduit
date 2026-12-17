@@ -301,6 +301,39 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         XCTAssertNil(client.arm)
     }
 
+    /// A DNS edit restarts the forwarder. A pass during the rebind disarms for `relay_not_serving`, and the restart's end asks
+    /// for the pass that arms again, rather than leaving the override off until the next health reading.
+    @RuntimeActor func testAPassDuringADNSEditsRebindDisarmsAndTheRestartsEndArmsAgain() async throws {
+        try requireForwardingAudit()
+        let client = ScriptedVPNDNSOverrideClient()
+        let rebind = RebindGate()
+        let running = try await start(override: client, rebind: rebind)
+        await running.report(.connected, live: ["utun6"])
+        let target = VPNResolverOverrideArm(service: "com.cisco.anyconnect", servers: [tunnelServer])
+        XCTAssertEqual(client.arm, target)
+
+        await rebind.arm()
+        var edited = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
+        edited.dohProviders.append("http://127.0.0.1:9/dns-query")
+        try ProxyConfigPersistence.save(edited, in: running.harness.environment)
+        let reload = Task { @RuntimeActor in await running.host.reloadConfiguration() }
+        for _ in 0..<500 where !(await rebind.holding) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotEqual(running.host.orchestrator.snapshot.dnsRunState, .running, "the rebind is held")
+        running.host.requestVPNDNSOverrideRun(pollStatus: false)
+        await running.host.deliveries.drain()
+        XCTAssertNotNil(running.index("dns.vpn_override_disarmed reason=relay_not_serving"))
+        XCTAssertNil(client.arm)
+
+        await rebind.open()
+        _ = await reload.value
+        await running.host.deliveries.drain()
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+        XCTAssertEqual(running.lines.filter { $0.hasPrefix("config.dns_restart") }, ["config.dns_restart reason=dns_section"])
+        XCTAssertEqual(client.arm, target, "the restart's end arms again, with no health reading")
+    }
+
     /// Off the RuntimeActor: the host's pass runs while this waits.
     nonisolated private static func block(on semaphore: DispatchSemaphore) async {
         await Task.detached { wait(on: semaphore) }.value
