@@ -149,7 +149,8 @@ SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPu
           "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession", "PromptRead"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
 OVERRIDE_SAFETY = ["TypeOK", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
-                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn"]
+                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn",
+                   "ArmsOnlyWhileFollowing", "RestartLeavesPass"]
 OVERRIDE_LIVENESS = ["EventuallyWithdrawn", "KeyReturns"]
 TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
 
@@ -254,7 +255,7 @@ CHECKS = [
 OVERRIDE_NONE = dict(MaxVersions=1, MaxDisconnects=0, MaxGateFlaps=0, MaxIPv4Flaps=0, MaxLoopbackLists=0,
                      MaxConfigdRestarts=0, MaxOwnerExits=0, MaxHelperCrashes=0, MaxRelayDeaths=0,
                      MaxForwarderFaults=0, MaxDNSStops=0, MaxLostReplies=0, MaxRemovalRefusals=0,
-                     MaxProbeSocketFailures=0, MaxBusyCommands=0)
+                     MaxProbeSocketFailures=0, MaxBusyCommands=0, MaxDNSEdits=0, MaxFollowOffs=0)
 OVERRIDE_CLIENT = dict(OVERRIDE_NONE, MaxVersions=3, MaxDisconnects=1, MaxGateFlaps=1, MaxIPv4Flaps=1,
                        MaxLoopbackLists=1, MaxConfigdRestarts=1, MaxDNSStops=1)
 OVERRIDE_PROCESS = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxIPv4Flaps=1, MaxOwnerExits=1,
@@ -265,6 +266,9 @@ OVERRIDE_LIVE = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxIPv4Flap
                      MaxOwnerExits=1, MaxRelayDeaths=1, MaxForwarderFaults=1)
 OVERRIDE_HELPER_FAULTS = dict(OVERRIDE_NONE, MaxVersions=1, MaxDisconnects=1, MaxOwnerExits=1, MaxForwarderFaults=1,
                               MaxDNSStops=1, MaxRemovalRefusals=1, MaxProbeSocketFailures=1, MaxBusyCommands=1)
+# A DNS section edit's restart and following turned off (#403), with a lost reply and a gate flap to vary the arm.
+OVERRIDE_DNS_EDIT = dict(OVERRIDE_NONE, MaxVersions=2, MaxGateFlaps=1, MaxLostReplies=1, MaxDNSStops=1,
+                         MaxDNSEdits=2, MaxFollowOffs=1)
 CHECKS += [
     Check("override-safety-client", OVERRIDE_CLIENT, invariants=OVERRIDE_SAFETY,
           full=dict(OVERRIDE_CLIENT, MaxVersions=4, MaxOwnerExits=1), spec=OVERRIDE),
@@ -277,6 +281,9 @@ CHECKS += [
     Check("override-helper-faults", OVERRIDE_HELPER_FAULTS, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
           full=dict(OVERRIDE_HELPER_FAULTS, MaxRelayDeaths=1, MaxIPv4Flaps=1), spec=OVERRIDE,
           shard="helper-faults"),
+    Check("override-dns-edit", OVERRIDE_DNS_EDIT, invariants=OVERRIDE_SAFETY,
+          full=dict(OVERRIDE_DNS_EDIT, MaxDisconnects=1, MaxForwarderFaults=1),
+          spec=OVERRIDE),
 ]
 
 CHECK_NAMED = {check.name: check for check in CHECKS}
@@ -444,6 +451,7 @@ OVERRIDE_REFUSED_EXIT = dict(OVERRIDE_NONE, MaxVersions=1, MaxOwnerExits=1, MaxR
 OVERRIDE_SOCKET_FAILS = dict(OVERRIDE_NONE, MaxVersions=1, MaxForwarderFaults=1, MaxProbeSocketFailures=1)
 OVERRIDE_BUSY = dict(OVERRIDE_NONE, MaxVersions=1, MaxBusyCommands=1)
 OVERRIDE_BUSY_REFUSED = dict(OVERRIDE_BUSY, MaxRemovalRefusals=1)
+OVERRIDE_RESTART = dict(OVERRIDE_NONE, MaxVersions=1, MaxDNSEdits=1)
 
 # The combined design (0049 as revised in #330): each `swift` text names the change in the code that breaks it.
 MUTANTS += [
@@ -499,7 +507,7 @@ MUTANTS += [
         "ov-kept-stop-rearms",
         "RuntimeHostVPNDNSOverride.vpnDNSOverrideInputs: drop `|| workflow.dnsIntent.fenced` from `dnsStopping`, "
         "so a Stop that kept the relay serving arms the key again on the rearmed health timer's next pass (8a29485)",
-        [('/\\ a.dns = "on" /\\ vgate', '/\\ a.dns \\in {"on", "kept"} /\\ vgate')],
+        [('/\\ a.dns = "on" /\\ a.follow', '/\\ a.dns \\in {"on", "kept"} /\\ a.follow')],
         "ArmsOnlyWhileDNSOn"),
     override_mutant(
         "ov-arm-before-live-set",
@@ -594,6 +602,13 @@ MUTANTS += [
         "tried again while the command still holds the loop",
         [("RetriesExpiry == TRUE", "RetriesExpiry == FALSE")],
         "BoundHeld", bounds=OVERRIDE_BUSY_REFUSED),
+    override_mutant(
+        "ov-restart-leaves-no-pass",
+        "RuntimeHost.applyConfigChange: delete the `requestVPNDNSOverrideRun` after a DNS section edit, so a pass "
+        "during the restart's rebind disarms for `relay_not_serving` and nothing arms again until the next health "
+        "reading (#403)",
+        [("PassesAfterRestart == TRUE", "PassesAfterRestart == FALSE")],
+        "RestartLeavesPass", bounds=OVERRIDE_RESTART),
 ]
 
 
