@@ -51,6 +51,33 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   minute, until the process ran out of file descriptors and every new
   connection, including name lookups, failed. `pm-sim
   connect-abandoned-before-tunnel` covers the HTTP and SOCKS5 listeners.
+- After a wake or a network change, Conduit no longer trusts the previous
+  network's DNS server until it has read the new network's DNS (decision
+  0061, #399). Before, the trusted-network match from before the change
+  could send the proxies' names and, with trust-first-after-wake on, ordinary
+  lookups to a server on a network the Mac had left. A lookup that would use
+  the match waits at most 2 s for the reading, then goes on as on an
+  untrusted network. New events: `dns.network_trust_withheld`,
+  `dns.network_trust_restored` and `dns.network_trust_hold_expired`.
+- Conduit re-reads the network's DNS on a wake and on a settled network
+  change, so a missed system notification no longer leaves a stale
+  trusted-network match (#387). The read emits
+  `dns.network_reading_requested`.
+- The VPN verdict is reconciled from a fresh reading on a wake and on a
+  network change, instead of being assumed connected after a wake (#314,
+  unit U5 of the level-triggered detection design).
+- After a DNS settings change, the full-tunnel resolver override (decision
+  0049) arms again as soon as the DNS forwarder has restarted. Before, a
+  decision made during the restart turned it off until the next DNS health
+  check, up to 30 s, with the VPN's resolver first (#403).
+- Settings labels a privileged helper installed for a different build of
+  Conduit "Installed for a different build" and offers **Reinstall Helper**;
+  the DNS and Tunnels banners say it refuses this build (#282). While
+  it refuses, Conduit asks it at most once a minute instead of on every
+  command, and a system DNS or system proxy change it refused is reported as
+  not applied (`platform.surface_not_applied`) rather than shown as active.
+  New events: `auth.privilege_helper_refusal_held` and
+  `auth.privilege_helper_refusal_released`.
 
 ## 0.7.1
 
