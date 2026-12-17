@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/conduit-icon-256.png" width="128" height="128" alt="Conduit app icon">
+
 # Conduit
 
 A macOS menu-bar proxy manager for corporate networks: Kerberos, NTLM, PAC, and upstream failover in one native app.
