@@ -22,7 +22,9 @@ CONSTANTS
     MaxLostReplies,
     MaxRemovalRefusals,
     MaxProbeSocketFailures,
-    MaxBusyCommands
+    MaxBusyCommands,
+    MaxDNSEdits,
+    MaxFollowOffs
 
 ABSENT == 0
 NONE == 0
@@ -52,6 +54,9 @@ AgeGate == TRUE
 Watchdog == TRUE
 RetriesExpiry == TRUE
 RechecksPerTransport == TRUE
+PassesAfterRestart == TRUE
+\* Which passes are asked for is tracked only where a restart can happen, so the other checks' state spaces stay as they were.
+TracksPasses == MaxDNSEdits > 0
 \* unverifiedSecondsToWithdraw over tickSeconds: the ticks a key may go without a confirmed answer.
 UnverifiedTicks == 3
 
@@ -78,7 +83,8 @@ HFresh(up, seen) == [up |-> up, pub |-> FALSE, armN |-> NONE, owner |-> 0, seen 
                      busy |-> FALSE, wdOff |-> FALSE]
 FreshApp(id, dns) == [alive |-> TRUE, id |-> id, dns |-> dns, view |-> NONE, snap |-> NEVER,
                       live |-> NONE, held |-> NOHELD, taken |-> NONE, known |-> NONE, unArm |-> NONE,
-                      req |-> "none", reqN |-> NONE]
+                      req |-> "none", reqN |-> NONE, follow |-> TRUE, restarting |-> FALSE,
+                      due |-> FALSE, ended |-> FALSE]
 
 Init ==
     /\ vkey = 1 /\ svc = TRUE /\ ver = 1 /\ vgate = TRUE /\ okey = FALSE
@@ -89,8 +95,9 @@ Init ==
                  lb |-> MaxLoopbackLists, cfg |-> MaxConfigdRestarts, exits |-> MaxOwnerExits,
                  crashes |-> MaxHelperCrashes, relay |-> MaxRelayDeaths, fwd |-> MaxForwarderFaults,
                  stops |-> MaxDNSStops, lost |-> MaxLostReplies, refusals |-> MaxRemovalRefusals,
-                 sock |-> MaxProbeSocketFailures, busy |-> MaxBusyCommands]
-    /\ ghost = [vwritten |-> FALSE, armStopped |-> FALSE]
+                 sock |-> MaxProbeSocketFailures, busy |-> MaxBusyCommands, edits |-> MaxDNSEdits,
+                 unfollow |-> MaxFollowOffs]
+    /\ ghost = [vwritten |-> FALSE, armStopped |-> FALSE, armUnfollowed |-> FALSE]
 
 OwnerAlive == app.alive /\ app.id = h.owner
 ExitPending == watch /\ ~OwnerAlive
@@ -138,7 +145,7 @@ AppAwake == app.alive /\ fwd # "silent"
 
 MayArm(a) == a.known # NONE \/ (ReleasesUnconfirmed /\ a.unArm # NONE) \/ a.req = "arm"
 Want(a) ==
-    /\ a.dns = "on" /\ vgate /\ a.view \in Versions /\ (a.live = a.view \/ ~ServersInUse)
+    /\ a.dns = "on" /\ a.follow /\ vgate /\ a.view \in Versions /\ (a.live = a.view \/ ~ServersInUse)
     /\ RelayUp /\ rwant /\ fwd = "answers" /\ a.held = NOHELD
 
 Done(a) == [a EXCEPT !.req = "none", !.reqN = NONE]
@@ -223,13 +230,13 @@ ConfigdRestart ==
 
 OwnerExit ==
     /\ app.alive /\ budget.exits > 0
-    /\ app' = [FreshApp(app.id, "off") EXCEPT !.alive = FALSE]
+    /\ app' = [FreshApp(app.id, "off") EXCEPT !.alive = FALSE, !.follow = app.follow]
     /\ fwd' = "refuses" /\ budget' = [budget EXCEPT !.exits = @ - 1]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, ghost>>
 
 AppLaunch ==
     /\ ~app.alive
-    /\ app' = FreshApp(app.id + 1, "off")
+    /\ app' = [FreshApp(app.id + 1, "off") EXCEPT !.follow = app.follow]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
 \* A crash or SIGTERM. configd removes a dead session's temporary keys as the session's port dies.
@@ -287,7 +294,7 @@ ProbeSocketRecovers ==
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, watch, relay, rwant, fwd, app, budget, ghost>>
 
 ForwarderRecovers ==
-    /\ app.alive /\ app.dns # "off" /\ fwd # "answers"
+    /\ app.alive /\ app.dns # "off" /\ fwd # "answers" /\ ~app.restarting
     /\ fwd' = "answers"
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, app, budget, ghost>>
 
@@ -423,30 +430,62 @@ AppRead ==
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
 \* A kept Stop keeps the monitor and the live set (c9bfbd1).
-NewSet == IF app.dns \notin {"on", "kept"} \/ ~vgate THEN NONE
+NewSet == IF app.dns \notin {"on", "kept"} \/ ~vgate \/ ~app.follow THEN NONE
           ELSE IF app.view # NONE THEN app.view
           ELSE app.taken
 
-\* While the own key may be armed, a new set waits for the disarm.
+\* While the own key may be armed, a new set waits for the disarm. Every take asks for a pass.
+Take(a, set) ==
+    LET hold == HoldBeforeDisarm /\ MayArm(a)
+    IN [a EXCEPT !.taken = set, !.held = IF hold THEN set ELSE @, !.live = IF hold THEN @ ELSE set, !.due = TracksPasses]
+
 AppTake ==
     /\ AppAwake /\ NewSet # app.taken
-    /\ LET hold == HoldBeforeDisarm /\ MayArm(app)
-       IN app' = [app EXCEPT !.taken = NewSet,
-                             !.held = IF hold THEN NewSet ELSE @,
-                             !.live = IF hold THEN @ ELSE NewSet]
+    /\ app' = Take(app, NewSet)
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
+
+\* `dns.followVPNResolvers` turned off: the detection stops following and the empty set is taken in the same turn.
+AppFollowOff ==
+    /\ AppAwake /\ app.follow /\ budget.unfollow > 0
+    /\ app' = Take([app EXCEPT !.follow = FALSE], NONE)
+    /\ budget' = [budget EXCEPT !.unfollow = @ - 1]
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, ghost>>
+
+\* A DNS section edit restarts the forwarder: its listeners close and rebind while it stays admitted, so the monitor,
+\* the live set and a held set stay, and the relay's lookups to Conduit are refused until the rebind.
+AppRestartBegin ==
+    /\ AppAwake /\ app.dns = "on" /\ ~app.restarting /\ fwd = "answers" /\ budget.edits > 0
+    /\ app' = [app EXCEPT !.restarting = TRUE] /\ fwd' = "refuses"
+    /\ budget' = [budget EXCEPT !.edits = @ - 1]
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, ghost>>
+
+\* The rebind lands and the reload asks for a pass. `ended`: a restart ended and no pass has run since. `due`: a pass
+\* was asked for and has not run; a pass that was running when it was asked for runs again.
+AppRestartEnd ==
+    /\ app.alive /\ app.restarting
+    /\ app' = [app EXCEPT !.restarting = FALSE, !.ended = TRUE,
+                                !.due = @ \/ PassesAfterRestart] /\ fwd' = "answers"
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, budget, ghost>>
 
 AppPass ==
     /\ AppAwake /\ app.req = "none"
-    /\ ghost' = [ghost EXCEPT !.armStopped = @ \/ (Want(app) /\ app.known # app.view /\ app.dns # "on")]
+    /\ ghost' = [ghost EXCEPT !.armStopped = @ \/ (Want(app) /\ app.known # app.view /\ app.dns # "on"),
+                              !.armUnfollowed = @ \/ (Want(app) /\ app.known # app.view /\ ~app.follow)]
     /\ CASE Want(app) /\ app.known # app.view ->
-              app' = [app EXCEPT !.req = "arm", !.reqN = app.view]
+              app' = [app EXCEPT !.req = "arm", !.reqN = app.view, !.due = FALSE, !.ended = FALSE]
          [] ~Want(app) /\ MayArm(app) ->
-              app' = [app EXCEPT !.req = "disarm"]
+              app' = [app EXCEPT !.req = "disarm", !.due = FALSE, !.ended = FALSE]
          [] OTHER ->
               /\ ~MayArm(app) /\ app.held # NOHELD
-              /\ app' = [app EXCEPT !.live = app.held, !.held = NOHELD]
+              /\ app' = [app EXCEPT !.live = app.held, !.held = NOHELD, !.due = FALSE, !.ended = FALSE]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget>>
+
+\* A pass asked for that finds nothing to do, during a restart's rebind for one.
+AppPassIdle ==
+    /\ AppAwake /\ app.due /\ app.req = "none"
+    /\ ~(Want(app) /\ app.known # app.view) /\ ~(~Want(app) /\ MayArm(app)) /\ ~(~MayArm(app) /\ app.held # NOHELD)
+    /\ app' = [app EXCEPT !.due = FALSE, !.ended = FALSE]
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 
 AppPoll ==
     /\ AppAwake /\ app.req = "none" /\ MayArm(app) /\ HelperFree
@@ -478,7 +517,7 @@ AppStartDNS ==
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, budget, ghost>>
 
 AppStop ==
-    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ budget.stops > 0
+    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ ~app.restarting /\ budget.stops > 0
     /\ app' = [app EXCEPT !.dns = "stop_disarm"] /\ budget' = [budget EXCEPT !.stops = @ - 1]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, ghost>>
 
@@ -508,7 +547,8 @@ EnvNext == OwnerExit \/ AppLaunch \/ HelperDown \/ RelayDies \/ ForwarderRecover
 HelperNext == HAccept(FALSE) \/ HAccept(TRUE) \/ HSync \/ HTick \/ HCleanup \/ HDeferredStop \/ HRelayRestart
               \/ HOwnerExit \/ HStart \/ HBusyEnd
 AppNext == AppRead \/ AppTake \/ AppPass \/ AppPoll \/ AppCallFails \/ AppRestartRelay
-           \/ AppStartDNS \/ AppStop \/ AppTdDisarm \/ AppTdRelay
+           \/ AppStartDNS \/ AppStop \/ AppTdDisarm \/ AppTdRelay \/ AppFollowOff \/ AppRestartBegin \/ AppRestartEnd
+           \/ AppPassIdle
 
 Terminal == ~ENABLED (ClientNext \/ EnvNext \/ HelperNext \/ AppNext) /\ UNCHANGED vars
 
@@ -533,6 +573,8 @@ TypeOK ==
     /\ fwd \in {"answers", "refuses", "silent", "probeOnly", "tcpLost"}
     /\ app.dns \in {"on", "stop_disarm", "stop_wait_disarm", "stop_relay", "stop_wait_relay", "kept", "off"}
     /\ app.req \in {"none", "arm", "disarm", "startRelay", "stopRelay"}
+    /\ app.follow \in BOOLEAN /\ app.restarting \in BOOLEAN
+    /\ app.due \in BOOLEAN /\ app.ended \in BOOLEAN
 
 \* Whenever the own key is in the store, the helper and its relay run and the VPN publishes servers,
 \* every lookup is answered by Conduit or by the VPN's servers. A dead relay is the helper's fault, like a crash.
@@ -551,6 +593,15 @@ VPNKeyUntouched == ~ghost.vwritten
 ArmsOnlyWhileDNSOn == ~ghost.armStopped
 
 NoLoopbackTarget == (okey /\ UsingFailover) => FailoverTarget # LB
+
+\* Once following is off, the app sends no arm: the empty set waits for the disarm, and nothing arms on the reading
+\* the monitor still takes. Harm: resolver #1 in front of a VPN whose servers Conduit no longer serves.
+ArmsOnlyWhileFollowing == ~ghost.armUnfollowed
+
+\* A restart that ends with the override disarmed, when a pass would arm it, leaves that pass asked for. A pass
+\* during the rebind disarms, since the forwarder is not running. Harm: the VPN's resolver stays first until the
+\* next health reading, up to 30 s, and public names fail on a VPN whose servers answer only internal ones.
+RestartLeavesPass == ~(app.ended /\ ~app.due /\ app.req = "none" /\ ~MayArm(app) /\ Want(app))
 
 \* Once the helper has handled every event, a pending cleanup included, its key is in the store only for a live
 \* owner and a usable VPN.

@@ -1990,6 +1990,10 @@ extension RuntimeHost: RuntimeReconcilerHost {
     package func applyConfigChange(_ new: ProxyConfig, from old: ProxyConfig) async -> RuntimeConfigApplication {
         await orchestrator.applyConfigChange(new, from: old)
         reconcileSplitDNSDetection()
+        // A pass during a DNS edit's rebind disarms, since the forwarder is not running; nothing else asks for one once it runs.
+        if ConfigDiff(old: old, new: new).dnsChanged {
+            requestVPNDNSOverrideRun(pollStatus: false)
+        }
         if new.dns.importCiscoTrustedNetworks != old.dns.importCiscoTrustedNetworks {
             applyTrustedNetworkSources()
         }

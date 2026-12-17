@@ -370,6 +370,7 @@ enum PMSim {
         "dns-vpn-override-split-tunnel",
         "dns-vpn-override-flap",
         "dns-vpn-override-tcp-bind-fails",
+        "dns-vpn-override-dns-edit",
         "dns-own-key-conduit-gone",
         "dns-own-key-conduit-hung",
         "dns-own-key-conduit-probe-only",
@@ -645,6 +646,8 @@ enum PMSim {
             return [try await VPNDNSOverrideScenarios.flap()]
         case "dns-vpn-override-tcp-bind-fails":
             return [try await VPNDNSOverrideScenarios.tcpBindFails()]
+        case "dns-vpn-override-dns-edit":
+            return [try await VPNDNSOverrideScenarios.dnsEdit()]
         case "dns-own-key-conduit-gone":
             return [try await VPNDNSOverrideScenarios.ownKeyConduitGone()]
         case "dns-own-key-conduit-hung":

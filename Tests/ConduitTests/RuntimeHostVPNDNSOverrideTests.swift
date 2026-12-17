@@ -6,6 +6,28 @@ import ConduitShared
 @testable import PlatformMac
 @testable import ProxyKernel
 
+/// Once armed, holds the next DNS start between its UDP and TCP binds, so a DNS edit's restart stays mid-rebind until it opens.
+private actor RebindGate {
+    private var armed = false
+    private(set) var holding = false
+    private var release: CheckedContinuation<Void, Never>?
+
+    func arm() { armed = true }
+
+    func hold() async {
+        guard armed else { return }
+        armed = false
+        holding = true
+        await withCheckedContinuation { release = $0 }
+    }
+
+    func open() {
+        armed = false
+        release?.resume()
+        release = nil
+    }
+}
+
 final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
     private var harness: InteractiveHostHarness?
     private let tunnelServer = "192.0.2.53"
@@ -51,7 +73,8 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
 
     /// `locations` restores system DNS through location recovery, which can keep the relay serving; `dnsOnly` starts DNS alone.
     @RuntimeActor private func start(
-        override client: ScriptedVPNDNSOverrideClient?, locations: FakeNetworkLocationStore? = nil, dnsOnly: Bool = false
+        override client: ScriptedVPNDNSOverrideClient?, locations: FakeNetworkLocationStore? = nil, dnsOnly: Bool = false,
+        rebind: RebindGate? = nil
     ) async throws -> Running {
         let corp = try await FakeSplitDNSServer.start(domain: "corp.example", ip: corpIP)
         let doh = try await AnsweringDoHProvider.start(group: MultiThreadedEventLoopGroup.singleton, ip: "203.0.113.7")
@@ -74,6 +97,15 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         harness.vpnDNSOverride = client
         harness.locationStore = locations
         let host = try await harness.makeHost()
+        if let rebind {
+            // These tests send no lookups, so the forwarder needs no split-DNS or trust wiring.
+            host.orchestrator.dnsForwarder = LocalDNSForwarder(
+                group: MultiThreadedEventLoopGroup.singleton, logger: DiscardingLogSink(),
+                configProvider: host.orchestrator.configSnapshotProvider,
+                willBindTCP: { _ in await rebind.hold() }
+            )
+            addTeardownBlock { await rebind.open() }
+        }
         if dnsOnly {
             _ = try await host.startDNS()
         } else {
@@ -199,11 +231,23 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
     }
 
     /// Following turned off while an arm is out (decision 0059): the empty set waits for the pass, the pass disarms before the
-    /// forwarder loses the tunnel's servers, and the observer's reading, which still names the tunnel, arms nothing again.
+    /// forwarder loses the tunnel's servers, and the observer's reading, which still names the tunnel, arms nothing again. Here
+    /// the arm's reply lands after the edit's DNS restart has rebound, so the pass withholds for `not_in_use`.
     @RuntimeActor func testFollowingTurnedOffWhileAnArmIsOutDisarmsBeforeTheSetDropsAndNeverRearms() async throws {
+        try await assertFollowingTurnedOffWhileAnArmIsOut(replyDuringTheRebind: false, disarm: "not_in_use")
+    }
+
+    /// The same edit with the arm's reply landing while the restart's rebind is held (#403): the forwarder is not running, so
+    /// the pass withholds for `relay_not_serving`, still before the set drops, and the pass after the restart arms nothing.
+    @RuntimeActor func testFollowingTurnedOffWithTheArmsReplyDuringTheRebindDisarmsBeforeTheSetDropsAndNeverRearms() async throws {
+        try await assertFollowingTurnedOffWhileAnArmIsOut(replyDuringTheRebind: true, disarm: "relay_not_serving")
+    }
+
+    @RuntimeActor private func assertFollowingTurnedOffWhileAnArmIsOut(replyDuringTheRebind: Bool, disarm reason: String) async throws {
         try requireForwardingAudit()
         let client = ScriptedVPNDNSOverrideClient()
-        let running = try await start(override: client)
+        let rebind = RebindGate()
+        let running = try await start(override: client, rebind: rebind)
         let applying = DispatchSemaphore(value: 0)
         let proceed = DispatchSemaphore(value: 0)
         client.onEachCall { request in
@@ -217,20 +261,33 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         await Self.block(on: applying)
         client.onEachCall { _ in }
 
+        await rebind.arm()
         var edited = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
         edited.dns.followVPNResolvers = false
         try ProxyConfigPersistence.save(edited, in: running.harness.environment)
         let reload = Task { @RuntimeActor in await running.host.reloadConfiguration() }
-        for _ in 0..<500 where running.host.vpnDNSOverrideHeldSet == nil {
+        for _ in 0..<500 where !(await rebind.holding) || running.host.vpnDNSOverrideHeldSet == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(running.host.vpnDNSOverrideHeldSet?.rules, [], "the empty set waits for the pass")
-        proceed.signal()
-        _ = await reload.value
+        XCTAssertNotEqual(running.host.orchestrator.snapshot.dnsRunState, .running, "the restart's rebind is held")
+        if replyDuringTheRebind {
+            proceed.signal()
+            await running.host.deliveries.drain()
+            await rebind.open()
+            _ = await reload.value
+        } else {
+            await rebind.open()
+            _ = await reload.value
+            XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+            proceed.signal()
+        }
         await running.host.deliveries.drain()
 
         let armed = try XCTUnwrap(running.index("dns.vpn_override_armed"))
-        let disarmed = try XCTUnwrap(running.index("dns.vpn_override_disarmed reason=not_in_use"))
+        let disarms = running.lines.filter { $0.hasPrefix("dns.vpn_override_disarmed") }
+        XCTAssertEqual(disarms, ["dns.vpn_override_disarmed reason=\(reason)"])
+        let disarmed = try XCTUnwrap(running.index("dns.vpn_override_disarmed"))
         let dropped = try XCTUnwrap(running.index("dns.split_table_changed detected_domains=0"))
         XCTAssertLessThan(armed, disarmed)
         XCTAssertLessThan(disarmed, dropped, "the disarm lands before the forwarder loses the tunnel's servers")
@@ -242,6 +299,39 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         await running.host.deliveries.drain()
         XCTAssertEqual(client.requests.filter { if case .arm = $0 { true } else { false } }.count, 1, "nothing arms again")
         XCTAssertNil(client.arm)
+    }
+
+    /// A DNS edit restarts the forwarder. A pass during the rebind disarms for `relay_not_serving`, and the restart's end asks
+    /// for the pass that arms again, rather than leaving the override off until the next health reading.
+    @RuntimeActor func testAPassDuringADNSEditsRebindDisarmsAndTheRestartsEndArmsAgain() async throws {
+        try requireForwardingAudit()
+        let client = ScriptedVPNDNSOverrideClient()
+        let rebind = RebindGate()
+        let running = try await start(override: client, rebind: rebind)
+        await running.report(.connected, live: ["utun6"])
+        let target = VPNResolverOverrideArm(service: "com.cisco.anyconnect", servers: [tunnelServer])
+        XCTAssertEqual(client.arm, target)
+
+        await rebind.arm()
+        var edited = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
+        edited.dohProviders.append("http://127.0.0.1:9/dns-query")
+        try ProxyConfigPersistence.save(edited, in: running.harness.environment)
+        let reload = Task { @RuntimeActor in await running.host.reloadConfiguration() }
+        for _ in 0..<500 where !(await rebind.holding) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotEqual(running.host.orchestrator.snapshot.dnsRunState, .running, "the rebind is held")
+        running.host.requestVPNDNSOverrideRun(pollStatus: false)
+        await running.host.deliveries.drain()
+        XCTAssertNotNil(running.index("dns.vpn_override_disarmed reason=relay_not_serving"))
+        XCTAssertNil(client.arm)
+
+        await rebind.open()
+        _ = await reload.value
+        await running.host.deliveries.drain()
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+        XCTAssertEqual(running.lines.filter { $0.hasPrefix("config.dns_restart") }, ["config.dns_restart reason=dns_section"])
+        XCTAssertEqual(client.arm, target, "the restart's end arms again, with no health reading")
     }
 
     /// Off the RuntimeActor: the host's pass runs while this waits.

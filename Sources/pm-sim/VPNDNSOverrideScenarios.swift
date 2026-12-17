@@ -184,6 +184,46 @@ enum VPNDNSOverrideScenarios {
         }
     }
 
+    /// DNS section edits while the key is published: each restarts the forwarder, a VPN report during the rebind asks for a pass
+    /// that may disarm for `relay_not_serving`, and the restart's end asks for the pass that publishes the key again (#403). Whether
+    /// that pass decides inside the rebind is up to the scheduler; `RuntimeHostVPNDNSOverrideTests` holds the rebind to make sure.
+    @RuntimeActor
+    static func dnsEdit() async throws -> ScenarioResult {
+        try await run(name: "dns-vpn-override-dns-edit") { stage, check in
+            try await stage.connect()
+            check("the key lands", try await stage.until { stage.ownKey != nil })
+            stage.publish()
+            try await stage.pass()
+
+            for round in 1...5 {
+                var edited = try ProxyConfigPersistence.load(in: stage.environment)
+                edited.dohProviders.append("http://127.0.0.1:\(round)/dns-query")
+                try ProxyConfigPersistence.save(edited, in: stage.environment)
+                let reload = Task { @RuntimeActor in await stage.host.reloadConfiguration() }
+                // Bounded: a round whose rebind this misses still checks the key.
+                for _ in 0..<2_000 where stage.host.status().dnsRunState == "running" {
+                    try await Task.sleep(for: .microseconds(100))
+                }
+                stage.vpn.emit(.connected)
+                _ = await reload.value
+                try await stage.pass()
+                check("edit \(round): the key is published after the restart, with no health reading",
+                      stage.ownKey != nil && stage.host.status().dnsRunState == "running")
+            }
+        } verify: { events, check in
+            let lines = names(events)
+            check("each edit restarted the forwarder",
+                  lines.filter { $0.hasPrefix("config.dns_restart") }.count == 5)
+            // The run ends with a Stop, which disarms as `stop`.
+            let disarms = lines.filter { $0.hasPrefix("dns.vpn_override_disarmed") && $0 != "dns.vpn_override_disarmed reason=stop" }
+            check("before the Stop, a disarm comes only from a pass during a rebind",
+                  disarms.allSatisfy { $0 == "dns.vpn_override_disarmed reason=relay_not_serving" })
+            check("every disarm is followed by an arm",
+                  lines.filter { $0.hasPrefix("dns.vpn_override_armed") }.count == disarms.count + 1)
+            check("nothing failed", !lines.contains { $0.hasPrefix("dns.vpn_override_failed") })
+        }
+    }
+
     @RuntimeActor
     static func ownKeyHelperDies() async throws -> ScenarioResult {
         try await run(name: "dns-own-key-helper-dies") { stage, check in
