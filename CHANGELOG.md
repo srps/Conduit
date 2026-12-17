@@ -40,6 +40,18 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - With `dnsFollowVPNResolvers` off, trusted networks match and DoH's silence falls back to the network's own DNS server in plaintext, as with it on (decision 0059, #367).
 - A new app icon in the macOS icon shape with real transparency, so the Dock, Finder and the disk image no longer show a checkerboard (#285). `scripts/make-app-icon.py` rebuilds it from `Resources/AppIconSource/artwork-1024.png`.
 
+### Fixed
+
+- An HTTP CONNECT whose client hangs up after the upstream accepted the
+  tunnel, but before Conduit answers the client, no longer leaves the
+  upstream connection open. Nothing closed it, and with its reads paused it
+  never saw the upstream close, so each one held a socket, a connection-pool
+  slot and an outbound-registry entry until a VPN transition closed it.
+  Through the corporate upstream proxies this leaked about 20 sockets a
+  minute, until the process ran out of file descriptors and every new
+  connection, including name lookups, failed. `pm-sim
+  connect-abandoned-before-tunnel` covers the HTTP and SOCKS5 listeners.
+
 ## 0.7.1
 
 A patch release of fixes to 0.7.0.

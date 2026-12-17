@@ -223,17 +223,21 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         return connectUpstreamTunnel(target: requestHead.uri, authSource: authSource, proxyChain: proxyChain, on: clientEL)
             .hop(to: clientEL)
             .flatMap { [weak self] (upstreamChannel, endpoint, authMethod) in
-                guard let self else {
-                    return clientEL.makeFailedFuture(ConnectionPoolError.invalidResponse)
-                }
                 upstreamChannel.assertDialed(on: clientEL)
-                return self.attachHTTPTunnel(
+                let attached = self?.attachHTTPTunnel(
                     clientContext: ctx,
                     upstreamChannel: upstreamChannel,
                     target: requestHead.uri,
                     endpoint: endpoint,
                     onTunnelClosed: { pool.removeDedicatedTunnelByChannel(upstreamChannel); onTunnelClosed() }
-                ).map { (endpoint: endpoint, authMethod: authMethod) }
+                ) ?? clientEL.makeFailedFuture(ConnectionPoolError.invalidResponse)
+                // The handshake handler holds the upstream's reads paused, so
+                // a tunnel no relay took would never see its peer close.
+                return attached.flatMapError { error in
+                    pool.removeDedicatedTunnelByChannel(upstreamChannel)
+                    upstreamChannel.close(mode: .all, promise: nil)
+                    return clientEL.makeFailedFuture(error)
+                }.map { (endpoint: endpoint, authMethod: authMethod) }
             }
     }
 
