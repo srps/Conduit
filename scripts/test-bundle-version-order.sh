@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # The bundle versions bundle-app.sh writes, ordered by the Sparkle comparator
 # the updater links: a local build is offered the published release of its
-# own VERSION and nothing older, and a local build of an unreleased VERSION
-# is never offered the last release. Builds ConduitUpdater for Sparkle.framework.
+# own VERSION and nothing older, a build past that release's tag is not
+# offered it, and a local build of an unreleased VERSION is never offered the
+# last release. Builds ConduitUpdater for Sparkle.framework.
 #
 #   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer scripts/test-bundle-version-order.sh
 set -euo pipefail
@@ -63,11 +64,17 @@ if ! "$WORK/order" "${cases[@]}" \
     "$version" "$next$suffix" "a local build of an unreleased VERSION is not offered the last release" \
     "$next$suffix" "$next" "that build is offered its own release once published" \
     "$version" "$next" "releases keep their order" \
-    "$version-$suffix" "$version" "not below with a dash: Sparkle drops everything from a '-' on"; then
+    "$version-$suffix" "$version" "not below with a dash: Sparkle drops everything from a '-' on" \
+    "$version.0" "$version" "not offered: a build at the release tag equals that release" \
+    "$version" "$version.1" "a build past the release tag is not offered that release" \
+    "$version.9" "$version.10" "builds past the tag order by commit count" \
+    "$version.999" "$next" "a build past the release tag is offered the next release" \
+    "$version.999" "$next$suffix" "a build of the next VERSION orders above one past the last tag"; then
     echo "" >&2
-    echo "Sparkle compares CFBundleVersion with the feed's sparkle:version. bundle-app.sh gives every build except" >&2
-    echo "the published package VERSION plus '$suffix' so the owner's local build is offered the published release" >&2
-    echo "of the same VERSION. Choose a suffix Sparkle orders as above: letters straight after the last number." >&2
+    echo "Sparkle compares CFBundleVersion with the feed's sparkle:version. bundle-app.sh gives a build whose history" >&2
+    echo "contains the v<VERSION> tag VERSION.<commits since the tag>, so it is never offered the release it holds," >&2
+    echo "and any other build except the published package VERSION plus '$suffix', so it is offered the published" >&2
+    echo "release of the same VERSION. Choose a scheme Sparkle orders as above: letters straight after the last number." >&2
     exit 1
 fi
 echo "all bundle version order checks passed"

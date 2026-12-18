@@ -131,7 +131,7 @@ expect "production display name" "Conduit" "$(plist "$prod" CFBundleDisplayName)
 expect "production update feed kept" "https://github.com/srps/Conduit/releases/latest/download/appcast.xml" "$(plist "$prod" SUFeedURL)"
 expect "production preflight key kept" "1" "$(plist "$prod" ConduitUpdatePreflightVersion)"
 expect "production short version is VERSION" "$version" "$(plist "$prod" CFBundleShortVersionString)"
-expect "a local production build orders below its version's release" "${version}local" "$(plist "$prod" CFBundleVersion)"
+expect "a local production build outside git orders below its version's release" "${version}local" "$(plist "$prod" CFBundleVersion)"
 expect "production updater identifier" "io.github.srps.Conduit.Updater" "$(plist "$prod/Contents/Helpers/Conduit Updater.app" CFBundleIdentifier)"
 if [ -x "$prod/Contents/Library/LaunchServices/io.github.srps.Conduit.Helper" ]; then
     ok "production helper keeps its name"
@@ -163,7 +163,7 @@ expect "dev display name" "Conduit Dev" "$(plist "$dev" CFBundleDisplayName)"
 expect "dev bundle name" "Conduit Dev" "$(plist "$dev" CFBundleName)"
 expect "dev executable keeps the product name" "Conduit" "$(plist "$dev" CFBundleExecutable)"
 expect "dev version comes from VERSION, not bumped" "$version" "$(plist "$dev" CFBundleShortVersionString)"
-expect "dev bundle version is a local build's" "${version}local" "$(plist "$dev" CFBundleVersion)"
+expect "dev bundle version outside git is a local build's" "${version}local" "$(plist "$dev" CFBundleVersion)"
 expect "dev updater identifier" "io.github.srps.Conduit.dev.Updater" "$(plist "$dev/Contents/Helpers/Conduit Updater.app" CFBundleIdentifier)"
 expect "dev has no update feed" "" "$(plist "$dev" SUFeedURL)"
 expect "dev has no update key" "" "$(plist "$dev" SUPublicEDKey)"
@@ -275,6 +275,40 @@ if [ "$rc" -eq 0 ] && [ -d "$scratch/applications/Conduit.app" ] \
 else
     bad "containment under a regressed guard (exit $rc): $out; calls: $(cat "$calls")"
 fi
+
+# A build whose history contains the v<VERSION> tag already holds that release,
+# so it orders above it; one off that history still orders below it.
+tagged="$scratch/tagged"
+cp -R "$fixture" "$tagged"
+in_tagged() { git -C "$tagged" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@" >/dev/null; }
+bundle_version_in_tagged() { # <args...>; prints the built bundle's CFBundleVersion
+    find "$tagged" -maxdepth 1 -name '*.app' -exec rm -rf {} +
+    rm -rf "$tagged/.build"
+    rc=0
+    out="$(cd "$tagged" && PATH="$stubs:$PATH" zsh "$tagged/bundle-app.sh" "$@" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then echo "exit $rc: $out"; return; fi
+    case " $* " in
+        *" --share "*) plist "$tagged/.build/share/Conduit.app" CFBundleVersion ;;
+        *" --dev "*) plist "$tagged/Conduit Dev.app" CFBundleVersion ;;
+        *) plist "$tagged/Conduit.app" CFBundleVersion ;;
+    esac
+}
+in_tagged init -q -b main
+in_tagged add -A
+in_tagged commit -q -m base
+in_tagged tag "v$version"
+expect "a build at the release tag orders above the release" "$version.0" "$(bundle_version_in_tagged)"
+in_tagged commit -q --allow-empty -m one
+in_tagged commit -q --allow-empty -m two
+expect "a build two commits past the release tag" "$version.2" "$(bundle_version_in_tagged)"
+expect "a dev build two commits past the release tag" "$version.2" "$(bundle_version_in_tagged --dev)"
+expect "the published package past the tag keeps VERSION" "$version" "$(bundle_version_in_tagged --share --published)"
+in_tagged checkout -q -b side "v$version~0"
+in_tagged tag -d "v$version"
+in_tagged commit -q --allow-empty -m side-release
+in_tagged tag "v$version"
+in_tagged checkout -q main
+expect "a build off the release tag's history orders below it" "${version}local" "$(bundle_version_in_tagged)"
 
 clean_products
 if [ "$failures" -ne 0 ]; then
