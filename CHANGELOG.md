@@ -7,6 +7,25 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+## 0.8.0
+
+This release closes a connection leak that could take the proxy down after a
+few hours on a VPN that blocks direct traffic: a CONNECT abandoned by its
+client while Conduit set up the upstream tunnel left that upstream socket
+open, until the process ran out of file descriptors and every proxied
+connection failed. It adds **Set Up Conduit**, a first-run setup that imports
+a colleague's settings or asks for the proxy, sign-in and port and then tests
+a real page load, and a **None** sign-in for proxies that ask for none. After
+a wake or a network change, Conduit now waits for a fresh reading of the
+network's DNS before it trusts a network again (decision 0061), and it re-reads
+the VPN state and the network's DNS instead of assuming them. It also carries
+the fixes staged as 0.7.1, which was never published.
+
+**Compatibility.** `config.json` keeps schema two. A file that uses the new
+`"authMode": "none"` cannot be read by 0.7.0 or earlier, which refuses the
+whole file without changing it; choose Kerberos or NTLM before downgrading.
+The helper is unchanged since 0.7.0, so no helper update is needed.
+
 ### Added
 
 - **Set Up Conduit**, a setup window that opens at launch while no upstream
@@ -39,6 +58,16 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 - With `dnsFollowVPNResolvers` off, trusted networks match and DoH's silence falls back to the network's own DNS server in plaintext, as with it on (decision 0059, #367).
 - A new app icon in the macOS icon shape with real transparency, so the Dock, Finder and the disk image no longer show a checkerboard (#285). `scripts/make-app-icon.py` rebuilds it from `Resources/AppIconSource/artwork-1024.png`.
+- The release's TLC check of the 0049 override model runs in three jobs,
+  `rest`, `liveness` and `helper-faults`, instead of one that a slower runner
+  timed out at 180 minutes. Every release still runs every check on tlx and
+  TLC (decision 0057).
+- `pm-sim multi-100`, the perf gate's scenario, no longer fails about one
+  local run in six with connection resets (#366). A burst of half-open
+  loopback connections switched a listener to SYN cookies; the scenario now
+  opens at most 32 tunnels at once, and all 100 streams still run together.
+- The compiler warnings in Conduit's own sources and tests are fixed, except
+  the handler-isolation canary that CI requires (decision 0056).
 
 ### Fixed
 
@@ -78,13 +107,6 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   not applied (`platform.surface_not_applied`) rather than shown as active.
   New events: `auth.privilege_helper_refusal_held` and
   `auth.privilege_helper_refusal_released`.
-
-## 0.7.1
-
-A patch release of fixes to 0.7.0.
-
-### Fixed
-
 - After a reload that changes only the proxy's fixed port while DNS runs, DoH
   lookups through the local proxy dial the new port (#340). Before, the
   forwarder kept the session it built for the old port, and on a VPN that
@@ -115,19 +137,6 @@ A patch release of fixes to 0.7.0.
   keeps `VERSION`; every other build appends `local` (for example
   `0.7.0local`), which the updater orders just below that release and above
   every earlier one. The version shown in the app is unchanged.
-
-### Changed
-
-- The release's TLC check of the 0049 override model runs in three jobs,
-  `rest`, `liveness` and `helper-faults`, instead of one that a slower runner
-  timed out at 180 minutes. Every release still runs every check on tlx and
-  TLC (decision 0057).
-- `pm-sim multi-100`, the perf gate's scenario, no longer fails about one
-  local run in six with connection resets (#366). A burst of half-open
-  loopback connections switched a listener to SYN cookies; the scenario now
-  opens at most 32 tunnels at once, and all 100 streams still run together.
-- The compiler warnings in Conduit's own sources and tests are fixed, except
-  the handler-isolation canary that CI requires (decision 0056).
 
 ## 0.7.0
 
