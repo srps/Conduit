@@ -7,6 +7,14 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+### Changed
+
+- A local build whose git history contains the `v<VERSION>` release tag now
+  has `VERSION` followed by the number of commits since the tag as its bundle
+  version, for example `0.8.0.3`, so the updater never offers it the release
+  it already contains. `VERSION` no longer has to move to the next version
+  after each release.
+
 ## 0.8.0
 
 This release closes a connection leak that could take the proxy down after a
