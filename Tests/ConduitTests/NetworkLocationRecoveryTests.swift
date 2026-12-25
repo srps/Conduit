@@ -1114,7 +1114,7 @@ final class NetworkLocationRecoveryTests: XCTestCase {
             XCTAssertThrowsError(try dns.apply(forwarderPort: 15053, logger: nil))
             XCTAssertFalse(journal.hasRecords(for: .systemDNS))
             store.edit { $0.services[0].enabled = true }
-            dns.reconcile(logger: nil, forwarderPort: 15053)
+            guard case .applied = dns.reconcile(logger: nil, forwarderPort: 15053) else { return XCTFail("the retry applied") }
             XCTAssertEqual(try store.snapshot().services[0].dns, localDNS)
             try dns.clear(logger: nil)
         }
