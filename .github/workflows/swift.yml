@@ -16,6 +16,12 @@ on:
   # By hand: the same full tiers, for example before tagging.
   workflow_dispatch:
 
+# A newer push to a pull request cancels the older run. Pushes, nightly and
+# manual runs are never cancelled.
+concurrency:
+  group: swift-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -26,17 +32,36 @@ env:
   SWIFTNIO_STRICT: "1"
 
 jobs:
-  build:
+  checks:
+    # The checks that only read the repository, so they answer in a minute.
     if: github.event_name != 'schedule'
-
-    runs-on: macos-26
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # Full history, so the decision-record check can see that no record
         # was deleted and no ID reused.
         fetch-depth: 0
+    - name: Event catalogue
+      run: |
+        python3 scripts/check-event-catalogue.py
+        python3 scripts/test-event-catalogue.py
+    - name: Decision records
+      run: |
+        python3 scripts/check-decisions.py --require-history
+        python3 scripts/test-decisions.py
+    - name: CI verdict fails closed and waits for every job
+      run: python3 scripts/test-ci-verdict.py
+
+  build:
+    # The clean, logged build with the checks that read it, and the packaging
+    # and script tests.
+    if: github.event_name != 'schedule'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Build
       # A clean build takes about three minutes; a compiler that stops
       # making progress would otherwise hold the runner for six hours.
@@ -53,20 +78,10 @@ jobs:
       run: |
         python3 scripts/check-third-party-notices.py
         python3 scripts/test-third-party-notices.py
-    - name: Event catalogue
-      run: |
-        python3 scripts/check-event-catalogue.py
-        python3 scripts/test-event-catalogue.py
     - name: Channel handler loop confinement
       run: |
         python3 scripts/check-handler-isolation.py --build-log build.log
         python3 scripts/test-handler-isolation.py
-    - name: Decision records
-      run: |
-        python3 scripts/check-decisions.py --require-history
-        python3 scripts/test-decisions.py
-    - name: Run tests
-      run: xcrun swift test -v
     - name: App entry sequencing (stand-in modules, child processes)
       timeout-minutes: 15
       run: python3 scripts/test-app-entry.py
@@ -97,6 +112,41 @@ jobs:
       run: bash ./scripts/test-create-release-identity.sh
     - name: Update feed release notes render
       run: python3 scripts/test-appcast-notes.py
+
+  tests:
+    # Two halves of ConduitTests, each on its own runner. The same pattern
+    # selects one half and skips it in the other, so every test runs in
+    # exactly one of them. They split the time about evenly.
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - half: A-Q
+          select: --filter
+        - half: R-Z
+          select: --skip
+    name: tests (${{ matrix.half }})
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Run tests
+      env:
+        SELECT: ${{ matrix.select }}
+      run: xcrun swift test -v "$SELECT" '^ConduitTests\.[A-Q]'
+
+  simulator:
+    # The command-line tools end to end: every pm-sim scenario, the pm-proxy
+    # and pm-dns checks, and the perf gate.
+    if: github.event_name != 'schedule'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Build
+      timeout-minutes: 30
+      run: xcrun swift build
     - name: Security boundary regressions
       run: |
         conduit_bin_dir="$(xcrun swift build --show-bin-path)"
@@ -256,11 +306,6 @@ jobs:
     # tlx on a 4-core runner: a few minutes for the default tier; the full
     # tier's combined shard is the slowest (see the skill's Bounds).
     timeout-minutes: 120
-    # A newer push to the same pull request cancels this shard of the older
-    # run, and nothing else; pushes, nightly and manual runs are never cancelled.
-    concurrency:
-      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-${{ matrix.spec }}-${{ matrix.shard }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
@@ -296,9 +341,6 @@ jobs:
     name: vpn-model (detection)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    concurrency:
-      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-detection-gather
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions: {}
     steps:
     - name: Every detection shard passed
@@ -327,9 +369,6 @@ jobs:
     name: vpn-model (override)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    concurrency:
-      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-override-all
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
@@ -382,9 +421,6 @@ jobs:
     # 45 and (detection, rest) about 60; one runner can be 1.5 times slower
     # than another.
     timeout-minutes: 240
-    concurrency:
-      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-reference-${{ matrix.spec }}-${{ matrix.shard }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
@@ -425,9 +461,6 @@ jobs:
     name: vpn-model platform (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    concurrency:
-      group: vpn-model-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}-platform-${{ matrix.os }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
@@ -447,3 +480,20 @@ jobs:
         # .out is hidden, which upload-artifact leaves out by default.
         include-hidden-files: true
         retention-days: 14
+
+  verdict:
+    # The one check main requires (decision 0062). It must run and fail when
+    # another job fails, is cancelled or never runs: GitHub counts a skipped
+    # required check as passing.
+    needs: [checks, build, tests, simulator, vpn-model-plan, vpn-model-shard, vpn-model-detection,
+            vpn-model-override, vpn-model-reference, vpn-model-platform]
+    if: always() && github.event_name != 'schedule'
+    name: CI verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Every job passed, or was skipped by the plan
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: python3 scripts/ci-verdict.py

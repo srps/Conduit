@@ -79,6 +79,7 @@ that quietly remove those boundaries.
 Usage: check-event-catalogue.py [ROOT]
 """
 import bisect
+import functools
 import re
 import sys
 from pathlib import Path
@@ -392,6 +393,14 @@ class Literal:
         self.text, self.built, self.at_event_label, self.line = text, built, at_event_label, line
 
 
+@functools.lru_cache(maxsize=1024)
+def scanned(source):
+    """A file's tokens and literals. Cached by content: test-event-catalogue.py checks the whole tree once per
+    fixture, and all but the mutated file are the same each time."""
+    tokens = tokenize(source)
+    return tokens, literals(tokens)
+
+
 def is_punct(token, characters):
     return token is not None and token.kind == 'punct' and token.text in characters
 
@@ -593,9 +602,9 @@ def check(root):
     for path in sorted((root / 'Sources').rglob('*.swift')):
         relative = path.relative_to(root).as_posix()
         source = path.read_text()
-        tokens = tokenize(source)
+        tokens, file_literals = scanned(source)
         target = pm_sim if relative.startswith(PM_SIM) else product
-        for literal in literals(tokens):
+        for literal in file_literals:
             where = f'{relative}:{literal.line}'
             for names, namespace, _, _, wire, _, authorization in TYPED_FAMILIES:
                 if literal.text.startswith(namespace) and not relative.startswith(TYPED_DIRECTORY) and relative != wire:
@@ -693,12 +702,16 @@ def typed_inventory_problems(root):
     return problems
 
 
-if __name__ == '__main__':
-    root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent)
+def main(root):
     problems, emitted = check(root)
     for found in problems:
         print(f'FAIL {found}', file=sys.stderr)
     if problems:
         print(f'\n{CHANGE_THE_RULE}', file=sys.stderr)
-        sys.exit(1)
+        return 1
     print(f'PASS: docs/events.md catalogues all {len(emitted)} event names in product sources, and nothing more')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent)))

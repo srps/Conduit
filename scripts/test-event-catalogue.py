@@ -3,6 +3,9 @@
 """Fixtures for check-event-catalogue.py: a copy of the repository's Sources/
 and docs/events.md passes, then one mutation per failure the check exists to
 catch, each with the failure it must report, and a few changes it must accept."""
+import contextlib
+import importlib.util
+import io
 import shutil
 import subprocess
 import sys
@@ -11,6 +14,9 @@ from pathlib import Path
 
 script = Path(__file__).with_name('check-event-catalogue.py')
 repository = script.resolve().parent.parent
+spec = importlib.util.spec_from_file_location('check_event_catalogue', script)
+catalogue_check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(catalogue_check)
 PRODUCT = 'Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift'
 PM_SIM = 'Sources/pm-sim/VPNFlapScenarios.swift'
 LOCATION = 'Sources/PlatformMac/LocationSettingsRecovery.swift'
@@ -281,7 +287,12 @@ accepted = [
 
 
 def run(root):
-    return subprocess.run([sys.executable, str(script), str(root)], capture_output=True, text=True)
+    """The check's own `main`, in this process, so a fixture rescans only the file it mutates. The last run, on the
+    repository, is the command line CI uses."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = catalogue_check.main(root)
+    return subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
 
 
 with tempfile.TemporaryDirectory(prefix='conduit-events-') as directory:
@@ -309,7 +320,7 @@ with tempfile.TemporaryDirectory(prefix='conduit-events-') as directory:
                 assert line in failure, (label, 'failure does not explain itself', line, failure)
             assert 'retire it then' in result.stderr, (label, 'no closing paragraph on changing the rule', result.stderr)
 
-result = run(repository)
+result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
 assert result.returncode == 0, ('repository', result.stderr)
 print(f'PASS: event catalogue check accepts the repository and {len(accepted)} benign changes, '
       f'rejects {len(rejected)} mutations')
