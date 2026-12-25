@@ -38,18 +38,29 @@ rejected = [
     ('skips under a failed plan', run(plan='failure', vpn_model_reference='skipped'), 'vpn-model-reference: skipped'),
     ('no results at all', verdict({}), 'no job results'),
 ]
+WHY = (
+    'why: main requires only CI verdict, so a wrong verdict merges unverified work or blocks every merge\n'
+    'see: docs/decisions/0062-one-required-check-on-main.md; if the rule itself changed, change that record and this '
+    'fixture together'
+)
 for label, result in accepted:
-    assert result.returncode == 0, (label, 'was rejected', result.stderr)
+    assert result.returncode == 0, (
+        f'ci-verdict.py rejected {label}:\n{result.stderr}\n'
+        f'fix: let `problems` accept it, or correct its plan output in SKIPPABLE\n{WHY}')
 for label, result, expected in rejected:
-    assert result.returncode != 0, (label, 'was accepted', result.stdout)
+    assert result.returncode != 0, (
+        f'ci-verdict.py accepted {label}:\n{result.stdout}\n'
+        f'fix: make `problems` report every result but success, and `planned_skip` excuse only what the plan says\n{WHY}')
     for text in (expected, 'fix: ', 'why: ', 'see: '):
-        assert text in result.stderr, (label, 'failure does not say', text, result.stderr)
+        assert text in result.stderr, (
+            f'ci-verdict.py rejected {label} without saying "{text}":\n{result.stderr}\n'
+            f'fix: restore it in `problems` or WHY, so whoever hits the failure can act on it\n{WHY}')
 
 jobs = re.split(r'^  ([\w-]+):$', workflow.read_text().split('\njobs:\n', 1)[1], flags=re.MULTILINE)
 bodies = dict(zip(jobs[1::2], jobs[2::2]))
 needs = re.search(r'^    needs: \[(.*?)\]$', bodies['verdict'], re.MULTILINE | re.DOTALL)
 waited = {name.strip() for name in needs.group(1).split(',')}
 assert waited == set(bodies) - {'verdict'}, (
-    'swift.yml: `needs` of the verdict job must name every other job, because main requires only the verdict '
-    f'(decision 0062). Missing: {sorted(set(bodies) - {"verdict"} - waited)}; unknown: {sorted(waited - set(bodies))}')
+    f'swift.yml: `needs` of the verdict job is missing {sorted(set(bodies) - {"verdict"} - waited)} and names unknown '
+    f'jobs {sorted(waited - set(bodies))}\nfix: list every other job of the workflow in `needs`\n{WHY}')
 print(f'PASS: CI verdict accepts {len(accepted)} outcomes, rejects {len(rejected)}, and waits for all {len(waited)} jobs')
