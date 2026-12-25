@@ -201,8 +201,10 @@ enum NetworkLocationScenarios {
         do { try relayDNS.apply(forwarderPort: 15053, logger: nil) }
         catch NetworkSettingsError.unavailable { /* Empty service failure is observable. */ }
         retryStore.edit { $0.services[1].enabled = true }
-        relayDNS.reconcile(logger: nil, forwarderPort: 15053)
-        let sameLocationRetryApplied = try retryStore.snapshot().services[1].dns == localDNS
+        var sameLocationRetryApplied = false
+        if case .applied = relayDNS.reconcile(logger: nil, forwarderPort: 15053) {
+            sameLocationRetryApplied = try retryStore.snapshot().services[1].dns == localDNS
+        }
         try relayDNS.clear(logger: nil)
         let gatewayStore = FakeNetworkLocationStore(snapshot: .init(activeLocationID: home, services: services))
         let gatewayRecovery = LocationSettingsRecovery(store: gatewayStore, journal: journal, emit: { events.append($0) })

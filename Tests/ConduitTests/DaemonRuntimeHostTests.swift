@@ -2904,6 +2904,67 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertEqual(kernelWakes(host), 2)
     }
 
+    @RuntimeActor private func systemDNSNotAppliedEvents(_ host: RuntimeHost) -> [String] {
+        host.orchestrator.eventLog.events.filter { $0.event == "platform.surface_not_applied" }.compactMap(\.detail)
+    }
+
+    /// #398: a wake's repair the helper refuses, over the location store the app and the daemon use, is reported like a refused Start:
+    /// the event names the refusal and the snapshot carries the DNS error, though the Start itself had applied.
+    @RuntimeActor func testAWakeRepairTheHelperRefusesIsTheDNSError() async throws {
+        let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
+        locations.refuseWrites(false)
+        XCTAssertNil(host.snapshot()?.dnsError)
+
+        locations.edit { $0.services[0].dns = ["ServerAddresses": .list(["10.9.9.9"])] }
+        harness.machine.privilege.refusingCaller = HelperCallerRefusal.notPinned(identifier: "io.github.srps.Conduit").message
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["10.9.9.9"]), "the repair did not land")
+        XCTAssertEqual(host.snapshot()?.dnsError, SurfaceNotApplied.helperRefused.systemDNSError)
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1)
+        XCTAssertTrue(systemDNSNotAppliedEvents(host).first?.hasPrefix("surface=system_dns reason=helper_refused error=") ?? false,
+                      "\(systemDNSNotAppliedEvents(host))")
+
+        harness.machine.privilege.refusingCaller = nil
+        await host.stopRuntime()
+    }
+
+    /// The error a failed wake repair set stands until a repair lands.
+    @RuntimeActor func testTheNextWakeRepairThatLandsClearsTheDNSError() async throws {
+        let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
+        locations.edit { $0.services[0].dns = ["ServerAddresses": .list(["10.9.9.9"])] }
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(host.snapshot()?.dnsError, SurfaceNotApplied.failed.systemDNSError)
+        locations.refuseWrites(false)
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["127.0.0.1"]))
+        XCTAssertNil(host.snapshot()?.dnsError)
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1, "a repair that lands reports no failure")
+        await host.stopRuntime()
+    }
+
+    /// The same over `networksetup`, where a refused write used to be logged as a re-pin.
+    @RuntimeActor func testARefusedNetworksetupWakeRepairIsTheDNSErrorUntilOneLands() async throws {
+        let host = try await launch(platform: PlatformIntegrationConfig(manageSystemDNS: true), dnsForwarderEnabled: true)
+        await host.awaitLaunchRecovery()
+        try await host.startRuntime()
+        await host.deliveries.drain()
+        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["10.9.9.9"] }
+        harness.machine.privilege.failing = [.setDNSServers]
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(host.snapshot()?.dnsError, SurfaceNotApplied.failed.systemDNSError)
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1)
+        harness.machine.privilege.failing = []
+        harness.wake.emitWake()
+        await host.deliveries.drain()
+        XCTAssertEqual(harness.wifi.dnsServers, ["127.0.0.1"])
+        XCTAssertNil(host.snapshot()?.dnsError)
+        await host.stopRuntime()
+    }
+
     /// A burst of wakes is bounded before any task exists: one tracked delivery per repair, one coalesced pass each. The repairs are
     /// independent: a DNS pass held on the machine does not hold the kernel's wake path, and a burst while it is held adds no DNS delivery.
     /// A quit admitted in the same turn as a burst drops every pass that runs after it, the pending ones included.

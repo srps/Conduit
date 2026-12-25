@@ -7,6 +7,15 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+### Fixed
+
+- A system DNS repair that fails after a wake, a network change or a VPN
+  transition now shows as the DNS error and is recorded as
+  `platform.surface_not_applied`. Before, DNS still read as active while
+  lookups went to the servers the VPN client had set, and with `networksetup`
+  the log claimed the interface was re-pinned. The next repair that lands
+  clears the error (#398).
+
 ## 0.8.0
 
 This release closes a connection leak that could take the proxy down after a

@@ -471,7 +471,7 @@ final class SystemDNSManagerTests: XCTestCase {
             dnsServers: ["Wi-Fi": ["127.0.0.1"], "VPN": ["127.0.0.1"]],
             disconnected: ["VPN"]
         )
-        makeManager(machine: machine, relayIsLive: true).reconcile(logger: nil)
+        _ = makeManager(machine: machine, relayIsLive: true).reconcile(logger: nil)
 
         XCTAssertEqual(journal.prior(surface: .systemDNS, scope: "VPN"), .wasPresent(["servers": "10.0.0.1"]))
     }
@@ -655,7 +655,7 @@ final class SystemDNSManagerTests: XCTestCase {
 
         machine.dnsServers["Wi-Fi"] = ["127.0.0.1"]
         recording.reset()
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
         XCTAssertEqual(recording.commands(matching: .setDNSServers), [["Ethernet", "127.0.0.1"]], "the reconcile redirects it")
         XCTAssertEqual(journal.prior(surface: .systemDNS, scope: "Ethernet"), .wasPresent(["servers": "10.0.0.1"]), "after recording what it had")
     }
@@ -716,7 +716,7 @@ final class SystemDNSManagerTests: XCTestCase {
             "FakeOldInterface": ["10.0.0.1"]
         ]))
 
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
 
         let dnsCommands = recording.commands(matching: .setDNSServers)
         let redirectedServices = dnsCommands.map { $0[0] }
@@ -731,9 +731,79 @@ final class SystemDNSManagerTests: XCTestCase {
         XCTAssertNil(loaded?.interfaces["FakeOldInterface"], "Gone interface should be removed from saved state")
     }
 
+    private final class LogLines: LogSink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        var text: String { lock.withLock { lines.joined(separator: "\n") } }
+        var minLevel: LogLevel { .debug }
+        func logImpl(_ level: LogLevel, _ message: String, category: LogCategory) { lock.withLock { lines.append("\(level) \(message)") } }
+    }
+
+    /// #398: a refused re-pin was dropped by a `try?` and logged as "re-pinned", so DNS read as applied while lookups went to the VPN
+    /// client's servers. The refusal is the outcome, the other interfaces are still repaired, and the next pass that lands is `applied`.
+    func testReconcileReportsARefusedRepinAndStillRepairsTheOthers() throws {
+        let machine = FakeDNSNetworksetupRunner(dnsServers: ["Ethernet": ["10.0.0.1"], "Wi-Fi": ["192.168.1.1"]])
+        let manager = makeManager(machine: machine, relayIsLive: true)
+        try manager.saveCurrentDNS(logger: nil)
+        try manager.apply(forwarderPort: 5353, logger: nil)
+        machine.dnsServers = ["Ethernet": ["10.9.9.9"], "Wi-Fi": ["10.9.9.9"]]
+        recording.reset()
+        recording.failingDomains = ["Wi-Fi"]
+        let log = LogLines()
+
+        guard case .failed = manager.reconcile(logger: log) else { return XCTFail("the refused re-pin is the outcome") }
+        XCTAssertEqual(Set(recording.commands(matching: .setDNSServers)), [["Ethernet", "127.0.0.1"], ["Wi-Fi", "127.0.0.1"]],
+                       "one refusal does not stop the other interface's repair")
+        XCTAssertTrue(log.text.contains("re-pinned Ethernet"), log.text)
+        XCTAssertFalse(log.text.contains("re-pinned Wi-Fi"), log.text)
+        XCTAssertTrue(log.text.contains("could not re-pin Wi-Fi, left at 10.9.9.9"), log.text)
+        XCTAssertEqual(journal.prior(surface: .systemDNS, scope: "Wi-Fi"), .wasPresent(["servers": "192.168.1.1"]))
+
+        recording.failingDomains = []
+        guard case .applied = manager.reconcile(logger: nil) else { return XCTFail("the repair that landed is the outcome") }
+    }
+
+    /// A new interface whose redirect is refused keeps its captured servers, so a later pass can redirect it and a teardown restore it.
+    func testReconcileReportsARefusedRedirectOfANewInterface() throws {
+        let machine = FakeDNSNetworksetupRunner(dnsServers: ["Wi-Fi": ["192.168.1.1"]])
+        let manager = makeManager(machine: machine, relayIsLive: true)
+        try manager.saveCurrentDNS(logger: nil)
+        try manager.apply(forwarderPort: 5353, logger: nil)
+        machine.dnsServers = ["Ethernet": ["10.0.0.1"], "Wi-Fi": ["127.0.0.1"]]
+        recording.failingDomains = ["Ethernet"]
+
+        guard case .failed = manager.reconcile(logger: nil) else { return XCTFail("the refused redirect is the outcome") }
+        XCTAssertEqual(journal.prior(surface: .systemDNS, scope: "Ethernet"), .wasPresent(["servers": "10.0.0.1"]))
+    }
+
+    /// A pass that cannot list the services repaired nothing, so it says so instead of returning as if there were nothing to do.
+    func testReconcileReportsAFailedServiceListing() throws {
+        let machine = FakeDNSNetworksetupRunner(dnsServers: ["Wi-Fi": ["192.168.1.1"]])
+        let manager = makeManager(machine: machine, relayIsLive: true)
+        try manager.saveCurrentDNS(logger: nil)
+        try manager.apply(forwarderPort: 5353, logger: nil)
+        machine.listingFailuresRemaining = 1
+
+        guard case .failed(let error) = manager.reconcile(logger: nil) else { return XCTFail("the failed listing is the outcome") }
+        XCTAssertEqual(error as? SystemDNSManagerError, .listingFailed(exitCode: 1))
+    }
+
+    /// Interfaces on 127.0.0.1 with no relay behind them are not applied, so a reconcile must not clear a Start's error for them.
+    func testReconcileDoesNotReadAsAppliedWhileTheRelayNeverStarted() throws {
+        let machine = FakeDNSNetworksetupRunner(dnsServers: ["Wi-Fi": ["192.168.1.1"]])
+        let manager = makeManager(machine: machine, relayIsLive: false)
+        guard case .inconclusive = manager.reconcile(logger: nil) else { return XCTFail("nothing is recorded, so nothing is concluded") }
+        try manager.saveCurrentDNS(logger: nil)
+        recording.failing = [.startDNSRelay]
+        XCTAssertThrowsError(try manager.apply(forwarderPort: 5353, logger: nil))
+        recording.failing = []
+
+        guard case .inconclusive = manager.reconcile(logger: nil) else { return XCTFail("no relay start landed") }
+    }
+
     func testReconcileDoesNothingWithoutSavedState() {
         let manager = makeManager()
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
         XCTAssertTrue(recording.commands.isEmpty, "No saved state means no reconciliation")
     }
 
@@ -749,7 +819,7 @@ final class SystemDNSManagerTests: XCTestCase {
             uniqueKeysWithValues: realServices.map { ($0, ["192.168.1.1"]) }
         )))
 
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
 
         // Managed interfaces whose live DNS is not 127.0.0.1 have drifted
         // (e.g. a VPN client rewrote them after wake) and must be re-pinned;
@@ -777,7 +847,7 @@ final class SystemDNSManagerTests: XCTestCase {
         let manager = makeManager()
 
         writeSavedState(SavedDNS(interfaces: ["FakeOldInterface": ["10.0.0.1"]]))
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
 
         let applyDNS = recording.commands(matching: .applyDNS)
         let removeDNS = recording.commands(matching: .removeDNS)
@@ -790,7 +860,7 @@ final class SystemDNSManagerTests: XCTestCase {
         writeSavedState(SavedDNS(savedAt: oldDate, interfaces: ["FakeOldInterface": ["10.0.0.1"]]))
 
         let manager = makeManager()
-        manager.reconcile(logger: nil)
+        _ = manager.reconcile(logger: nil)
 
         let loaded = loadSavedState()
         XCTAssertNotNil(loaded)
