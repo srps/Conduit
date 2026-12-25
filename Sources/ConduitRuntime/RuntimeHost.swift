@@ -1756,9 +1756,16 @@ package final class RuntimeHost {
             guard systemDNSReconcileIsDue else { break }
             let token = lanes.dns.observationToken
             let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-            await platformWork.run { [logger] in
-                guard !token.isSuperseded else { return }
-                manager.reconcile(logger: logger, forwarderPort: forwarderPort)
+            let outcome = await platformWork.run { [logger] () -> SystemDNSReconcileOutcome in
+                guard !token.isSuperseded else { return .inconclusive }
+                return manager.reconcile(logger: logger, forwarderPort: forwarderPort)
+            }
+            // A Start, a Stop or a switch-off that began meanwhile owns the state now, and records its own write.
+            guard !token.isSuperseded, systemDNSReconcileIsDue else { continue }
+            switch outcome {
+            case .applied: recordSystemDNSApply(failure: nil)
+            case .failed(let error): recordSystemDNSApply(failure: error)
+            case .inconclusive: break
             }
         } while dnsReconcileWanted && systemDNSReconcileIsDue
         dnsReconcileWanted = false

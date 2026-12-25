@@ -688,20 +688,31 @@ package final class SystemDNSManager: @unchecked Sendable {
 
     // MARK: - Reconcile (VPN transitions)
 
-    package func reconcile(logger: (any LogSink)?, forwarderPort: Int? = nil) {
+    /// Points the machine back at the relay after a wake, a path change or a VPN transition. The caller reports the outcome (#398):
+    /// a repair that failed leaves lookups on whatever rewrote them. One interface's failure does not stop the others.
+    package func reconcile(logger: (any LogSink)?, forwarderPort: Int? = nil) -> SystemDNSReconcileOutcome {
         operations.lock()
         defer { operations.unlock() }
         if let locationRecovery {
             do {
                 try reconcileLocation(apply: true, forwarderPort: forwarderPort ?? configProvider().dnsForwarderPort, logger: logger)
+                return .applied
             } catch {
                 let event = locationRecovery.failureEvent(operation: "reconcile", error: error)
                 logger?.log(.warning, event.detail ?? event.event, category: .system)
+                return .failed(error)
             }
-            return
         }
-        guard hasSavedInterfaces() else { return }
-        guard let currentServices = try? connectedNetworkServices(logger: nil) else { return }
+        guard hasSavedInterfaces() else { return .inconclusive }
+        let currentServices: [String]
+        do {
+            currentServices = try connectedNetworkServices(logger: nil)
+        } catch {
+            logger?.log(.warning, "DNS reconcile: could not list the network services: \(error.displayDescription)", category: .system)
+            return .failed(error)
+        }
+        var firstFailure: (any Error)?
+        var pinned = 0
 
         let currentSet = Set(currentServices)
         let savedSet = Set(savedInterfaces().keys)
@@ -723,16 +734,20 @@ package final class SystemDNSManager: @unchecked Sendable {
         // restores what the user had before Conduit touched anything.
         for iface in savedSet.intersection(currentSet) {
             let servers = readDNSServers(service: iface)
-            guard servers != ["127.0.0.1"] else { continue }
-            try? privilegeClient.execute(.setDNSServers, values: [iface, "127.0.0.1"])
-            logger?.log(
-                .notice,
-                "DNS reconcile: re-pinned \(iface) to 127.0.0.1 (was rewritten to: \(servers.isEmpty ? "DHCP default" : servers.joined(separator: ", "))).",
-                category: .system
-            )
+            guard servers != ["127.0.0.1"] else {
+                pinned += 1
+                continue
+            }
+            let found = servers.isEmpty ? "DHCP default" : servers.joined(separator: ", ")
+            do {
+                try privilegeClient.execute(.setDNSServers, values: [iface, "127.0.0.1"])
+                pinned += 1
+                logger?.log(.notice, "DNS reconcile: re-pinned \(iface) to 127.0.0.1 (was rewritten to: \(found)).", category: .system)
+            } catch {
+                firstFailure = firstFailure ?? error
+                logger?.log(.warning, "DNS reconcile: could not re-pin \(iface), left at \(found): \(error.displayDescription)", category: .system)
+            }
         }
-
-        if newInterfaces.isEmpty && goneInterfaces.isEmpty { return }
 
         for iface in newInterfaces {
             guard let servers = readDNSServersStrict(service: iface) else {
@@ -740,14 +755,23 @@ package final class SystemDNSManager: @unchecked Sendable {
                 logger?.log(.warning, "DNS reconcile: could not read the DNS servers on \(iface); leaving it untouched.", category: .system)
                 continue
             }
-            if servers == ["127.0.0.1"] { continue }
+            if servers == ["127.0.0.1"] {
+                pinned += 1
+                continue
+            }
             journal.recordPrior(
                 surface: .systemDNS,
                 scope: iface,
                 value: ["servers": servers.joined(separator: ",")]
             )
-            try? privilegeClient.execute(.setDNSServers, values: [iface, "127.0.0.1"])
-            logger?.log(.notice, "DNS reconcile: redirected new interface \(iface) to 127.0.0.1.", category: .system)
+            do {
+                try privilegeClient.execute(.setDNSServers, values: [iface, "127.0.0.1"])
+                pinned += 1
+                logger?.log(.notice, "DNS reconcile: redirected new interface \(iface) to 127.0.0.1.", category: .system)
+            } catch {
+                firstFailure = firstFailure ?? error
+                logger?.log(.warning, "DNS reconcile: could not redirect new interface \(iface): \(error.displayDescription)", category: .system)
+            }
         }
 
         for iface in goneInterfaces {
@@ -761,7 +785,11 @@ package final class SystemDNSManager: @unchecked Sendable {
         // re-pin loop above) — by now the machine reports our own 127.0.0.1
         // override, and re-recording that would make restore put our override
         // back instead of the user's resolvers.
-        journal.touch(surface: .systemDNS)
+        if !newInterfaces.isEmpty || !goneInterfaces.isEmpty { journal.touch(surface: .systemDNS) }
+
+        if let firstFailure { return .failed(firstFailure) }
+        // This path does not start the relay, so interfaces on 127.0.0.1 prove nothing while its last start has not landed.
+        return pinned > 0 && startedRelayTarget != nil ? .applied : .inconclusive
     }
 
     // MARK: - Liveness probe
@@ -824,6 +852,16 @@ package struct SystemDNSResidue: Equatable, Sendable {
         self.serviceID = serviceID
         self.serviceName = serviceName
     }
+}
+
+/// What `SystemDNSManager.reconcile` established about system DNS.
+package enum SystemDNSReconcileOutcome: Sendable {
+    /// The relay was started and every interface Conduit manages points at it.
+    case applied
+    /// Nothing is recorded or managed, or the relay is not known to run, so an earlier outcome stands.
+    case inconclusive
+    /// A write or the reading it needs failed; the first error when several did.
+    case failed(any Error)
 }
 
 /// What `SystemDNSManager.clear` did with the relay.
