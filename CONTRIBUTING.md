@@ -263,7 +263,7 @@ The kernel import allowlist is Foundation, Dispatch, the linked NIO modules, Dar
    - A description of what changed and why
    - Which pillars the change serves
    - Any new test coverage
-5. Wait for CI to pass and a maintainer review.
+5. Wait for CI and a maintainer review. `main` takes a merge only when the `CI verdict` check passes, which waits for every job in `swift.yml` ([decision 0062](docs/decisions/0062-one-required-check-on-main.md)). You can turn on auto-merge instead of watching the run.
 
 ## Code style
 
