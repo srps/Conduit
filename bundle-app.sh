@@ -54,13 +54,18 @@ if $PUBLISHED && ! $SHARE; then
     exit 1
 fi
 # The updater (Sparkle) compares CFBundleVersion. Only the published package
-# carries VERSION itself; every other build appends a letter suffix, which
-# Sparkle orders below the release of the same VERSION and above every
-# earlier one, so a local build is offered its own version's release.
-# Not '-': Sparkle ignores everything from a '-' on, so "0.7.0-local"
+# carries VERSION itself. A build whose history contains the v<VERSION> tag
+# already holds that release, so it gets VERSION.<commits since the tag>,
+# which Sparkle orders above it and below the next release. Any other build
+# appends a letter suffix, which Sparkle orders below the release of the same
+# VERSION and above every earlier one, so it is offered its own version's
+# release. Not '-': Sparkle ignores everything from a '-' on, so "0.7.0-local"
 # equals 0.7.0 (scripts/test-bundle-version-order.sh).
+RELEASE_TAG="v$APP_VERSION"
 if $PUBLISHED; then
     BUNDLE_VERSION="$APP_VERSION"
+elif git -C "$SCRIPT_DIR" merge-base --is-ancestor "$RELEASE_TAG^{commit}" HEAD 2>/dev/null; then
+    BUNDLE_VERSION="$APP_VERSION.$(git -C "$SCRIPT_DIR" rev-list --count "$RELEASE_TAG..HEAD")"
 else
     BUNDLE_VERSION="${APP_VERSION}local"
 fi
