@@ -102,6 +102,7 @@ class OutcomeTests(unittest.TestCase):
         self.assertIn("parse", check.unfinished(parse, 150))
         self.assertIn("signal 9", check.unfinished("", -9))
         self.assertIn("Java heap", check.unfinished("java.lang.OutOfMemoryError: Java heap space", 255))
+        self.assertIn("Java heap", check.unfinished("Error: Java ran out of memory during liveness checking.", 1))
         self.assertIn("without the matching verdict", check.unfinished("", 0))
         self.assertIsNone(check.outcome("", 0))
 
