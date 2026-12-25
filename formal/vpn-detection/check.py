@@ -759,7 +759,9 @@ def run_engine(engine, tool, work, module, budget, timeout):
         # The native-code cache sits beside the binary; tlx keeps it under 1 GiB (TLX_CACHE_MB).
         env = dict(os.environ, TLX_CACHE=str(TOOLS / "tlx-cache"))
     else:
-        cmd = ["java", "-XX:+UseParallelGC", "-Xss16m", "-cp", str(tool), "tlc2.TLC",
+        # Java takes a quarter of the machine by default. That ran out in override-helper-faults' liveness
+        # check on a 16 GiB runner (release run 50205674920). tlx has already exited, so TLC may have more.
+        cmd = ["java", "-XX:+UseParallelGC", "-XX:MaxRAMPercentage=60", "-Xss16m", "-cp", str(tool), "tlc2.TLC",
                "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
                "-metadir", str(states), "-config", f"{module}.cfg", f"{module}.tla"]
         env = None
@@ -856,7 +858,7 @@ def unfinished(output, code):
     """Why a run gave no verdict, in a line: the kind of failure and the checker's own error."""
     if code < 0:
         kind = f"killed by signal {-code}"
-    elif "OutOfMemoryError" in output:
+    elif "OutOfMemoryError" in output or "Java ran out of memory" in output:
         kind = "the Java heap ran out"
     elif code in UNFINISHED:
         kind = UNFINISHED[code]
