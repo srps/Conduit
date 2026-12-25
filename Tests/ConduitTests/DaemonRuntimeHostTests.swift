@@ -2908,11 +2908,19 @@ final class DaemonRuntimeHostTests: XCTestCase {
         host.orchestrator.eventLog.events.filter { $0.event == "platform.surface_not_applied" }.compactMap(\.detail)
     }
 
+    /// Every platform event so far, for a count that is off: a second refused write names its operation here.
+    @RuntimeActor private func platformEvents(_ host: RuntimeHost) -> String {
+        host.orchestrator.eventLog.events.filter { $0.event.hasPrefix("platform.") }.map { "\($0.event) \($0.detail ?? "")" }
+            .joined(separator: "\n")
+    }
+
     /// #398: a wake's repair the helper refuses, over the location store the app and the daemon use, is reported like a refused Start:
     /// the event names the refusal and the snapshot carries the DNS error, though the Start itself had applied.
     @RuntimeActor func testAWakeRepairTheHelperRefusesIsTheDNSError() async throws {
         let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
         locations.refuseWrites(false)
+        // The location report from open may still be waiting out the Start; its own refused write would be a second event.
+        await host.deliveries.drain()
         XCTAssertNil(host.snapshot()?.dnsError)
 
         locations.edit { $0.services[0].dns = ["ServerAddresses": .list(["10.9.9.9"])] }
@@ -2921,7 +2929,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         await host.deliveries.drain()
         XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["10.9.9.9"]), "the repair did not land")
         XCTAssertEqual(host.snapshot()?.dnsError, SurfaceNotApplied.helperRefused.systemDNSError)
-        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1)
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1, platformEvents(host))
         XCTAssertTrue(systemDNSNotAppliedEvents(host).first?.hasPrefix("surface=system_dns reason=helper_refused error=") ?? false,
                       "\(systemDNSNotAppliedEvents(host))")
 
@@ -2932,6 +2940,8 @@ final class DaemonRuntimeHostTests: XCTestCase {
     /// The error a failed wake repair set stands until a repair lands.
     @RuntimeActor func testTheNextWakeRepairThatLandsClearsTheDNSError() async throws {
         let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
+        // As above: the location report from open runs before the drift, not beside the wake.
+        await host.deliveries.drain()
         locations.edit { $0.services[0].dns = ["ServerAddresses": .list(["10.9.9.9"])] }
         harness.wake.emitWake()
         await host.deliveries.drain()
@@ -2941,7 +2951,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         await host.deliveries.drain()
         XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["127.0.0.1"]))
         XCTAssertNil(host.snapshot()?.dnsError)
-        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1, "a repair that lands reports no failure")
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1, "a repair that lands reports no failure:\n\(platformEvents(host))")
         await host.stopRuntime()
     }
 
@@ -2956,7 +2966,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         harness.wake.emitWake()
         await host.deliveries.drain()
         XCTAssertEqual(host.snapshot()?.dnsError, SurfaceNotApplied.failed.systemDNSError)
-        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1)
+        XCTAssertEqual(systemDNSNotAppliedEvents(host).count, 1, platformEvents(host))
         harness.machine.privilege.failing = []
         harness.wake.emitWake()
         await host.deliveries.drain()
