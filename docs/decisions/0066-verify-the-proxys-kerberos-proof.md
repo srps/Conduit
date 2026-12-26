@@ -37,6 +37,8 @@ Without PFS, someone who later obtains the proxy's long-term key could recover t
 
 A plain HTTP request has already been sent when its response is checked; only the response is withheld. An impostor that omits the proof is reported, not refused.
 
+The remaining leak was reported to Apple on 2026-12-26 as FB26136647, with a reproducer. In the published Heimdal source, `_krb5_build_authenticator` (`lib/krb5/build_auth.c`) reuses `buf` for the second encoding without freeing the first. SPNEGO and the Kerberos mechanism both leak. Once a macOS release fixes it, `com.apple.Kerberos.plist` is no longer needed on that release, and removing it brings PFS back.
+
 ## Invariants and verification
 
 No byte from a proxy whose proof is wrong reaches a client. A genuine proxy refused with `auth.proxy_identity_rejected` disproves the design.
