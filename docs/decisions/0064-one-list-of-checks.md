@@ -1,7 +1,7 @@
 # 0064: One list of checks, run by CI and before a push
 
 - Date: 2026-12-26
-- Decision: accepted (owner, 2026-12-26, #416)
+- Decision: accepted (owner, 2026-12-26, #417)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
