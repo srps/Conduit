@@ -56,7 +56,7 @@ final class PortHolderProbeTests: XCTestCase {
         let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .connect(host: "127.0.0.1", port: listenPort)
             .get()
-        let clientPort = try XCTUnwrap(client.localAddress?.port)
+        let clientPort = try await client.connectedLocalPort()
         addTeardownBlock { _ = try? await client.close().get() }
 
         XCTAssertNil(

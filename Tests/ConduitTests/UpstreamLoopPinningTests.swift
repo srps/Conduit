@@ -63,10 +63,8 @@ final class UpstreamLoopPinningTests: XCTestCase {
 
         XCTAssertEqual(pool.allConnectionSnapshot.map(\.id), idle.map(\.id), "the exchange dialed instead of reusing")
         XCTAssertEqual(upstream.observed.withLockedValue { $0.accepted }, 1)
-        XCTAssertEqual(
-            upstream.observed.withLockedValue { $0.requestPeerPorts },
-            [try XCTUnwrap(idle.first?.channel.localAddress?.port)]
-        )
+        let idlePort = try await XCTUnwrap(idle.first).channel.connectedLocalPort()
+        XCTAssertEqual(upstream.observed.withLockedValue { $0.requestPeerPorts }, [idlePort])
     }
 
     func testAnIdleConnectionOnTheClientLoopIsTakenFirst() async throws {
@@ -93,8 +91,7 @@ final class UpstreamLoopPinningTests: XCTestCase {
             let before = upstream.observed.withLockedValue { $0.requestPeerPorts.count }
             _ = try await pool.streamingExchange(head: head, body: nil, clientChannel: client).get()
             let used = upstream.observed.withLockedValue { $0.requestPeerPorts.dropFirst(before).first }
-            let own = idle.first { $0.channel.eventLoop === client.eventLoop }?.channel.localAddress?.port
-            XCTAssertNotNil(own)
+            let own = try await XCTUnwrap(idle.first { $0.channel.eventLoop === client.eventLoop }).channel.connectedLocalPort()
             XCTAssertEqual(used, own, "the exchange did not ride the idle connection on its client's loop")
         }
         XCTAssertEqual(upstream.observed.withLockedValue { $0.accepted }, 2, "an exchange dialed although connections were idle")
