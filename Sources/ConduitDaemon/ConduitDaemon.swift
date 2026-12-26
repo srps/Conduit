@@ -66,6 +66,7 @@ enum ConduitDaemon {
         if let status = KerberosTicketRecoveryWorker.run(arguments: args) {
             exit(status)
         }
+        EventLoopBudget.apply()
 
         if args.contains("--help") || args.contains("-h") {
             printUsage()

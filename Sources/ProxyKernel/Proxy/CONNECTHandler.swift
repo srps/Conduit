@@ -314,6 +314,8 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
     /// Set once a 2xx establishes the tunnel: reads are paused and anything
     /// that still arrives is tunnel data for the relay, not a response.
     private var awaitingRelay = false
+    /// Reads are paused and later bytes held while the proxy's identity proof is checked.
+    private var verifyingProxy = false
 
     init(
         connection: PooledUpstreamConnection,
@@ -411,7 +413,7 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         var buf = unwrapInboundIn(data)
         accumulated.writeBuffer(&buf)
         // Bounded by the read cycle in progress when the 2xx paused reads.
-        guard !awaitingRelay else { return }
+        guard !awaitingRelay, !verifyingProxy else { return }
 
         do {
             guard let response = try RawConnectResponseParser.parse(&accumulated) else { return }
@@ -433,8 +435,7 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         logger.log(.debug, "Upstream raw response: \(response.statusCode) for \(SensitiveValueSanitizer.observableTarget(target))", category: .proxy)
 
         if response.isTunnelEstablished {
-            logger.log(.debug, "CONNECT tunnel established for \(SensitiveValueSanitizer.observableTarget(target))", category: .proxy)
-            succeed(connection)
+            verifyProxyThenSucceed(response, context: context)
             return
         }
 
@@ -493,6 +494,42 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
             logger.log(.error, "Auth rejected after challenge-response for \(SensitiveValueSanitizer.observableTarget(target))", category: .auth)
             fail(ConnectionPoolError.authenticationRejected, context: context)
         }
+    }
+
+    /// The tunnel opens only after the proxy's proof checks out. The response timeout keeps running meanwhile.
+    private func verifyProxyThenSucceed(_ response: RawHTTPResponse, context: ChannelHandlerContext) {
+        let headers = response.headers(named: "Proxy-Authenticate")
+        let host = connection.proxy.host
+        guard let auth = authenticator, carriesNegotiateToken(headers) else {
+            // Without a token there is nothing to compute, so this stays on the loop.
+            do {
+                _ = try authenticator?.verifyProxyIdentity(headerValues: headers, host: host)
+                tunnelEstablished()
+            } catch {
+                fail(error, context: context)
+            }
+            return
+        }
+        verifyingProxy = true
+        context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+        let eventLoop = context.eventLoop
+        let handler = NIOLoopBound(self, eventLoop: eventLoop)
+        let ctx = context.loopBound
+        Task { @Sendable in
+            let outcome = Result { try auth.verifyProxyIdentity(headerValues: headers, host: host) }
+            eventLoop.execute {
+                handler.value.verifyingProxy = false
+                switch outcome {
+                case .success: handler.value.tunnelEstablished()
+                case .failure(let error): handler.value.fail(error, context: ctx.value)
+                }
+            }
+        }
+    }
+
+    private func tunnelEstablished() {
+        logger.log(.debug, "CONNECT tunnel established for \(SensitiveValueSanitizer.observableTarget(target))", category: .proxy)
+        succeed(connection)
     }
 
     private func writeRawConnect(authHeader: String?, context: ChannelHandlerContext) {

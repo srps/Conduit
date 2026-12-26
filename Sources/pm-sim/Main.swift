@@ -6,6 +6,7 @@ import ProxyKernel
 @main
 enum PMSim {
     static func main() async {
+        EventLoopBudget.apply()
         defer { ConsoleLogSink().flush() }
         let args = CommandLine.arguments
         let verbose = args.contains("--verbose")
@@ -148,6 +149,7 @@ enum PMSim {
               security-boundaries     Auth destinations, config rejection, and loopback listeners
               kerberos-service-ticket A TGT without a service ticket is unreachable, not a missing credential
               kerberos-fallback-flood A fallback on every handshake is one event a minute, with the GSS codes
+              kerberos-proxy-identity A proxy with a wrong Kerberos proof is refused; one that stops sending it is reported
               kerberos-kdc-recovery   A process-pinned KDC failure recovers after independent ticket acquisition
               ntlm-credential-cache   A burst of NTLM fallbacks reads the saved password once, also across a proxy start; a failing store is reported once
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
@@ -393,6 +395,7 @@ enum PMSim {
         "kerberos-service-ticket",
         "kerberos-fallback-flood",
         "kerberos-kdc-recovery",
+        "kerberos-proxy-identity",
         "ntlm-credential-cache",
         "pool-auth-reset-during-exchange",
         "pool-client-loop-pairing",
@@ -690,6 +693,8 @@ enum PMSim {
             return [try await KerberosScenarios.serviceTicketUnavailable(verbose: verbose)]
         case "kerberos-fallback-flood":
             return [try await KerberosScenarios.fallbackFlood()]
+        case "kerberos-proxy-identity":
+            return [try await KerberosScenarios.proxyIdentity(verbose: verbose)]
         case "kerberos-kdc-recovery":
             return [try KerberosRecoveryScenarios.negativeCache()]
         case "ntlm-credential-cache":
