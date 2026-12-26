@@ -86,3 +86,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0060](0060-first-run-setup.md) | First-run setup: when it appears, and a held port is never taken | accepted | implemented | pending |
 | [0061](0061-withhold-network-trust-until-the-fresh-reading.md) | Withhold network trust after a wake or a path change until the network's fresh reading lands | accepted | implemented | pending |
 | [0062](0062-one-required-check-on-main.md) | Require one CI verdict before a merge to main | accepted | implemented | none |
+| [0063](0063-documentation-skips-the-mac-jobs.md) | A documentation-only pull request skips the Mac jobs | accepted | implemented | none |

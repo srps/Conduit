@@ -53,11 +53,43 @@ jobs:
         python3 scripts/test-decisions.py
     - name: CI verdict fails closed and waits for every job
       run: python3 scripts/test-ci-verdict.py
+    - name: Only documentation skips the Mac jobs
+      run: python3 scripts/test-ci-changes.py
+    - name: Update feed release notes render
+      run: python3 scripts/test-appcast-notes.py
+
+  changes:
+    # Whether the Mac jobs run: a pull request that changes only documentation
+    # skips them (decision 0063). A push to main and a manual run always run
+    # them. No Mac job may read documentation; a check that does goes in
+    # `checks`.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.changes.outputs.mac }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+    - name: Compare with the base branch
+      id: changes
+      env:
+        EVENT: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        if [ "$EVENT" = pull_request ]; then
+          python3 scripts/ci-changes.py "origin/$BASE_REF" >> "$GITHUB_OUTPUT"
+        else
+          python3 scripts/ci-changes.py >> "$GITHUB_OUTPUT"
+        fi
 
   build:
     # The clean, logged build with the checks that read it, and the packaging
     # and script tests.
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -112,14 +144,13 @@ jobs:
         zsh ./scripts/test-updater-e2e.sh --signed
     - name: Release identity script keeps the keys secret
       run: bash ./scripts/test-create-release-identity.sh
-    - name: Update feed release notes render
-      run: python3 scripts/test-appcast-notes.py
 
   tests:
     # Two halves of ConduitTests, each on its own runner. The same pattern
     # selects one half and skips it in the other, so every test runs in
     # exactly one of them. They split the time about evenly.
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -141,7 +172,8 @@ jobs:
   simulator:
     # The command-line tools end to end: every pm-sim scenario, the pm-proxy
     # and pm-dns checks, and the perf gate.
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -487,7 +519,7 @@ jobs:
     # The one check main requires (decision 0062). It must run and fail when
     # another job fails, is cancelled or never runs: GitHub counts a skipped
     # required check as passing.
-    needs: [checks, build, tests, simulator, vpn-model-plan, vpn-model-shard, vpn-model-detection,
+    needs: [checks, changes, build, tests, simulator, vpn-model-plan, vpn-model-shard, vpn-model-detection,
             vpn-model-override, vpn-model-reference, vpn-model-platform]
     if: always() && github.event_name != 'schedule'
     name: CI verdict
@@ -495,7 +527,7 @@ jobs:
     timeout-minutes: 5
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Every job passed, or was skipped by the plan
+    - name: Every job passed, or was skipped by a plan
       env:
         NEEDS: ${{ toJSON(needs) }}
       run: python3 scripts/ci-verdict.py
