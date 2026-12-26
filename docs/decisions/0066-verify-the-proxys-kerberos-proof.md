@@ -1,7 +1,7 @@
 # 0066: Verify the proxy's Kerberos proof, and turn off the key exchange that leaks
 
 - Date: 2026-12-26
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-26, #422)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
@@ -18,12 +18,13 @@ The owner asked for the leak to be fixed without giving up mutual authentication
 ## Decision
 
 - Check the proof before a tunnel opens or a response reaches the client. A wrong proof closes the connection and emits `auth.proxy_identity_rejected`.
-- A response without a proof is accepted. When that proxy has proved itself since the runtime started, `auth.proxy_identity_missing` reports it.
+- A response without a proof is accepted. When that proxy has proved itself since the runtime started, `auth.proxy_identity_missing` reports it. The owner chose to warn only, for now.
 - The app bundle carries `com.apple.Kerberos.plist` with `ap-req-dh-groups` set to `NONE`. Heimdal reads that name from the main bundle's Resources, so the setting reaches only this process.
 
 ## Alternatives
 
 - Drop `GSS_C_MUTUAL_FLAG`: the same reduction of the leak, without the proof.
+- Refuse a missing proof from a proxy that has sent one before: stops an impostor that leaves the proof out, but cuts the user off if a genuine proxy sometimes omits it.
 - Require a proof from every proxy: breaks a proxy that asks for no sign-in, or one that does not support it.
 - Set `KRB5_CONFIG`: replaces macOS's list of configuration files and is inherited by child processes.
 - Make tokens in a process that is replaced now and then: removes the rest of the leak, for about 4 MB of permanent footprint.
@@ -50,4 +51,4 @@ Does not prove: the leak rate of an installed build over a day.
 
 ## Open questions
 
-Whether a missing proof should be refused for a proxy that has sent one before.
+None. Refusing a missing proof later takes a new record.
