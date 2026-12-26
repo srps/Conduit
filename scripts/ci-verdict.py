@@ -3,7 +3,7 @@
 """The one verdict swift.yml reports, as the check `CI verdict` that main requires (decision 0062).
 
 Reads the workflow's `needs` context as JSON from $NEEDS. Every job must have succeeded. A skipped job passes only
-when SKIPPABLE names it and the plan job's output says there was nothing for it to do; GitHub reports a skipped job
+when SKIPPABLE names it and its plan job's output says there was nothing for it to do; GitHub reports a skipped job
 as passing, so an unexplained skip has to fail here. test-ci-verdict.py checks that no job of the workflow is left
 out of `needs`.
 """
@@ -11,26 +11,30 @@ import json
 import os
 import sys
 
-PLAN = 'vpn-model-plan'
-# Job -> the plan output, and its value, that plans no work for the job.
+# Job -> the job that plans it, and the output and value that plan no work for it.
 SKIPPABLE = {
-    'vpn-model-shard': ('detection', 'false'),
-    'vpn-model-reference': ('reference-matrix', ''),
-    'vpn-model-platform': ('reference-matrix', ''),
+    'build': ('changes', 'mac', 'false'),
+    'tests': ('changes', 'mac', 'false'),
+    'simulator': ('changes', 'mac', 'false'),
+    'vpn-model-shard': ('vpn-model-plan', 'detection', 'false'),
+    'vpn-model-reference': ('vpn-model-plan', 'reference-matrix', ''),
+    'vpn-model-platform': ('vpn-model-plan', 'reference-matrix', ''),
 }
 WHY = (
     'why: main requires only this check, and GitHub counts a skipped job as passing. A job that failed, was cancelled '
     'or never ran must not merge as if it had passed.\n'
     'see: docs/decisions/0062-one-required-check-on-main.md. A job that may be skipped on purpose goes in SKIPPABLE '
-    'with the plan output that says so.'
+    'with the plan job and output that say so.'
 )
 
 
 def planned_skip(name, needs):
-    plan = needs.get(PLAN, {})
-    if name not in SKIPPABLE or plan.get('result') != 'success':
+    if name not in SKIPPABLE:
         return False
-    output, value = SKIPPABLE[name]
+    planner, output, value = SKIPPABLE[name]
+    plan = needs.get(planner, {})
+    if plan.get('result') != 'success':
+        return False
     # GitHub leaves an output set to the empty string out of the context.
     return plan.get('outputs', {}).get(output, '') == value
 

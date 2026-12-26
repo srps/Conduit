@@ -17,6 +17,11 @@ def verdict(needs):
                           env={**os.environ, 'NEEDS': json.dumps(needs)})
 
 
+def mac(changes='success', outputs=None, **results):
+    jobs = {name: {'result': result, 'outputs': {}} for name, result in results.items()}
+    return verdict({'changes': {'result': changes, 'outputs': outputs or {}}, **jobs})
+
+
 def run(plan='success', outputs=None, **results):
     jobs = {name.replace('_', '-'): {'result': result, 'outputs': {}} for name, result in results.items()}
     return verdict({'vpn-model-plan': {'result': plan, 'outputs': outputs or {}}, **jobs})
@@ -26,6 +31,8 @@ accepted = [
     ('every job passed', run(tests='success', outputs={'reference-matrix': '{}'}, vpn_model_reference='success')),
     ('no reference planned', run(tests='success', vpn_model_reference='skipped', vpn_model_platform='skipped')),
     ('detection not planned', run(outputs={'detection': 'false'}, vpn_model_shard='skipped')),
+    ('Mac jobs a documentation change skips',
+     mac(outputs={'mac': 'false'}, build='skipped', tests='skipped', simulator='skipped')),
 ]
 rejected = [
     ('a failed job', run(tests='failure'), 'tests: failure'),
@@ -36,6 +43,11 @@ rejected = [
     ('a planned shard that was skipped', run(outputs={'detection': 'true'}, vpn_model_shard='skipped'),
      'vpn-model-shard: skipped'),
     ('skips under a failed plan', run(plan='failure', vpn_model_reference='skipped'), 'vpn-model-reference: skipped'),
+    ('a Mac job skipped though code changed', mac(outputs={'mac': 'true'}, build='skipped'), 'build: skipped'),
+    ('a Mac job skipped with no answer from changes', mac(simulator='skipped'), 'simulator: skipped'),
+    ('Mac jobs skipped because changes failed', mac(changes='failure', outputs={'mac': 'false'}, tests='skipped'),
+     'tests: skipped'),
+    ('a failed Mac job on a documentation change', mac(outputs={'mac': 'false'}, tests='failure'), 'tests: failure'),
     ('no results at all', verdict({}), 'no job results'),
 ]
 WHY = (
