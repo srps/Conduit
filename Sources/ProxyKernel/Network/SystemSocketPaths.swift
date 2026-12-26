@@ -34,6 +34,7 @@ package struct SystemSocketPaths: SocketPathChecking {
             guard let local = query.local.ipAddress, let peer = query.remote.ipAddress else {
                 return .unknown("no_address")
             }
+            if Self.isWildcard(query.local) { return .unknown("local_unset") }
             if Self.isLinkLocal(query.local) || Self.isLinkLocal(query.remote) { return .current }
             guard let localInterface = interfaces[local] else { return .stranded(SocketPathVerdict.addressGone) }
             let route: Route
@@ -53,6 +54,11 @@ package struct SystemSocketPaths: SocketPathChecking {
                 return .unknown(reason)
             }
         }
+    }
+
+    /// `0.0.0.0` or `::`: the system has not chosen the socket's address, so it says nothing about the path.
+    static func isWildcard(_ address: SocketAddress) -> Bool {
+        address.ipAddress == "0.0.0.0" || address.ipAddress == "::"
     }
 
     private static func isLinkLocal(_ address: SocketAddress) -> Bool {
@@ -101,26 +107,38 @@ package struct SystemSocketPaths: SocketPathChecking {
             default: return .failed("connect_errno_\(errno)")
             }
         }
+        do {
+            let source = try localAddress(of: fd)
+            guard let address = source.ipAddress else { return .failed("source_unnamed") }
+            return .source(address)
+        } catch {
+            return .failed(error.reason)
+        }
+    }
+
+    struct NoLocalAddress: Error {
+        let reason: String
+    }
+
+    /// The socket's own answer for its local address, now.
+    static func localAddress(of fd: CInt) throws(NoLocalAddress) -> SocketAddress {
         var storage = sockaddr_storage()
         var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
         let named = withUnsafeMutablePointer(to: &storage) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
         }
-        guard named == 0 else { return .failed("getsockname_errno_\(errno)") }
-        let source: SocketAddress
+        guard named == 0 else { throw NoLocalAddress(reason: "getsockname_errno_\(errno)") }
         switch CInt(storage.ss_family) {
         case AF_INET:
-            source = withUnsafePointer(to: &storage) {
+            return withUnsafePointer(to: &storage) {
                 $0.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { SocketAddress($0.pointee) }
             }
         case AF_INET6:
-            source = withUnsafePointer(to: &storage) {
+            return withUnsafePointer(to: &storage) {
                 $0.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { SocketAddress($0.pointee) }
             }
         default:
-            return .failed("source_family_\(storage.ss_family)")
+            throw NoLocalAddress(reason: "source_family_\(storage.ss_family)")
         }
-        guard let address = source.ipAddress else { return .failed("source_unnamed") }
-        return .source(address)
     }
 }

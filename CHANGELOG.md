@@ -17,6 +17,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Fixed
 
+- On macOS 27, Conduit could close a healthy new connection and answer 502
+  with "A VPN transition closed the upstream connection", mostly on a busy
+  Mac. macOS can report no local address while a connection is still being
+  made, and Conduit took that as the address having gone with the VPN.
 - A system DNS repair that fails after a wake, a network change or a VPN
   transition now shows as the DNS error and is recorded as
   `platform.surface_not_applied`. Before, DNS still read as active while

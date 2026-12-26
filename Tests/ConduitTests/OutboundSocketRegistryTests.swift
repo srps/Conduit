@@ -204,6 +204,30 @@ final class OutboundSocketRegistryTests: XCTestCase {
         XCTAssertEqual(SystemSocketPaths().verdicts(for: [query]), [.stranded("address_gone")])
     }
 
+    /// macOS 27 can report the wildcard for a socket whose connect has begun. It names no address to be gone.
+    func testAWildcardLocalAddressIsUnknown() throws {
+        for (local, remote) in [("0.0.0.0", "127.0.0.1"), ("::", "::1")] {
+            let query = SocketPathQuery(local: try SocketAddress(ipAddress: local, port: 0),
+                                        remote: try SocketAddress(ipAddress: remote, port: 443))
+            XCTAssertEqual(SystemSocketPaths().verdicts(for: [query]), [.unknown("local_unset")])
+        }
+    }
+
+    /// The registry asks the socket when NIO cached the wildcard, so a sweep can still judge that socket.
+    func testACachedWildcardIsReplacedByTheSocketsOwnAddress() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let server = try await ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+        let client = try await ClientBootstrap(group: group).connect(to: server.localAddress!).get()
+        let wildcard = try SocketAddress(ipAddress: "0.0.0.0", port: 0)
+        let local = try await client.eventLoop.submit {
+            OutboundSocketRegistry.localAddress(of: client, cached: wildcard)
+        }.get()
+        XCTAssertEqual(local?.ipAddress, "127.0.0.1")
+        XCTAssertNotEqual(local?.port, 0)
+        try await client.close()
+        try await server.close()
+    }
+
     /// Link-local IPv6 is never judged: its text form loses the scope, so
     /// two links' peers would share a verdict, and macOS lists the address
     /// with the scope embedded, so it would look unassigned.

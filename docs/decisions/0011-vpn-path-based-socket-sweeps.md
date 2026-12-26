@@ -42,6 +42,7 @@ The routing-token and lease authority from #156, shipped in #158 and replaced by
 
 - [`SocketPathChecking`](../../Sources/ProxyKernel/Abstractions/SocketPathChecking.swift), [`SystemSocketPaths`](../../Sources/ProxyKernel/Network/SystemSocketPaths.swift) and [`OutboundSocketRegistry`](../../Sources/ProxyKernel/Proxy/OutboundSocketRegistry.swift), with [`OutboundSocketRegistryTests`](../../Tests/ConduitTests/OutboundSocketRegistryTests.swift) and [`ConnectionPoolMigrationTests`](../../Tests/ConduitTests/ConnectionPoolMigrationTests.swift).
 - The `vpn-transition-*` scenarios in [`VPNTransitionMigrationScenarios`](../../Sources/pm-sim/VPNTransitionMigrationScenarios.swift).
+- On macOS 27.3 a socket can still report `0.0.0.0` when its connect has begun, and NIO caches that address. Until 2026-12-26 the check judged it `address_gone` and closed healthy connections. The registry now asks the connected socket, and a wildcard is unknown, so the socket is left alone. `OutboundSocketRegistryTests` covers both.
 - Owner validation on a full-tunnel VPN with a pre-release build is recorded in `ROADMAP.md` (commit d6b58ce, 0.5.6).
 
 Does not prove: split-tunnel behaviour, or the released 0.5.6 build, on a real VPN. `SystemSocketPaths` is unit-tested only against loopback sockets and an unassigned address.
