@@ -1,4 +1,4 @@
-# 0065: Verify the proxy's Kerberos proof, and turn off the key exchange that leaks
+# 0066: Verify the proxy's Kerberos proof, and turn off the key exchange that leaks
 
 - Date: 2026-12-26
 - Decision: proposed

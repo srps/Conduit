@@ -4,7 +4,7 @@
 <dict>
 	<key>libdefaults</key>
 	<dict>
-		<!-- Decision 0065: Conduit signs in and never uses a session key, and macOS leaks this exchange's buffer. -->
+		<!-- Decision 0066: Conduit signs in and never uses a session key, and macOS leaks this exchange's buffer. -->
 		<key>ap-req-dh-groups</key>
 		<string>NONE</string>
 	</dict>

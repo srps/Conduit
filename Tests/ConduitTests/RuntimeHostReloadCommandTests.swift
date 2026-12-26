@@ -42,6 +42,8 @@ final class RuntimeHostReloadCommandTests: XCTestCase {
     @RuntimeActor private func compose(stateFiles: (any StateFileAccessing)? = nil) async throws -> Composed {
         let harness = try makeInteractiveHarness(platform: proxyAndDNS, dnsForwarderEnabled: false)
         self.harness = harness
+        // A Start that meets a held read answers at once.
+        harness.startStoreWait = .zero
         if let stateFiles { harness.stateFiles = stateFiles }
         let host = try await harness.makeHost()
         let composition = RuntimeControlComposition(

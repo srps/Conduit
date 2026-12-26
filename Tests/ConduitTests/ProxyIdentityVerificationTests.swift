@@ -8,7 +8,7 @@ import XCTest
 @testable import ProxyAuth
 @testable import ProxyKernel
 
-/// Decision 0065: the proof in the response that accepts a Kerberos handshake is checked before anything reaches the client.
+/// Decision 0066: the proof in the response that accepts a Kerberos handshake is checked before anything reaches the client.
 final class ProxyIdentityVerificationTests: XCTestCase {
     private static let good = "Proxy-Authenticate: Negotiate \(Data("good".utf8).base64EncodedString())\r\n"
     private static let forged = "Proxy-Authenticate: Negotiate \(Data("forged".utf8).base64EncodedString())\r\n"

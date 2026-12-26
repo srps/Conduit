@@ -80,7 +80,7 @@ Uses macOS `GSS.framework` to produce SPNEGO tokens via `gss_init_sec_context()`
 - SPN format: `HTTP@<proxy-hostname>` (GSS_C_NT_HOSTBASED_SERVICE)
 - SPNEGO mechanism OID: `1.3.6.1.5.5.2`
 - Uses the default credential cache (`GSS_C_NO_CREDENTIAL`) — reads from `/tmp/krb5cc_<uid>` or the Keychain-backed ccache
-- Mutual authentication (`GSS_C_MUTUAL_FLAG`) requested, and the proxy's proof checked before a tunnel opens or a response is delivered ([decision 0065](decisions/0065-verify-the-proxys-kerberos-proof.md))
+- Mutual authentication (`GSS_C_MUTUAL_FLAG`) requested, and the proxy's proof checked before a tunnel opens or a response is delivered ([decision 0066](decisions/0066-verify-the-proxys-kerberos-proof.md))
 - Thread-safe: `NSLock` protects the `gss_ctx_id_t` context
 - `reset()` calls `gss_delete_sec_context` to clean up
 

@@ -81,7 +81,7 @@ enum KerberosScenarios {
         func resetContext() {}
     }
 
-    /// Decision 0065: one authenticator factory, as in a runtime, meets a genuine proxy, then the same proxy without its
+    /// Decision 0066: one authenticator factory, as in a runtime, meets a genuine proxy, then the same proxy without its
     /// proof, then an impostor.
     @RuntimeActor
     static func proxyIdentity(verbose: Bool) async throws -> ScenarioResult {
