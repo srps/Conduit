@@ -202,6 +202,8 @@ fi
 python3 "$SCRIPT_DIR/scripts/check-third-party-notices.py" --require-checkouts "$SCRIPT_DIR"
 cp "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$CONTENTS/Resources/"
 cp -R "$SCRIPT_DIR/Resources/ThirdPartyLicenses" "$CONTENTS/Resources/"
+# Heimdal reads this name from the main bundle's Resources, for this process only (decision 0066).
+cp "$SCRIPT_DIR/Resources/com.apple.Kerberos.plist" "$CONTENTS/Resources/"
 
 # SwiftPM's generated Bundle.module accessor looks in the app's Resources.
 # Ship dependency resources too (including NIO's privacy manifest), so the

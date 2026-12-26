@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
+/// What an accepted response said about who the upstream proxy is.
+package enum ProxyIdentityProof: Sendable, Equatable {
+    /// The scheme in use has no such proof.
+    case notApplicable
+    /// The response carried no proof.
+    case missing
+    case verified
+}
+
+/// The upstream accepted the request but its identity proof is wrong: it does not hold the key of the service the ticket names.
+package struct ProxyIdentityRejected: CredentialFailureClassifying, LocalizedError {
+    package let isCredentialUnavailable = false
+    package let detail: String
+    package init(detail: String) { self.detail = detail }
+    package var errorDescription: String? { "The upstream proxy failed to prove its identity (\(detail))." }
+}
+
 /// Strategy for generating Proxy-Authorization headers during the upstream 407 handshake.
 /// Instances are per-connection and may hold mutable state (e.g. GSS context).
 package protocol ProxyAuthenticator: AnyObject, Sendable {
@@ -25,6 +42,10 @@ package protocol ProxyAuthenticator: AnyObject, Sendable {
     /// `Proxy-Authenticate` response header), not as another 407.
     func processChallenge(headerValues: [String], host: String) throws -> String?
 
+    /// Check the proof in the `Proxy-Authenticate` headers of the response that accepted this handshake (RFC 4559 section 5).
+    /// Throws `ProxyIdentityRejected` for a wrong one. Call it off the event loop when `carriesNegotiateToken(headerValues)`.
+    func verifyProxyIdentity(headerValues: [String], host: String) throws -> ProxyIdentityProof
+
     /// Whether this authenticator can handle a `Proxy-Authenticate` header with the given scheme.
     func canHandle(scheme: String) -> Bool
 
@@ -40,6 +61,7 @@ package protocol ProxyAuthenticator: AnyObject, Sendable {
 
 package extension ProxyAuthenticator {
     func credentialsRejected(host: String) {}
+    func verifyProxyIdentity(headerValues: [String], host: String) throws -> ProxyIdentityProof { .notApplicable }
 }
 
 /// An authenticator with a weaker fallback scheme it would otherwise switch
@@ -77,5 +99,13 @@ package final class NoSignInAuthenticator: ProxyAuthenticator {
 
     package func signInRequested(host: String) {
         onSignInRequested(host)
+    }
+}
+
+/// Whether a `Proxy-Authenticate` value carries a Negotiate token rather than the bare scheme.
+package func carriesNegotiateToken(_ headerValues: [String]) -> Bool {
+    headerValues.contains { value in
+        let parts = value.split(whereSeparator: \.isWhitespace)
+        return parts.count > 1 && parts[0].caseInsensitiveCompare("Negotiate") == .orderedSame
     }
 }

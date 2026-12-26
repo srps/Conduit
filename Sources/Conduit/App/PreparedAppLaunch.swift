@@ -40,6 +40,7 @@ enum PreparedAppLaunch {
         arguments: [String] = CommandLine.arguments,
         bundleIdentifier: String? = Bundle.main.bundleIdentifier
     ) {
+        EventLoopBudget.apply()
         precondition(pinned == nil, "the launch is prepared once per process")
         let devOptions: DevLaunchOptions?
         do {

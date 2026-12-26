@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import GSS
+import NIOConcurrencyHelpers
 import ProxyAuth
 import ProxyKernel
 
@@ -70,6 +71,66 @@ enum KerberosScenarios {
             ],
             notes: notes
         )
+    }
+
+    private final class ProofCheckingProvider: GSSTokenProvider {
+        func generateToken(host: String, inputToken: Data?) throws -> Data? { Data("client".utf8) }
+        func verifyAcceptor(host: String, token: Data) throws {
+            guard token == Data("genuine".utf8) else { throw ProxyIdentityRejected(detail: "simulated") }
+        }
+        func resetContext() {}
+    }
+
+    /// Decision 0066: one authenticator factory, as in a runtime, meets a genuine proxy, then the same proxy without its
+    /// proof, then an impostor.
+    @RuntimeActor
+    static func proxyIdentity(verbose: Bool) async throws -> ScenarioResult {
+        let start = Date()
+        let events = RuntimeEventLog(capacity: 32)
+        let config = NIOLockedValueBox(ProxyConfig())
+        config.withLockedValue { $0.auth.mode = .systemNegotiated }
+        let provider = credentialBasedAuthenticatorProvider(
+            configProvider: { config.withLockedValue { $0 } }, credentialProvider: NoSavedPassword(),
+            eventSink: { events.append($0) }, kerberosTokenProvider: { ProofCheckingProvider() })
+
+        func healthy(proof: String?) async throws -> Bool {
+            let header = proof.map { "Proxy-Authenticate: Negotiate \(Data($0.utf8).base64EncodedString())\r\n" } ?? ""
+            let harness = SimHarness(verbose: verbose)
+            ScenarioCleanup.register { await harness.stop() }
+            try await harness.start(
+                originBehavior: .silent,
+                upstreamPlainHTTPResponse: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\(header)\r\n",
+                authenticatorProvider: { upstream in
+                    config.withLockedValue { $0.upstreams = [upstream] }
+                    return try provider(upstream)
+                })
+            let result = await harness.server?.performHealthCheck()
+            await harness.stop()
+            return result?.healthy ?? false
+        }
+
+        let genuine = try await healthy(proof: "genuine")
+        let silent = try await healthy(proof: nil)
+        let impostor = try await healthy(proof: "forged")
+        let expected: Set = ["auth.proxy_identity_verified", "auth.proxy_identity_missing", "auth.proxy_identity_rejected"]
+        let names = events.events.map(\.event).filter(expected.contains)
+        return ScenarioResult(
+            name: "kerberos-proxy-identity", clientCount: 3, clientsOpened: 3, clientsWithFirstByte: 0,
+            clientsClosedEarly: 0, totalBytes: 0, durationSeconds: Date().timeIntervalSince(start),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: [
+                .init("a proxy that proves its identity is used", genuine),
+                .init("a proxy that sends no proof is used", silent),
+                .init("a proxy with a wrong proof is refused", !impostor),
+                .init("each is reported once", Set(names) == expected && names.count == 3),
+            ],
+            notes: names
+        )
+    }
+
+    private struct NoSavedPassword: CredentialProvider {
+        func credentials(for upstream: UpstreamProxy) throws -> ProxyCredentials? { nil }
+        func setCredentials(_ credentials: ProxyCredentials, for upstream: UpstreamProxy) throws {}
     }
 
     private final class SimulatedClock: @unchecked Sendable {

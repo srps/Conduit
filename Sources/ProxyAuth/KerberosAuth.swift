@@ -14,8 +14,19 @@ package protocol GSSTokenProvider: AnyObject, Sendable {
     /// (mutual-auth final leg -- RFC 2744: "no token need be sent").
     func generateToken(host: String, inputToken: Data?) throws -> Data?
 
+    /// Finish the context with the token from the response that accepted it. Throws `ProxyIdentityRejected` unless that
+    /// proves the acceptor holds the service's key.
+    func verifyAcceptor(host: String, token: Data) throws
+
     /// Discard any in-flight GSS context (called on pool eviction or reconnect).
     func resetContext()
+}
+
+package extension GSSTokenProvider {
+    /// A provider that cannot check a proof does not accept one.
+    func verifyAcceptor(host: String, token: Data) throws {
+        throw ProxyIdentityRejected(detail: "unsupported")
+    }
 }
 
 // MARK: - SystemGSSTokenProvider (real GSS.framework)
@@ -33,6 +44,8 @@ private let krb5OIDBytes: [UInt8] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0
 
 package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendable {
     private var gssContext: gss_ctx_id_t?
+    /// A continuation leg already proved the acceptor, so a further token has nothing left to add.
+    private var acceptorProved = false
     private let lock = NSLock()
     private let gate: GSSInitiatorGate
     private let hasInitiatorCredential: @Sendable () -> Bool
@@ -244,11 +257,53 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
             ))
         }
 
+        acceptorProved = Self.provesAcceptor(major: major, flags: retFlags)
+
         guard outputToken.length > 0, let value = outputToken.value else {
             return nil
         }
 
         return Data(bytes: value, count: outputToken.length)
+    }
+
+    private static func provesAcceptor(major: OM_uint32, flags: OM_uint32) -> Bool {
+        major == 0 && flags & OM_uint32(GSS_C_MUTUAL_FLAG) != 0
+    }
+
+    /// Outside `GSSInitiatorGate`: this decrypts the reply with the key already in the context and never asks the KDC, which
+    /// is what the gate serialises. Waiting for it would put other handshakes' ticket requests in front of this tunnel.
+    package func verifyAcceptor(host: String, token: Data) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if acceptorProved { return }
+        // Heimdal crashes on a NULL input buffer for a live context, and starts a new handshake for an absent one.
+        guard gssContext != nil, !token.isEmpty else { throw ProxyIdentityRejected(detail: "no_context") }
+
+        var targetName: gss_name_t? = try Self.importServiceName(host: host)
+        var minor: OM_uint32 = 0
+        var flags: OM_uint32 = 0
+        var outputToken = gss_buffer_desc(length: 0, value: nil)
+        defer {
+            var releaseMinor: OM_uint32 = 0
+            gss_release_buffer(&releaseMinor, &outputToken)
+            gss_release_name(&releaseMinor, &targetName)
+        }
+        var spnegoOID = spnegoOIDBytes
+        let major: OM_uint32 = spnegoOID.withUnsafeMutableBufferPointer { oidPtr in
+            var mechOID = gss_OID_desc(length: OM_uint32(oidPtr.count), elements: oidPtr.baseAddress)
+            return token.withUnsafeBytes { bytes in
+                var input = gss_buffer_desc(length: token.count, value: UnsafeMutableRawPointer(mutating: bytes.baseAddress))
+                return gss_init_sec_context(
+                    &minor, nil, &gssContext, targetName!, &mechOID, kGSSContextFlags,
+                    0, nil, &input, nil, &outputToken, &flags, nil
+                )
+            }
+        }
+        guard Self.provesAcceptor(major: major, flags: flags) else {
+            deleteContext()
+            throw ProxyIdentityRejected(detail: "major=\(major) minor=\(Int32(bitPattern: minor))")
+        }
+        acceptorProved = true
     }
 
     package func resetContext() {
@@ -290,6 +345,7 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     }
 
     private func deleteContext() {
+        acceptorProved = false
         guard gssContext != nil else { return }
         var minor: OM_uint32 = 0
         gss_delete_sec_context(&minor, &gssContext, nil)
@@ -575,6 +631,13 @@ package final class KerberosAuthenticator: ProxyAuthenticator, @unchecked Sendab
         return "Negotiate \(tokenData.base64EncodedString())"
     }
 
+    package func verifyProxyIdentity(headerValues: [String], host: String) throws -> ProxyIdentityProof {
+        guard let token = extractNegotiateToken(from: headerValues), !token.isEmpty else { return .missing }
+        guard let data = Data(base64Encoded: token) else { throw ProxyIdentityRejected(detail: "malformed") }
+        try tokenProvider.verifyAcceptor(host: host, token: data)
+        return .verified
+    }
+
     package func canHandle(scheme: String) -> Bool {
         scheme.caseInsensitiveCompare("Negotiate") == .orderedSame
     }
@@ -633,6 +696,9 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
     private let onKerberosSuccess: KerberosSuccessHandler?
     private let onKerberosFallback: KerberosFallbackHandler?
     private let onKerberosFailure: KerberosFailureHandler?
+    /// Receives the target host and what the accepted response proved.
+    package typealias ProxyIdentityHandler = @Sendable (_ host: String, _ outcome: Result<ProxyIdentityProof, any Error>) -> Void
+    private let onProxyIdentity: ProxyIdentityHandler?
     private let lock = NSLock()
     private var usingFallback = false
 
@@ -648,6 +714,7 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
         self.onKerberosSuccess = onKerberosSuccess
         self.onKerberosFallback = onKerberosFallback
         self.onKerberosFailure = onKerberosFailure
+        self.onProxyIdentity = nil
     }
 
     package init(
@@ -655,7 +722,8 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
         ntlmFallbackProvider: @Sendable @escaping () -> NTLMAuthenticator?,
         onKerberosSuccess: KerberosSuccessHandler? = nil,
         onKerberosFallback: KerberosFallbackHandler? = nil,
-        onKerberosFailure: KerberosFailureHandler? = nil
+        onKerberosFailure: KerberosFailureHandler? = nil,
+        onProxyIdentity: ProxyIdentityHandler? = nil
     ) {
         self.kerberos = kerberos
         self.ntlmFallback = nil
@@ -663,6 +731,7 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
         self.onKerberosSuccess = onKerberosSuccess
         self.onKerberosFallback = onKerberosFallback
         self.onKerberosFailure = onKerberosFailure
+        self.onProxyIdentity = onProxyIdentity
     }
 
     package init(
@@ -678,6 +747,7 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
         self.onKerberosSuccess = onKerberosSuccess
         self.onKerberosFallback = onKerberosFallback
         self.onKerberosFailure = onKerberosFailure
+        self.onProxyIdentity = nil
     }
 
     private func resolvedFallback() -> NTLMAuthenticator? {
@@ -741,6 +811,16 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
             onKerberosFailure?(host, kerberosError.fallbackReasonCode, kerberosError.diagnosticDetail)
             throw kerberosError
         }
+    }
+
+    package func verifyProxyIdentity(headerValues: [String], host: String) throws -> ProxyIdentityProof {
+        lock.lock()
+        let fallback = usingFallback
+        lock.unlock()
+        if fallback { return .notApplicable }
+        let outcome = Result { try kerberos.verifyProxyIdentity(headerValues: headerValues, host: host) }
+        onProxyIdentity?(host, outcome)
+        return try outcome.get()
     }
 
     package func canHandle(scheme: String) -> Bool {

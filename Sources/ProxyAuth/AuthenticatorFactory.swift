@@ -70,6 +70,8 @@ package func credentialBasedAuthenticatorProvider(
     let failureGate = RuntimeEventRepeatGate(now: now)
     let unavailableGate = RuntimeEventRepeatGate(now: now)
     let signInGate = RuntimeEventRepeatGate(now: now)
+    let identityGate = RuntimeEventRepeatGate(now: now)
+    let provedHosts = ProvedProxyHosts()
     let kdcRecovery = kerberosTicketRecovery.map { KerberosKDCRecovery(recoverer: $0, now: now) }
     return { destination in
         let config = configProvider()
@@ -129,6 +131,26 @@ package func credentialBasedAuthenticatorProvider(
                     let codes = diagnostics.map { " \($0)" } ?? ""
                     eventSink?(RuntimeEvent(kind: .auth, event: "auth.kerberos_failed",
                                             detail: "host=\(failedHost) reason=\(reason)\(codes) suppressed=\(suppressed)"))
+                },
+                onProxyIdentity: { proxyHost, outcome in
+                    let event: String, detail: String
+                    switch outcome {
+                    case .success(.verified):
+                        guard provedHosts.insert(proxyHost) else { return }
+                        (event, detail) = ("auth.proxy_identity_verified", "")
+                    case .success(.missing):
+                        // A proxy that has never sent a proof may not support it, or may not ask for a sign-in.
+                        guard provedHosts.contains(proxyHost) else { return }
+                        (event, detail) = ("auth.proxy_identity_missing", "")
+                    case .success(.notApplicable):
+                        return
+                    case .failure(let error):
+                        let cause = (error as? ProxyIdentityRejected)?.detail ?? "name_import"
+                        (event, detail) = ("auth.proxy_identity_rejected", " \(cause)")
+                    }
+                    guard let suppressed = identityGate.admit(host: proxyHost, reason: event) else { return }
+                    eventSink?(RuntimeEvent(kind: .auth, event: event,
+                                            detail: "host=\(proxyHost)\(detail) suppressed=\(suppressed)"))
                 }
             )
         case .ntlmv2:
@@ -154,5 +176,20 @@ package struct UpstreamAuthenticationDenied: Error, LocalizedError {
 
     package var errorDescription: String? {
         "Authentication refused for unconfigured or disabled upstream \(endpoint). Add the trusted endpoint to Upstreams before using credentials there."
+    }
+}
+
+/// The proxies that have proved their identity since the runtime started. Full, it takes no more: a further proxy's missing
+/// proof then goes unreported, and wrong proofs are still refused.
+private final class ProvedProxyHosts: @unchecked Sendable {
+    private static let capacity = 64
+    private let lock = NSLock()
+    private var hosts: Set<String> = []
+
+    func contains(_ host: String) -> Bool { lock.withLock { hosts.contains(host) } }
+
+    /// Whether `host` was added now.
+    func insert(_ host: String) -> Bool {
+        lock.withLock { hosts.count < Self.capacity && hosts.insert(host).inserted }
     }
 }
