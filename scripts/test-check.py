@@ -39,7 +39,18 @@ def selected(*files):
         return {item.name for item in check.select(list(files), is_documentation)[0]}
 
 
-class Listed(unittest.TestCase):
+class RuleTest(unittest.TestCase):
+    """Every failure says how to fix it and why the rule exists."""
+    fix = ''
+
+    def _formatMessage(self, message, standard):
+        text = super()._formatMessage(message, standard)
+        return text + ('' if '\nfix: ' in text else f'\nfix: {self.fix}') + ('' if WHY in text else WHY)
+
+
+class Listed(RuleTest):
+    fix = 'correct CHECKS in scripts/check.py: one entry per check, each with its own name'
+
     def test_every_check_script_is_listed(self):
         used = {word for item in check.CHECKS for command in item.commands for word in command}
         elsewhere = {'scripts/test-vpn-model-selection.py', 'scripts/test-vpn-model-engine.py'}
@@ -71,7 +82,8 @@ class Listed(unittest.TestCase):
                                     f'{item.name} runs {path} but does not run when it changes\nfix: add it to its paths{WHY}')
 
 
-class Selection(unittest.TestCase):
+class Selection(RuleTest):
+    fix = 'correct `paths` and `but_not` in CHECKS, or `select`, in scripts/check.py'
     always = {'event-catalogue', 'decisions', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
     here = {item.name for item in check.CHECKS if not item.ci_only and item.name != 'simulator-build'}
 
@@ -119,7 +131,9 @@ class Selection(unittest.TestCase):
                          {item.name for item in check.CHECKS if item.ci_only})
 
 
-class Running(unittest.TestCase):
+class Running(RuleTest):
+    fix = 'correct `Runner`, `run_here` or `run_job` in scripts/check.py: every outcome but success is a failure, and nothing outlives the command'
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix='check-')
         self.addCleanup(scratch.cleanup)
@@ -204,6 +218,15 @@ check.run_here([check.Check(name, "checks", ((sys.executable, "-c", code),) * 2)
         self.assertLess(time.monotonic() - started, 15, 'Ctrl-C waited for the checks to finish')
         self.assertIn('stopped', errors)
         self.assertEqual([log.read_text().splitlines().count('up') for log in logs], [1, 1], 'a check went on to its next command')
+
+    def test_a_stopped_check_cleans_up_and_one_that_will_not_end_is_killed(self):
+        cleaned = check.LOGS / 'cleaned'
+        tidy = check.Check('tidy', 'checks', (('bash', '-c', f'trap "touch {cleaned}" EXIT; sleep 60 & wait'),), minutes=0.01)
+        stubborn = check.Check('stubborn', 'checks', (('bash', '-c', 'trap "" TERM; while :; do sleep 0.1; done'),), minutes=0.01)
+        with unittest.mock.patch.object(check, 'GRACE', 1):
+            failed, _ = self.run_checks(check.run_here, tidy, stubborn)
+        self.assertEqual(sorted(failed), ['stubborn', 'tidy'])
+        self.assertTrue(cleaned.exists(), 'the check was killed before its cleanup ran')
 
     def test_a_failed_build_fails_what_needs_it(self):
         build = check.Check('build', 'build', ((sys.executable, '-c', 'raise SystemExit(1)'),))

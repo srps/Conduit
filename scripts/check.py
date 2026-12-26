@@ -15,6 +15,7 @@ import argparse
 import importlib.util
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ LOGS = ROOT / '.build' / 'checks'
 RECORD = 'docs/decisions/0064-one-list-of-checks.md'
 WORKERS = 6
 FAILED_LINES = 60
+GRACE = 10  # Seconds a stopped check has to clean up.
 UNNEEDED = 'no change it judges'
 # A compiler or XCTest error (`file:line: error:`), a failed check script, a failed pm-sim assertion.
 ERROR = re.compile(r'\S+:\d+: (fatal )?error: |FAIL|\s*\[FAIL\]')
@@ -286,10 +288,19 @@ class Runner:
 
     @staticmethod
     def stop(process):
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        """Ask the check and its children to end, so a script's cleanup runs, then kill what is left."""
+        def end():
+            deadline = time.monotonic() + GRACE
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                while time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    os.killpg(process.pid, 0)
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # Nothing is left. macOS answers EPERM for a group that is only zombies.
+        # Not a daemon: the command waits for it, so nothing outlives the command.
+        threading.Thread(target=end).start()
 
     def stop_all(self):
         with self.lock:
@@ -340,6 +351,9 @@ def run_here(checks):
     # Being terminated stops the checks too. A shell's background job starts with Ctrl-C ignored, so set both.
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, signal.default_int_handler)
+    if shutil.which('caffeinate'):
+        # An idle Mac on battery sleeps mid-run, and tests then fail on their deadlines. This ends with the command.
+        subprocess.Popen(['caffeinate', '-i', '-w', str(os.getpid())], stdin=subprocess.DEVNULL, start_new_session=True)
     needs_build = [check for check in checks if check.built or check.job.startswith('tests')]
     first = [check for check in checks if check not in needs_build]
     beside = [check for check in needs_build if not check.alone]
