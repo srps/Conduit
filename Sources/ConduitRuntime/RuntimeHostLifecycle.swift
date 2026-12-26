@@ -374,6 +374,16 @@ extension RuntimeHost {
         admitted.facts.dnsStaged = preparation.dnsStaged
         admitted.facts.prior = preparation.prior
         admitted.facts.storeBusy = preparation.storeBusy
+        if let waited = preparation.waited {
+            let outcome = switch preparation.preparation {
+            case .ready: "ready"
+            case .held: preparation.storeBusy ? "store_busy" : "held"
+            case .superseded: "superseded"
+            }
+            let milliseconds = Int(waited / .milliseconds(1))
+            recordLifecycle(RuntimeEvent(kind: .config, event: "config.start_waited_for_store", detail: "outcome=\(outcome) waited_ms=\(milliseconds)"),
+                            level: preparation.storeBusy ? .warning : .notice)
+        }
         emitConfigurationEvents(preparation.events)
         let prepared: RuntimeConfigurationWorkflow.PreparedStart
         switch preparation.preparation {

@@ -17,6 +17,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Fixed
 
+- Turning DNS, the proxy or tunnels on right after turning them off could
+  do nothing: the settings store was still saving the Stop, and the Start was
+  refused. It now waits for the store, for up to five seconds (#419).
 - On macOS 27, Conduit could close a healthy new connection and answer 502
   with "A VPN transition closed the upstream connection", mostly on a busy
   Mac. macOS can report no local address while a connection is still being

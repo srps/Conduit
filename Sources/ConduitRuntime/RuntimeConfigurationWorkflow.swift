@@ -141,6 +141,8 @@ final class RuntimeConfigurationWorkflow {
         var prior: ControlCommitPrior? = nil
         /// The store's one slot was taken, so nothing was captured or written.
         var storeBusy = false
+        /// How long the Start waited for the store's slot; nil when the slot was free at once.
+        var waited: Duration? = nil
     }
 
     /// A frozen editor candidate (decision 0018): the submitted values and the exact baselines its request named. The DNS bit and the
@@ -200,6 +202,9 @@ final class RuntimeConfigurationWorkflow {
 
     private let store: ConfigurationStore
     private let startupAllowsMissing: Bool
+    /// How long a saved-input Start waits for the store's one slot before it holds as `store_busy` (decision 0065).
+    private let startStoreWait: Duration
+    private static let storeSlotPoll: Duration = .milliseconds(20)
     /// The host's one incarnation, the same value its service and observations name. The store's own baseline namespace is separate.
     private let incarnation: ControlHostIncarnation
     /// The one per-module intent the workflow owns (decisions 0035 and 0036). The write claims read it from the platform queue, so it sits
@@ -235,11 +240,16 @@ final class RuntimeConfigurationWorkflow {
     /// - Parameter incarnation: the host's incarnation, which every store context names.
     /// - Parameter generation: the intent generation before the first admission. The host always starts at 0; a test seeds it near
     ///   `Int.max` to reach the exhausted branches.
-    init(store: ConfigurationStore, incarnation: ControlHostIncarnation, startupAllowsMissing: Bool, generation: Int = 0) {
+    /// - Parameter startStoreWait: the longest a saved-input Start waits for the store's slot. Zero never waits; the host passes its own.
+    init(
+        store: ConfigurationStore, incarnation: ControlHostIncarnation, startupAllowsMissing: Bool, generation: Int = 0,
+        startStoreWait: Duration = .zero
+    ) {
         precondition(generation >= 0, "an intent generation is never negative")
         self.store = store
         self.incarnation = incarnation
         self.startupAllowsMissing = startupAllowsMissing
+        self.startStoreWait = startStoreWait
         // DNS's configured intent is the store's adopted value, set by `open` before any admission.
         self.intent = NIOLockedValueBox(RuntimeModuleIntents(counter: generation, dnsEnabled: false))
     }
@@ -612,6 +622,29 @@ final class RuntimeConfigurationWorkflow {
     func prepareStart(_ ticket: StartTicket, frozen: FrozenInput? = nil) async -> StartOutcome {
         operationsInFlight += 1
         defer { operationsInFlight -= 1 }
+        // An editor's frozen request keeps its immediate answer: it names exact baselines, which the operation in the slot may move.
+        let waited = frozen == nil ? await waitForStoreSlot(ticket) : nil
+        var outcome = await prepareInSlot(ticket, frozen: frozen)
+        outcome.waited = waited
+        return outcome
+    }
+
+    /// Waits, at most `startStoreWait`, while another operation holds the store's slot and this Start still stands. Returns how long it
+    /// waited, nil when the slot was free. Nothing suspends between its last check and the caller's commit.
+    private func waitForStoreSlot(_ ticket: StartTicket) async -> Duration? {
+        guard store.isBusy, startStoreWait > .zero else { return nil }
+        let began = ContinuousClock.now
+        while store.isBusy, isCurrent(ticket), began.duration(to: .now) < startStoreWait {
+            do {
+                try await Task.sleep(for: Self.storeSlotPoll)
+            } catch {
+                break // Cancelled: the commit below answers from the slot as it is.
+            }
+        }
+        return began.duration(to: .now)
+    }
+
+    private func prepareInSlot(_ ticket: StartTicket, frozen: FrozenInput?) async -> StartOutcome {
         guard isCurrent(ticket) else {
             return StartOutcome(preparation: .superseded, events: supersession(of: ticket))
         }
