@@ -18,6 +18,7 @@ enum PMProxy {
 
     static func main() {
         signal(SIGPIPE, SIG_IGN)
+        EventLoopBudget.apply()
 
         let args = CommandLine.arguments
 

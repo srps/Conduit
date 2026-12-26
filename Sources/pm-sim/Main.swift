@@ -6,6 +6,7 @@ import ProxyKernel
 @main
 enum PMSim {
     static func main() async {
+        EventLoopBudget.apply()
         defer { ConsoleLogSink().flush() }
         let args = CommandLine.arguments
         let verbose = args.contains("--verbose")
