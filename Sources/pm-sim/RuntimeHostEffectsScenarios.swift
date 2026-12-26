@@ -22,6 +22,7 @@ import RuntimeEvents
 /// app or helper is reached.
 ///
 /// It checks a failed start on a held port, a restart on the same host, and a stop, against the fakes; then the configuration workflow;
+/// then, among the module Starts and Stops, a DNS Start during the save of the DNS Stop before it (0065);
 /// then a stop admitted before a held start binds, and the next start; then the connection audit of one served loopback request and of
 /// a burst of connections under mixed-priority owner load; then
 /// a reload's flag action held on the platform queue while a Stop is admitted, with the main thread parked throughout; then a DNS Stop
@@ -217,7 +218,8 @@ enum RuntimeHostEffectsScenario {
         hold: HeldSetenv? = nil, vpn: FakeVPNStatusObserver = FakeVPNStatusObserver(),
         path: FakeNetworkPathObserver = FakeNetworkPathObserver(),
         locations: FakeNetworkLocationStore? = nil,
-        dnsProbe: (@Sendable (Int) -> LoopbackLiveness)? = nil
+        dnsProbe: (@Sendable (Int) -> LoopbackLiveness)? = nil,
+        stateFiles: any StateFileAccessing = StateFileAccess.operatingSystem()
     ) -> RuntimeHostEffects {
         let machine = fakes.machine
         return RuntimeHostEffects(
@@ -250,7 +252,7 @@ enum RuntimeHostEffectsScenario {
             wake: wake,
             homeDirectory: home,
             resolverDirectory: machine.resolverDirectory.path,
-            stateFiles: StateFileAccess.operatingSystem()
+            stateFiles: stateFiles
         )
     }
 
@@ -607,6 +609,8 @@ enum RuntimeHostEffectsScenario {
         var notes: [String] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         let machine = fakes.machine
+        let stateFiles = HeldStateFileWrite()
+        defer { stateFiles.release() }
         var config = GenericDefaults.shared.makeConfig()
         config.localPort = 0
         config.dnsForwarderEnabled = true
@@ -631,7 +635,7 @@ enum RuntimeHostEffectsScenario {
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home)
+                effects: effects(fakes, home: home, stateFiles: stateFiles)
             )
         } catch {
             notes.append("module host did not open: \(error.localizedDescription)")
@@ -659,6 +663,19 @@ enum RuntimeHostEffectsScenario {
             check("a proxy Stop clears the system proxy", !machine.service("Wi-Fi").routesThroughAProxy)
             check("a proxy Stop removes the proxy environment", machine.launchdEnvironment["HTTP_PROXY"] == nil)
             check("a proxy Stop leaves DNS running", host.status().dnsRunState == "running" && machine.dnsRelayRunning)
+
+            // DNS off and straight back on: the Stop's save still holds the store when the Start arrives, and the Start waits (0065).
+            stateFiles.arm()
+            let quickStop = Task { @RuntimeActor in await host.stopDNS() }
+            let saveDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !stateFiles.isHeld, ContinuousClock.now < saveDeadline { try await Task.sleep(for: .milliseconds(1)) }
+            check("a DNS Stop's save is held in the store", stateFiles.isHeld)
+            let quickStart = Task { @RuntimeActor in try await host.startDNS() }
+            try await Task.sleep(for: .milliseconds(100))
+            stateFiles.release()
+            _ = await quickStop.value
+            check("a DNS Start during the Stop's save waits for it and starts", (try? await quickStart.value)?.modules.dns == .started)
+            check("and DNS serves and stays enabled", machine.dnsRelayRunning && savedDNS() == true)
 
             let dnsStop = await host.stopDNS()
             check("a session DNS Stop saves its disable", dnsStop.dnsSave == .saved && savedDNS() == false)
@@ -810,6 +827,7 @@ enum RuntimeHostEffectsScenario {
             let written = settlements(Array(try typedEvents(in: environment.eventsFile).dropFirst(earlier))).map(\.settlement)
             check("each member and each companion records its own settlement once", written == [
                 .explicit(.proxy, .started), .conditionalDNS(.started),
+                .explicit(.dns, .started),
                 .explicit(.proxy, .started), .conditionalDNS(.fenced),
                 .explicit(.dns, .started), .explicit(.tunnels, .started),
             ])
@@ -2660,6 +2678,44 @@ private final class HeldSetenv: @unchecked Sendable {
             return !released
         }
         if first { gate.signal() }
+    }
+}
+
+/// The operating system's configuration files, with one replacement held until `release()`, so the store's slot stays taken.
+private final class HeldStateFileWrite: StateFileAccessing, @unchecked Sendable {
+    private let inner = StateFileAccess.operatingSystem()
+    private let condition = NSCondition()
+    private var armed = false
+    private var held = false
+
+    var isHeld: Bool { condition.withLock { held } }
+
+    func arm() { condition.withLock { armed = true } }
+
+    func release() {
+        condition.withLock {
+            armed = false
+            held = false
+            condition.broadcast()
+        }
+    }
+
+    func readConfigurationFile(_ file: StateRootFile, limit: Int) -> Result<Data, ConfigurationFileError> {
+        inner.readConfigurationFile(file, limit: limit)
+    }
+
+    func replaceConfigurationFile(_ file: StateRootFile, bytes: Data) -> Result<Void, ConfigurationFileWriteError> {
+        condition.withLock {
+            guard armed else { return }
+            armed = false
+            held = true
+            while held { condition.wait() }
+        }
+        return inner.replaceConfigurationFile(file, bytes: bytes)
+    }
+
+    func entryPresence(_ file: StateRootFile) -> Result<Bool, ConfigurationPresenceError> {
+        inner.entryPresence(file)
     }
 }
 

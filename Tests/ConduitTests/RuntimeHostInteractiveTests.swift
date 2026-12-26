@@ -106,6 +106,8 @@ final class InteractiveHostHarness {
         let networkPath = FakeNetworkPathObserver()
         /// How the host waits for a path burst to settle; a test that settles paths names an instant one before `makeHost()`.
         var networkPathSettle = NetworkPathSettle.standard
+        /// How long a saved Start waits for the store's slot; a test that holds the slot names a short one before `makeHost()`.
+        var startStoreWait: Duration = .seconds(5)
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
         var dnsForwarderTuning = DNSForwarderTuning()
         /// The PAC evaluator the orchestrator fetches through; a test that holds a Start before its bind names a `HeldPACFetch`.
@@ -196,7 +198,8 @@ final class InteractiveHostHarness {
                 splitDNSHelperCheckInterval: .seconds(3600),
                 networkPathSettle: networkPathSettle,
                 dnsForwarderTuning: dnsForwarderTuning,
-                dnsHealthProbeInterval: dnsHealthProbeInterval
+                dnsHealthProbeInterval: dnsHealthProbeInterval,
+                startStoreWait: startStoreWait
             )
             await built.awaitLaunchRecovery()
             host = built
@@ -1269,6 +1272,95 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(later.save, .saved, "the obligation was kept owed for the next attempt")
         XCTAssertEqual(harness.savedDNSEnabled, false)
         XCTAssertTrue(workflow.dnsIntent.fenced)
+    }
+
+    /// Decision 0065: a DNS Start pressed while a DNS Stop's own save holds the store's slot waits for it, then prepares and saves the enable.
+    @RuntimeActor func testADNSStartWaitsForTheStopSaveThatHoldsTheStore() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        workflow.admitStop([.dns], reason: .session)
+        files.arm()
+        let save = Task { await workflow.saveOwedDNSStop() }
+        try await parked(files)
+
+        let ticket = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
+        let start = try await waiting { await workflow.prepareStart(ticket) }
+        files.release()
+        _ = await save.value
+        let outcome = await start.value
+        guard case .ready(let prepared) = outcome.preparation else { return XCTFail("the Start prepares once the slot is free: \(outcome.events)") }
+        XCTAssertNotNil(outcome.waited)
+        XCTAssertEqual(harness?.savedDNSEnabled, true, "the Start's enable is the last write")
+        workflow.retire(prepared.ticket)
+    }
+
+    /// A Stop admitted while a Start waits ends that Start at once: it does not wait for the slot, which is still held.
+    @RuntimeActor func testAStopEndsAStartThatWaitsForTheStore() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        files.arm()
+        let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+        try await parked(files)
+
+        let ticket = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
+        let start = try await waiting { await workflow.prepareStart(ticket) }
+        workflow.admitStop([.dns], reason: .session)
+        let outcome = await start.value
+        guard case .superseded = outcome.preparation else { return XCTFail("the Stop ends the waiting Start: \(outcome.events)") }
+        XCTAssertTrue(files.isParked, "the slot was still held")
+        files.release()
+        _ = await reload.value
+    }
+
+    /// The wait is bounded, and an editor's frozen request never waits: both report the busy store and capture nothing.
+    @RuntimeActor func testTheWaitForTheStoreEndsAtItsLimitAndAFrozenRequestDoesNotWait() async throws {
+        for (limit, freezes) in [(Duration.milliseconds(50), false), (.seconds(30), true)] {
+            let (files, workflow) = try await waitingWorkflow(limit: limit)
+            let frozen = RuntimeConfigurationWorkflow.FrozenInput(
+                runtime: GenericDefaults.shared.makeConfig(), platform: proxyAndDNS,
+                expected: ConfigurationSlots(runtime: nil, platform: nil, preferences: nil)
+            )
+            files.arm()
+            let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+            try await parked(files)
+            let ticket = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
+            let outcome = await workflow.prepareStart(ticket, frozen: freezes ? frozen : nil)
+            XCTAssertTrue(outcome.storeBusy)
+            XCTAssertNil(outcome.commit)
+            XCTAssertEqual(outcome.waited == nil, freezes)
+            XCTAssertTrue(files.isParked, "it answered while the slot was held")
+            workflow.retire(ticket)
+            files.release()
+            _ = await reload.value
+            await harness?.tearDown()
+            harness = nil
+        }
+    }
+
+    @RuntimeActor private func waitingWorkflow(limit: Duration) async throws -> (ParkedReadStateFiles, RuntimeConfigurationWorkflow) {
+        let harness = try makeHarness(platform: proxyAndDNS, dnsForwarderEnabled: true)
+        self.harness = harness
+        let files = ParkedReadStateFiles()
+        let store = ConfigurationStore(session: harness.session, access: files, work: PlatformWork(label: "test.start-waits"))
+        let workflow = RuntimeConfigurationWorkflow(
+            store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true, startStoreWait: limit
+        )
+        _ = try await workflow.open()
+        return (files, workflow)
+    }
+
+    @RuntimeActor private func parked(_ files: ParkedReadStateFiles) async throws {
+        for _ in 0..<5_000 where !files.isParked { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertTrue(files.isParked, "an operation holds the store's slot")
+    }
+
+    /// Starts `operation` and returns once it has suspended: it runs on this actor, so nothing here runs between its start and its wait.
+    @RuntimeActor private func waiting<T: Sendable>(_ operation: @escaping @RuntimeActor () async -> T) async throws -> Task<T, Never> {
+        var began = false
+        let task = Task { @RuntimeActor in
+            began = true
+            return await operation()
+        }
+        while !began { await Task.yield() }
+        return task
     }
 
     /// While an explicit DNS Start pending in DNS's slot carries a session Stop's owed disable, the save reports it owed and writes nothing;

@@ -3058,6 +3058,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let occupied = try HeldTCPListener()
         let files = HeldStateFileRead()
         let composed = try await compose(dnsForwarderEnabled: false, stateFiles: files) { harness in
+            harness.startStoreWait = .milliseconds(50)
             var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
             config.localPort = occupied.port
             try ProxyConfigPersistence.save(config, in: harness.environment)
@@ -3073,6 +3074,9 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         await files.hold.waitUntilReached()
         let busy = try await finished(try accepted(try await savedStart(composed, .proxy)), on: stream)
         XCTAssertEqual(busy, .failed(.storeBusy))
+        let waits = composed.host.orchestrator.eventLog.events.filter { $0.event == "config.start_waited_for_store" }
+        XCTAssertEqual(waits.count, 1)
+        XCTAssertEqual(waits.first?.detail?.hasPrefix("outcome=store_busy waited_ms="), true, "\(waits)")
         files.hold.release()
         _ = await reload.value
 
