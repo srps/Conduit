@@ -45,7 +45,7 @@ class Check(NamedTuple):
     paths: tuple = ()        # The files and directories/ it judges. Empty: it runs on every change.
     but_not: tuple = ()      # Exceptions to `paths`.
     built: bool = False      # Reads or runs what `build` produced.
-    alone: bool = False      # Measures time or the machine, so nothing runs beside it.
+    alone: bool = False      # Depends on timing, so nothing runs beside it.
     minutes: int = 10
     ci_only: str = ''        # Why it does not run here unless it is named.
 
@@ -116,8 +116,8 @@ CHECKS = [
 
     # tests: two halves of ConduitTests. One pattern selects one half and skips it in the other, so every test runs in
     # exactly one of them.
-    Check('tests-A-Q', 'tests-A-Q', (('xcrun', 'swift', 'test', '-v', '--filter', HALF),), paths=SWIFT, minutes=40),
-    Check('tests-R-Z', 'tests-R-Z', (('xcrun', 'swift', 'test', '-v', '--skip', HALF),), paths=SWIFT, minutes=40),
+    Check('tests-A-Q', 'tests-A-Q', (('xcrun', 'swift', 'test', '-v', '--filter', HALF),), paths=SWIFT, alone=True, minutes=40),
+    Check('tests-R-Z', 'tests-R-Z', (('xcrun', 'swift', 'test', '-v', '--skip', HALF),), paths=SWIFT, alone=True, minutes=40),
 
     # simulator: the command-line tools end to end.
     Check('simulator-build', 'simulator', (('xcrun', 'swift', 'build'),), paths=SWIFT, minutes=30),
@@ -128,7 +128,7 @@ CHECKS = [
          script('test-security-boundaries.py', '{bin}/pm-proxy'),
          paths=('Sources/', *PACKAGE, 'scripts/test-observable-target-redaction.py', 'scripts/test-security-boundaries.py')),
     tool('perf-gate', 'simulator', script('perf-gate.sh'), alone=True, paths=('Sources/', *PACKAGE, 'scripts/perf-gate.sh')),
-    tool('simulator-scenarios', 'simulator', script('test-sim-outcomes.py', '{bin}/pm-sim'), *sim('all'),
+    tool('simulator-scenarios', 'simulator', script('test-sim-outcomes.py', '{bin}/pm-sim'), *sim('all'), alone=True,
          paths=('Sources/', *PACKAGE, 'scripts/test-sim-outcomes.py')),
     tool('http-wire-target', 'simulator', script('test-http-wire-target.py', '{bin}/pm-proxy'),
          paths=('Sources/', *PACKAGE, 'scripts/test-http-wire-target.py')),
@@ -224,8 +224,7 @@ class Runner:
         if check.name == 'build' and not self.stream:
             words = (*words, '--build-tests')
         if check.job.startswith('tests') and not self.stream:
-            # `build` built them. The lock guards builds, and would run the two halves one after the other.
-            words = (*words[:3], '--skip-build', '--ignore-lock', *words[3:])
+            words = (*words[:3], '--skip-build', *words[3:])   # `build` built them.
         if any('{bin}' in word for word in words):
             with self.lock:
                 if self.bin is None:
