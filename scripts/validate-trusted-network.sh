@@ -13,7 +13,10 @@
 # The summary names no address, hostname or domain, so it can be pasted into a public issue. The console output
 # does show them, for your own diagnosis.
 # CONDUIT_STATE_DIR names another state directory (default ~/Library/Application Support/Conduit).
-# Exit status: 0 when every check matches the expectation, 2 when one fails, 64 on a usage error.
+# Either way the VPN must be off: with a tunnel up its DNS stands in for the network's, so the run says nothing about
+# this network and ends as NOT TESTED (decision 0061's evidence of 2026-12-26).
+# Exit status: 0 when every check matches the expectation, 2 when one fails, 3 when none fails but the VPN was up
+# (NOT TESTED), 64 on a usage error.
 emulate -L zsh
 setopt pipefail
 
@@ -27,7 +30,7 @@ while (( $# )); do
         --wait) [[ "${2:-}" == <1-120> ]] || { echo "--wait takes 1 to 120 seconds" >&2; exit 64 }
                 wait_seconds="$2"; shift 2 ;;
         --report) [[ -n "${2:-}" ]] || { echo "--report needs a file" >&2; exit 64 }; report="$2"; shift 2 ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 64 ;;
     esac
 done
@@ -96,15 +99,16 @@ if (( ${#net_servers} )); then
 else
     fail "Network fingerprint" "the primary service reports no DNS server; nothing can be trusted"
 fi
+tunnel_up() {
+    local key
+    for key in ${(f)"$(print 'list State:/Network/Service/[^/]+/IPv4' | scutil | awk '{print $NF}')"}; do
+        print "show $key" | scutil | grep -q 'InterfaceName : utun' && return 0
+    done
+    return 1
+}
 vpn_up=0
-for key in ${(f)"$(print 'list State:/Network/Service/[^/]+/IPv4' | scutil | awk '{print $NF}')"}; do
-    print "show $key" | scutil | grep -q 'InterfaceName : utun' && vpn_up=1
-done
-if [[ "$expect" == trusted && "$vpn_up" == 1 ]]; then
-    note "VPN tunnel" "a utun service is up: disconnect the VPN, the on-premises path only applies without one"
-else
-    note "VPN tunnel" "$([[ $vpn_up == 1 ]] && echo up || echo none)"
-fi
+tunnel_up && vpn_up=1
+note "VPN tunnel" "$([[ $vpn_up == 1 ]] && echo "up: this network is not being tested" || echo none)"
 
 # Trust sources configured on this Mac.
 user_entries="$(json 'import json,sys; c=json.load(open(sys.argv[1])); print(len(c.get("dnsTrustedNetworks") or []))' "$config")"
@@ -262,7 +266,14 @@ else
 fi
 
 # ---------------------------------------------------------------- Report
-verdict=$([[ ${#failures} == 0 ]] && echo PASS || echo FAIL)
+# The VPN client can reconnect by itself while the checks run.
+if (( ! vpn_up )) && tunnel_up; then
+    vpn_up=1
+    note "VPN tunnel at the end" "up: it connected while the checks ran"
+fi
+verdict=PASS
+(( vpn_up )) && verdict="NOT TESTED"
+(( ${#failures} )) && verdict=FAIL
 {
     print "### Trusted network validation (#364): $verdict"
     print
@@ -272,7 +283,15 @@ verdict=$([[ ${#failures} == 0 ]] && echo PASS || echo FAIL)
     print "| --- | --- | --- |"
     print -l "${summary[@]}"
     (( ${#failures} )) && { print; print "Failed: ${(j:, :)failures}." }
+    (( vpn_up )) && { print; print "A VPN tunnel was up, so this run does not test the network under it." }
 } > "$report"
 echo
 echo "$verdict: ${#failures} failing check(s). Summary for #364 (no addresses or names): $report"
-[[ "$verdict" == PASS ]] || exit 2
+if (( vpn_up )); then
+    echo "A VPN tunnel was up, so its DNS stood in for this network's and the checks above do not test this network."
+    echo "Disconnect the VPN, keep it off for the whole run, and run this again."
+fi
+case "$verdict" in
+    FAIL) exit 2 ;;
+    "NOT TESTED") exit 3 ;;
+esac

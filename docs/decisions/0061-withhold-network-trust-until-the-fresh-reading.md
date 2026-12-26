@@ -65,7 +65,14 @@ A path change has the same shape, and a longer window. Its leading edge resets t
 
 Real-machine check, partial (2026-12-16, [#399 comment](https://github.com/srps/Conduit/issues/399#issuecomment-7789239759)): after a real wake on the same trusted network, the hold began in the same millisecond as the wake, before the transports reset, and the requested read restored trust about 1 ms later. The dark wake's path changes were each held and restored within 5 ms.
 
-Does not prove: a wake or roam onto a different network, or a lookup waiting on a real hold.
+Real-machine check, partial (2026-12-26, the published 0.8.0): the Mac slept on a phone hotspot with the VPN up and woke on a home network with the VPN down. Neither network is trusted.
+
+- The wake's hold began 0.5 ms before the transports reset, and its reading restored trust 1.2 ms after the hold began.
+- Path changes before and after the wake each began a hold. All 18 holds in the two and a half minutes around the wake ended with a reading, the slowest after 131 ms, and none expired.
+- No entry matched, and no proxy or PAC name was asked of a trusted network's servers.
+- `scripts/validate-trusted-network.sh --expect untrusted` passed on the home network with the VPN down. An earlier run, with the VPN up, had passed too although it tested only the tunnel's DNS; the script now ends such a run as `NOT TESTED`.
+
+Does not prove: a wake or roam onto or away from a trusted network, where a match would be made or dropped, or a lookup waiting on a real hold.
 
 ## Open questions
 
