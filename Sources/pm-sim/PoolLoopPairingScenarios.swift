@@ -121,7 +121,7 @@ enum PoolLoopPairingScenarios {
             _ = try await within(warm.streamingExchange(head: head, body: nil, clientChannel: client), "a prewarmed exchange")
             completed += 1
             let usedPort = observed.withLockedValue { $0.requestPeerPorts.dropFirst(before).first }
-            let ownPort = idle.first { $0.channel.eventLoop === client.eventLoop }?.channel.localAddress?.port
+            let ownPort = try await idle.first { $0.channel.eventLoop === client.eventLoop }?.channel.connectedLocalPort()
             rodeOwnLoop.append(usedPort != nil && usedPort == ownPort)
         }
         let acceptedInAll = observed.withLockedValue { $0.accepted }
