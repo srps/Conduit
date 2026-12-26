@@ -95,6 +95,8 @@ jobs:
       run: bash ./scripts/test-uninstall-helper-args.sh
     - name: Network probe verdicts (stubbed system tools)
       run: bash ./scripts/test-probe-network.sh
+    - name: Trusted-network validation never passes with a VPN up (stubbed system tools)
+      run: bash ./scripts/test-validate-trusted-network.sh
     - name: Dev bundle packaging (stand-in tools, nothing signed or installed)
       run: bash ./scripts/test-dev-bundle.sh
     - name: Local builds order below their release for the updater
