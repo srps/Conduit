@@ -80,7 +80,8 @@ CHECKS = [
     # build: the clean, logged build with the checks that read it, and the packaging and script tests.
     Check('build', 'build', (('xcrun', 'swift', 'build', '-v'),), paths=SWIFT, minutes=30),
     Check('kernel-imports', 'build', (script('check-kernel-imports.py'), script('test-kernel-imports.py')),
-          paths=(*KERNEL, 'scripts/check-kernel-imports.py', 'scripts/test-kernel-imports.py'), built=True),
+          paths=(*KERNEL, 'scripts/check-kernel-imports.py', 'scripts/test-kernel-imports.py'), built=True,
+          minutes=40),  # Half a minute of work, but here it can wait for the build lock a test run holds.
     Check('license-notices', 'build', (script('check-third-party-notices.py'), script('test-third-party-notices.py')),
           paths=(*PACKAGE, 'NOTICE', 'Resources/ThirdPartyLicenses/', 'bundle-app.sh',
                  'scripts/check-third-party-notices.py', 'scripts/test-third-party-notices.py'), built=True),
