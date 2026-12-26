@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>libdefaults</key>
+	<dict>
+		<!-- Decision 0065: Conduit signs in and never uses a session key, and macOS leaks this exchange's buffer. -->
+		<key>ap-req-dh-groups</key>
+		<string>NONE</string>
+	</dict>
+</dict>
+</plist>

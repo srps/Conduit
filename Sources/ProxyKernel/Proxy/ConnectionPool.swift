@@ -1923,6 +1923,11 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     /// there the client's write decides the exchange, and the upstream
     /// closing, which is how a response with no length ends, no longer can.
     private var streamedResponseEnded = false
+    /// The response parts read while the proxy's identity proof is checked, nil otherwise. Reads are paused, so one read
+    /// cycle bounds them.
+    private var heldParts: [InboundIn]?
+    private var closedWhileHeld: (any Error)?
+    private var proxyChecked = false
     private var authenticator: ProxyAuthenticator?
     private var lastAuthMethod: String?
     /// `AuthenticationMode.none`: a 407 is the client's response, not a challenge to answer.
@@ -2063,6 +2068,65 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let part = unwrapInboundIn(data)
+        if heldParts != nil {
+            heldParts?.append(part)
+            return
+        }
+        if case .head(let head) = part, head.status != .proxyAuthenticationRequired, let authenticator, !proxyChecked {
+            proxyChecked = true
+            let headers = head.headers["Proxy-Authenticate"]
+            if carriesNegotiateToken(headers) {
+                verifyProxy(authenticator, headers: headers, holding: part, context: context)
+                return
+            }
+            // Without a token there is nothing to compute, so this stays on the loop.
+            do {
+                _ = try authenticator.verifyProxyIdentity(headerValues: headers, host: connection.proxy.host)
+            } catch {
+                failPromises(error)
+                context.close(promise: nil)
+                return
+            }
+        }
+        receive(part, context: context)
+    }
+
+    /// Holds the response back until the proxy's proof checks out. The response timeout keeps running meanwhile.
+    private func verifyProxy(
+        _ authenticator: ProxyAuthenticator, headers: [String], holding part: InboundIn, context: ChannelHandlerContext
+    ) {
+        heldParts = [part]
+        context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+        let host = connection.proxy.host
+        let eventLoop = context.eventLoop
+        let handler = NIOLoopBound(self, eventLoop: eventLoop)
+        let ctx = context.loopBound
+        Task { @Sendable in
+            let outcome = Result { try authenticator.verifyProxyIdentity(headerValues: headers, host: host) }
+            eventLoop.execute { handler.value.finishVerifyingProxy(outcome, context: ctx.value) }
+        }
+    }
+
+    private func finishVerifyingProxy(_ outcome: Result<ProxyIdentityProof, any Error>, context: ChannelHandlerContext) {
+        let parts = heldParts ?? []
+        let closed = closedWhileHeld
+        heldParts = nil
+        closedWhileHeld = nil
+        guard !completed else { return }
+        if case .failure(let error) = outcome {
+            failPromises(error)
+            context.close(promise: nil)
+            return
+        }
+        // Before the parts are played: a slow client pauses reads again while they are written.
+        if closed == nil {
+            context.channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        }
+        for part in parts { receive(part, context: context) }
+        if let closed { interrupt(closed) }
+    }
+
+    private func receive(_ part: InboundIn, context: ChannelHandlerContext) {
         switch part {
         case .head(let head):
             responseHead = head
@@ -2161,6 +2225,11 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
 
     private func interrupt(_ error: Error) {
         guard !completed, !streamedResponseEnded else { return }
+        // The response may be complete in the held parts; they are played first.
+        if heldParts != nil {
+            closedWhileHeld = closedWhileHeld ?? error
+            return
+        }
         if isStreaming {
             backpressure?.complete()
             eventSink?(ConnectionPool.streamingResponseInterruptedEvent(
