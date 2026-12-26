@@ -69,6 +69,7 @@ package final class OutboundSocketRegistry: @unchecked Sendable {
     package static let retiredMessage = "The VPN changed while connecting; retry the request."
     package static let fullMessage = "Too many open connections to track; retry the request."
     package static let fullEvent = "connection.tracking_full"
+    package static let addressUnknownEvent = "connection.local_address_unknown"
 
     private let lock = NIOLock()
     private var entries: [ObjectIdentifier: Entry] = [:]
@@ -119,7 +120,18 @@ package final class OutboundSocketRegistry: @unchecked Sendable {
     ) throws -> TransitionTicket {
         let key = ObjectIdentifier(channel)
         let ticket = TransitionTicket()
-        let local = Self.localAddress(of: channel, cached: channel.localAddress)
+        let local: SocketAddress?
+        do {
+            local = try Self.localAddress(of: channel, cached: channel.localAddress)
+        } catch {
+            // The path check reads the wildcard as unknown, so the socket is kept and no sweep can judge it.
+            local = channel.localAddress
+            retirementLog.report(
+                Self.addressUnknownEvent, level: .notice, target: target, upstream: upstream, error: error,
+                message: "The connection to \(target) is kept without its local address (\(error)); a VPN change cannot tell whether its path is gone",
+                eventAtAnyLevel: true
+            )
+        }
         let outcome: (error: ConnectionPoolError, reason: LateDialRetired?)?
         if let query = Self.query(channel, local: local), case .stranded(let label) = paths.verdicts(for: [query]).first {
             outcome = (.vpnTransitionDuringConnect, .pathGone(label))
@@ -147,13 +159,16 @@ package final class OutboundSocketRegistry: @unchecked Sendable {
 
     /// NIO caches a socket's local address when its connect begins and never reads it again. macOS 27 can still
     /// report the wildcard then, so ask the connected socket. Only its own event loop may.
-    static func localAddress(of channel: Channel, cached: SocketAddress?) -> SocketAddress? {
-        guard let cached, SystemSocketPaths.isWildcard(cached), channel.eventLoop.inEventLoop else { return cached }
-        let current = try? channel.pipeline.syncOperations.withUnsafeTransportIfAvailable(of: NIOBSDSocket.Handle.self) {
+    static func localAddress(of channel: Channel, cached: SocketAddress?) throws -> SocketAddress? {
+        guard let cached, SystemSocketPaths.isWildcard(cached) else { return cached }
+        guard channel.eventLoop.inEventLoop else { throw SystemSocketPaths.NoLocalAddress(reason: "not_on_event_loop") }
+        let current = try channel.pipeline.syncOperations.withUnsafeTransportIfAvailable(of: NIOBSDSocket.Handle.self) {
             try SystemSocketPaths.localAddress(of: $0)
         }
-        // Without an answer the wildcard stays, and the path check reports that as unknown.
-        return current ?? cached
+        guard let current, !SystemSocketPaths.isWildcard(current) else {
+            throw SystemSocketPaths.NoLocalAddress(reason: current == nil ? "no_socket" : "local_unset")
+        }
+        return current
     }
 
     private static func query(_ channel: Channel, local: SocketAddress?) -> SocketPathQuery? {

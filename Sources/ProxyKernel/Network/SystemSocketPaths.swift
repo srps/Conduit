@@ -116,8 +116,9 @@ package struct SystemSocketPaths: SocketPathChecking {
         }
     }
 
-    struct NoLocalAddress: Error {
+    struct NoLocalAddress: Error, CustomStringConvertible {
         let reason: String
+        var description: String { reason }
     }
 
     /// The socket's own answer for its local address, now.

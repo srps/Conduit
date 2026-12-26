@@ -153,6 +153,19 @@ final class OutboundSocketRegistryTests: XCTestCase {
         XCTAssertEqual(details(OutboundSocketRegistry.fullEvent).count, 1)
     }
 
+    /// An embedded channel has no socket to ask.
+    func testASocketWhoseAddressCannotBeReadIsKeptAndReported() throws {
+        defer { finishChannels() }
+        let registry = makeRegistry()
+        let unread = try channel(local: "0.0.0.0")
+        try open(registry, unread)
+        XCTAssertTrue(unread.isActive)
+        XCTAssertEqual(registry.count, 1)
+        let reported = details(OutboundSocketRegistry.addressUnknownEvent)
+        XCTAssertEqual(reported.count, 1)
+        XCTAssertTrue(reported.first?.contains("reason=no_socket") == true, "\(reported)")
+    }
+
     func testRoutingDirectClosesEveryUpstreamSocketAndNoDirectOne() throws {
         defer { finishChannels() }
         let registry = makeRegistry()
@@ -220,7 +233,7 @@ final class OutboundSocketRegistryTests: XCTestCase {
         let client = try await ClientBootstrap(group: group).connect(to: server.localAddress!).get()
         let wildcard = try SocketAddress(ipAddress: "0.0.0.0", port: 0)
         let local = try await client.eventLoop.submit {
-            OutboundSocketRegistry.localAddress(of: client, cached: wildcard)
+            try OutboundSocketRegistry.localAddress(of: client, cached: wildcard)
         }.get()
         XCTAssertEqual(local?.ipAddress, "127.0.0.1")
         XCTAssertNotEqual(local?.port, 0)
