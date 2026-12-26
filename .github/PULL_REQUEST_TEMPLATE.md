@@ -18,8 +18,7 @@ Fixes #
 
 <!-- How was this tested? -->
 
-- [ ] `make test` passes
-- [ ] `make sim` passes (if proxy/network behavior changed)
+- [ ] `scripts/check.py` passes
 - [ ] Manual verification on macOS (version: ___)
 
 ## Checklist

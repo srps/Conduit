@@ -12,7 +12,7 @@ The default `swift` may be Command Line Tools, which fails with `no such module 
 | --- | --- |
 | Build | `xcrun swift build` |
 | Test | `xcrun swift test` |
-| Before pushing | Every step of `.github/workflows/swift.yml`, not only `swift test`: at least `pm-sim all`, the `scripts/check-*.py` and `scripts/test-*.py` checks (including `check-decisions.py` and `test-decisions.py`) and `scripts/perf-gate.sh` |
+| Before pushing | `scripts/check.py` runs the checks CI runs that your changes need, in parallel, and names what it skipped. `--all` runs every check, a check's name runs that one, `--list` shows the choice. Add a new check to `CHECKS` in that file, not to `swift.yml` |
 | Headless proxy | `pm-proxy --state-dir "$(mktemp -d /tmp/pm-test-XXXX)" --port 0 --dns-port 0 --status-interval 2` (keep the state dir path short; it holds a control socket) |
 | One simulator scenario | `swift run pm-sim <scenario>`; scenarios live in `Sources/pm-sim/` |
 | Dev app beside the installed one | `./bundle-app.sh --dev`, then `open -n -a "$PWD/Conduit Dev.app" --args [--section dns] [--vpn utun4] [--upstream host:port] [--start] [--helper-refuses] [--dev-state-dir PATH]` |

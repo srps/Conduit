@@ -60,6 +60,9 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
+# zsh skips the EXIT trap when a signal ends it, which would leave the keychain search list changed.
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # The feed server starts first: a cold Python on a CI runner has taken over
 # 30 s to answer, and starting it now overlaps that with the builds below.

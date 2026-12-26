@@ -215,7 +215,13 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
 
 Run the full suite before you submit a PR, and account for any expected skips in the CI result. The suite has unit tests, integration tests, and fault-injection scenarios. Run a single simulator scenario with `swift run pm-sim <scenario>`, or all of them with `swift run pm-sim all`. Scenarios live in `Sources/pm-sim/`.
 
-Before pushing, run every step of [`.github/workflows/swift.yml`](.github/workflows/swift.yml), not only `swift test`. That means at least `pm-sim all`, the `scripts/check-*.py` and `scripts/test-*.py` checks, and `scripts/perf-gate.sh`.
+Before pushing, run the checks CI runs:
+
+```bash
+scripts/check.py
+```
+
+It compares your branch, including uncommitted files, with `origin/main` and runs the checks those changes need. `--all` runs every check, `--list` shows what would run, and `scripts/check.py perf-gate` runs one. Each check's output is in `.build/checks/`. CI runs the same list from [`scripts/check.py`](scripts/check.py) ([decision 0064](docs/decisions/0064-one-list-of-checks.md)), plus the VPN models.
 
 Coverage includes NTLM, PAC routing and CFNetwork PAC evaluation, the DoH DNS forwarder, DNS wire format and poisoning resistance, UDP and TCP relay forwarding, system DNS management, config migration, upstream failover, the circuit breaker and EWMA, direct-connect detection, event loop safety, the helper contract, keychain credential management, the metadata blocklist, tunnel exemption, IPv6 parsing, body buffering, the SNI parser (ClientHello parsing, hostname validation, and random-garbage false positives), DNS intercept rules, transparent proxy config, logging sanitization, local PAC serving, and autoproxy URL validation.
 
@@ -258,7 +264,7 @@ The kernel import allowlist is Foundation, Dispatch, the linked NIO modules, Dar
 
 1. Fork the repo and create a feature branch from `main`.
 2. Make your changes in clear, atomic commits.
-3. Make sure `swift test` passes locally.
+3. Make sure `scripts/check.py` passes locally.
 4. Open a PR with:
    - A description of what changed and why
    - Which pillars the change serves
