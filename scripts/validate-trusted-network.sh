@@ -30,7 +30,7 @@ while (( $# )); do
         --wait) [[ "${2:-}" == <1-120> ]] || { echo "--wait takes 1 to 120 seconds" >&2; exit 64 }
                 wait_seconds="$2"; shift 2 ;;
         --report) [[ -n "${2:-}" ]] || { echo "--report needs a file" >&2; exit 64 }; report="$2"; shift 2 ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 64 ;;
     esac
 done
