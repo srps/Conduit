@@ -5,6 +5,7 @@ that fails, hangs or cannot start is reported as failed. Builds nothing."""
 import contextlib
 import importlib.util
 import io
+import os
 import re
 import signal
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -158,7 +160,26 @@ class Running(unittest.TestCase):
         self.assertEqual(failed, ['hung'])
         self.assertIn('stopped after', output)
 
-    def test_ctrl_c_stops_the_running_checks_at_once(self):
+    def test_the_products_are_found_before_a_test_run_takes_the_build_lock(self):
+        tools, held = check.LOGS / 'tools', check.LOGS / 'held'
+        tools.mkdir()
+        (tools / 'xcrun').write_text(f'#!/bin/sh\n[ ! -e {held} ] || exit 9\necho {check.LOGS}\n')
+        (tools / 'xcrun').chmod(0o755)
+        holder = self.item('holder', f'import pathlib, time; pathlib.Path({str(held)!r}).touch(); time.sleep(0.5)', built=True)
+        # Its first command gives the holder time to take the lock.
+        user = check.Check('user', 'checks', (('sleep', '0.3'), ('test', '-d', '{bin}')), built=True)
+        with unittest.mock.patch.dict(os.environ, {'PATH': f'{tools}:{os.environ["PATH"]}'}):
+            failed, output = self.run_checks(check.run_here, holder, user)
+        self.assertEqual(failed, [], output)
+
+    def test_ctrl_c_and_termination_stop_the_running_checks_at_once(self):
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=number.name):
+                self.interrupt(number)
+                for log in check.LOGS.glob('*.log'):
+                    log.unlink()
+
+    def interrupt(self, number):
         program = f'''
 import importlib.util, pathlib, sys
 spec = importlib.util.spec_from_file_location("check", {str(ROOT / "scripts" / "check.py")!r})
@@ -174,7 +195,7 @@ check.run_here([check.Check(name, "checks", ((sys.executable, "-c", code),) * 2)
             self.assertLess(time.monotonic(), deadline, 'the checks did not start')
             time.sleep(0.02)
         started = time.monotonic()
-        process.send_signal(signal.SIGINT)
+        process.send_signal(number)
         try:
             _, errors = process.communicate(timeout=20)
         finally:

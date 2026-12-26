@@ -232,11 +232,13 @@ class Runner:
             # `build` built them. The lock guards builds, and would run the two halves one after the other.
             words = (*words[:3], '--skip-build', '--ignore-lock', *words[3:])
         if any('{bin}' in word for word in words):
-            with self.lock:
-                if self.bin is None:
-                    self.bin = subprocess.run(['xcrun', 'swift', 'build', '--show-bin-path'], cwd=ROOT,
-                                              env=self.environment, check=True, capture_output=True, text=True).stdout.strip()
+            self.find_products()
         return [word.replace('{bin}', self.bin or '').replace('{logs}', str(LOGS)) for word in words]
+
+    def find_products(self):
+        if self.bin is None:
+            self.bin = subprocess.run(['xcrun', 'swift', 'build', '--show-bin-path'], cwd=ROOT, env=self.environment,
+                                      check=True, capture_output=True, text=True).stdout.strip()
 
     def run(self, check):
         """Run the check's commands in order until one fails. Returns (problem or '', seconds)."""
@@ -335,6 +337,9 @@ def run_job(checks):
 def run_here(checks):
     """Everything that needs no build beside the build, then what needs it, then what must run alone."""
     runner, failed = Runner(stream=False), []
+    # Being terminated stops the checks too. A shell's background job starts with Ctrl-C ignored, so set both.
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, signal.default_int_handler)
     needs_build = [check for check in checks if check.built or check.job.startswith('tests')]
     first = [check for check in checks if check not in needs_build]
     beside = [check for check in needs_build if not check.alone]
@@ -352,6 +357,9 @@ def run_here(checks):
                 report(check, 'not run, because build failed', 0)
                 failed.append(check.name)
             continue
+        if group is beside and group:
+            # Now, because this waits for the build lock, which a test run in the group would hold until it ends.
+            runner.find_products()
         with ThreadPoolExecutor(workers) as pool:
             try:
                 list(pool.map(one, group))
