@@ -14,6 +14,7 @@ replaces an app, or needs sudo.
 import argparse
 import importlib.util
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,6 +30,8 @@ RECORD = 'docs/decisions/0064-one-list-of-checks.md'
 WORKERS = 6
 FAILED_LINES = 60
 UNNEEDED = 'no change it judges'
+# A compiler or XCTest error (`file:line: error:`), a failed check script, a failed pm-sim assertion.
+ERROR = re.compile(r'\S+:\d+: (fatal )?error: |FAIL|\s*\[FAIL\]')
 
 PACKAGE = ('Package.swift', 'Package.resolved')
 SWIFT = ('Sources/', 'Tests/', *PACKAGE)
@@ -45,7 +48,7 @@ class Check(NamedTuple):
     paths: tuple = ()        # The files and directories/ it judges. Empty: it runs on every change.
     but_not: tuple = ()      # Exceptions to `paths`.
     built: bool = False      # Reads or runs what `build` produced.
-    alone: bool = False      # Depends on timing, so nothing runs beside it.
+    alone: bool = False      # Measures time or the machine, so nothing runs beside it.
     minutes: int = 10
     ci_only: str = ''        # Why it does not run here unless it is named.
 
@@ -116,8 +119,8 @@ CHECKS = [
 
     # tests: two halves of ConduitTests. One pattern selects one half and skips it in the other, so every test runs in
     # exactly one of them.
-    Check('tests-A-Q', 'tests-A-Q', (('xcrun', 'swift', 'test', '-v', '--filter', HALF),), paths=SWIFT, alone=True, minutes=40),
-    Check('tests-R-Z', 'tests-R-Z', (('xcrun', 'swift', 'test', '-v', '--skip', HALF),), paths=SWIFT, alone=True, minutes=40),
+    Check('tests-A-Q', 'tests-A-Q', (('xcrun', 'swift', 'test', '-v', '--filter', HALF),), paths=SWIFT, minutes=40),
+    Check('tests-R-Z', 'tests-R-Z', (('xcrun', 'swift', 'test', '-v', '--skip', HALF),), paths=SWIFT, minutes=40),
 
     # simulator: the command-line tools end to end.
     Check('simulator-build', 'simulator', (('xcrun', 'swift', 'build'),), paths=SWIFT, minutes=30),
@@ -128,7 +131,7 @@ CHECKS = [
          script('test-security-boundaries.py', '{bin}/pm-proxy'),
          paths=('Sources/', *PACKAGE, 'scripts/test-observable-target-redaction.py', 'scripts/test-security-boundaries.py')),
     tool('perf-gate', 'simulator', script('perf-gate.sh'), alone=True, paths=('Sources/', *PACKAGE, 'scripts/perf-gate.sh')),
-    tool('simulator-scenarios', 'simulator', script('test-sim-outcomes.py', '{bin}/pm-sim'), *sim('all'), alone=True,
+    tool('simulator-scenarios', 'simulator', script('test-sim-outcomes.py', '{bin}/pm-sim'), *sim('all'),
          paths=('Sources/', *PACKAGE, 'scripts/test-sim-outcomes.py')),
     tool('http-wire-target', 'simulator', script('test-http-wire-target.py', '{bin}/pm-proxy'),
          paths=('Sources/', *PACKAGE, 'scripts/test-http-wire-target.py')),
@@ -212,6 +215,7 @@ class Runner:
         self.fresh = not (ROOT / '.build' / 'debug').exists()
         self.bin = None
         self.processes = set()
+        self.stopped = False
         self.lock = threading.Lock()
         self.environment = {**os.environ, 'SWIFTNIO_STRICT': '1'}
         xcode = '/Applications/Xcode.app/Contents/Developer'
@@ -224,7 +228,8 @@ class Runner:
         if check.name == 'build' and not self.stream:
             words = (*words, '--build-tests')
         if check.job.startswith('tests') and not self.stream:
-            words = (*words[:3], '--skip-build', *words[3:])   # `build` built them.
+            # `build` built them. The lock guards builds, and would run the two halves one after the other.
+            words = (*words[:3], '--skip-build', '--ignore-lock', *words[3:])
         if any('{bin}' in word for word in words):
             with self.lock:
                 if self.bin is None:
@@ -236,8 +241,11 @@ class Runner:
         """Run the check's commands in order until one fails. Returns (problem or '', seconds)."""
         started = time.monotonic()
         problem = ''
-        with (LOGS / f'{check.name}.log').open('wb') as log:
+        with (LOGS / f'{check.name}.log').open('wb', buffering=0) as log:
             for words in check.commands:
+                if self.stopped:
+                    problem = 'stopped'
+                    break
                 try:
                     problem = self.execute(self.command(check, words), log, started + check.minutes * 60, check)
                 except (OSError, subprocess.CalledProcessError) as error:
@@ -252,6 +260,8 @@ class Runner:
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         with self.lock:
             self.processes.add(process)
+            if self.stopped:
+                self.stop(process)
         expired = threading.Event()
         timer = threading.Timer(max(0, deadline - time.monotonic()), lambda: (expired.set(), self.stop(process)))
         timer.start()
@@ -280,6 +290,7 @@ class Runner:
 
     def stop_all(self):
         with self.lock:
+            self.stopped = True
             for process in self.processes:
                 self.stop(process)
 
@@ -293,7 +304,7 @@ def explain(check):
     log = LOGS / f'{check.name}.log'
     lines = log.read_text(errors='replace').splitlines()
     tail = lines[-FAILED_LINES:]
-    errors = [line for line in lines[:-FAILED_LINES] if ' error: ' in line or line.startswith('FAIL')][:FAILED_LINES]
+    errors = [line for line in lines[:-FAILED_LINES] if ERROR.match(line)][:FAILED_LINES]
     print(f'\n===== {check.name}: {log}')
     print('\n'.join([*errors, '...', *tail] if errors else tail))
     print(f'rerun: scripts/check.py {check.name}')
@@ -334,18 +345,20 @@ def run_here(checks):
         if problem:
             failed.append(check.name)
 
-    try:
-        for group, workers in ((first, WORKERS), (beside, WORKERS), (alone, 1)):
-            if 'build' in failed:
-                for check in group:
-                    report(check, 'not run, because build failed', 0)
-                    failed.append(check.name)
-                continue
-            with ThreadPoolExecutor(workers) as pool:
+    for group, workers in ((first, WORKERS), (beside, WORKERS), (alone, 1)):
+        if 'build' in failed:
+            for check in group:
+                report(check, 'not run, because build failed', 0)
+                failed.append(check.name)
+            continue
+        with ThreadPoolExecutor(workers) as pool:
+            try:
                 list(pool.map(one, group))
-    except KeyboardInterrupt:
-        runner.stop_all()
-        sys.exit('stopped')
+            except KeyboardInterrupt:
+                # Before the pool closes: closing waits for the checks, which run in sessions Ctrl-C does not reach.
+                runner.stop_all()
+                pool.shutdown(wait=False, cancel_futures=True)
+                sys.exit('stopped')
     explain_all(checks, failed)
     return failed
 

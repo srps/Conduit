@@ -6,8 +6,11 @@ import contextlib
 import importlib.util
 import io
 import re
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -154,6 +157,32 @@ class Running(unittest.TestCase):
         failed, output = self.run_checks(check.run_here, hung)
         self.assertEqual(failed, ['hung'])
         self.assertIn('stopped after', output)
+
+    def test_ctrl_c_stops_the_running_checks_at_once(self):
+        program = f'''
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("check", {str(ROOT / "scripts" / "check.py")!r})
+check = importlib.util.module_from_spec(spec); spec.loader.exec_module(check)
+check.LOGS = pathlib.Path({str(check.LOGS)!r})
+code = "print('up', flush=True); import time; time.sleep(30)"
+check.run_here([check.Check(name, "checks", ((sys.executable, "-c", code),) * 2) for name in ("one", "two")])
+'''
+        process = subprocess.Popen([sys.executable, '-c', program], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        logs = [check.LOGS / 'one.log', check.LOGS / 'two.log']
+        deadline = time.monotonic() + 20
+        while not all(log.exists() and 'up' in log.read_text() for log in logs):
+            self.assertLess(time.monotonic(), deadline, 'the checks did not start')
+            time.sleep(0.02)
+        started = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        try:
+            _, errors = process.communicate(timeout=20)
+        finally:
+            process.kill()
+            process.stderr.close()
+        self.assertLess(time.monotonic() - started, 15, 'Ctrl-C waited for the checks to finish')
+        self.assertIn('stopped', errors)
+        self.assertEqual([log.read_text().count('up') for log in logs], [1, 1], 'a check went on to its next command')
 
     def test_a_failed_build_fails_what_needs_it(self):
         build = check.Check('build', 'build', ((sys.executable, '-c', 'raise SystemExit(1)'),))
