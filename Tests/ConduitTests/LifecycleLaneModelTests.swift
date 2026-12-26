@@ -561,15 +561,25 @@ private final class LifecycleDriver {
         open.removeAll { $0.generation == token.generation }
     }
 
+    /// Whether a join or idle wait is not parked in the lane and has not resumed either:
+    /// its task can run, and a busy machine has not let it yet.
+    private var awaitsATask: Bool {
+        unresumed > lane.joinerCount + lane.idleWaiterCount
+    }
+
     /// Lets the joins and idle waits run until `ready` holds. Bounded by a count of
-    /// yields: a lane that never gets there is reported by `compare`, not waited on.
+    /// yields, and by time while a task can still run: a lane that never gets there is
+    /// reported by `compare`, not waited on.
     func settle(until ready: () -> Bool) async {
         var rounds = 0
-        while !ready(), rounds < 1_000 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !ready(), rounds < Self.yields || (awaitsATask && ContinuousClock.now < deadline) {
             rounds += 1
             await Task.yield()
         }
     }
+
+    private static let yields = 1_000
 
     /// Ends every operation the lane still has open, whatever the caller did, so each
     /// join and idle wait the lane owes resumes. Then lets them run, and awaits them
