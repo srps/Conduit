@@ -143,8 +143,12 @@ enum VPNFlapScenarios {
         )
         try await client.run()
 
-        // Wait for the stream to start producing bytes.
-        try await Task.sleep(for: .milliseconds(200))
+        // The flap must land mid-stream, so wait for the first bytes, however long a busy machine takes.
+        let requested = ContinuousClock.now
+        while client.metrics.bytesReceived == 0, requested.duration(to: .now) < .seconds(5) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        notes.append("first bytes after \(Int(requested.duration(to: .now) / .milliseconds(1))) ms")
         let bytesBeforeFlap = client.metrics.bytesReceived
         notes.append("bytes before flap=\(bytesBeforeFlap)")
 
