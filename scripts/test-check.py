@@ -182,7 +182,7 @@ check.run_here([check.Check(name, "checks", ((sys.executable, "-c", code),) * 2)
             process.stderr.close()
         self.assertLess(time.monotonic() - started, 15, 'Ctrl-C waited for the checks to finish')
         self.assertIn('stopped', errors)
-        self.assertEqual([log.read_text().count('up') for log in logs], [1, 1], 'a check went on to its next command')
+        self.assertEqual([log.read_text().splitlines().count('up') for log in logs], [1, 1], 'a check went on to its next command')
 
     def test_a_failed_build_fails_what_needs_it(self):
         build = check.Check('build', 'build', ((sys.executable, '-c', 'raise SystemExit(1)'),))
