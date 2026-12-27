@@ -16,7 +16,6 @@ package enum DurationUnits {
     /// `Int64`. Boundary validation uses this to refuse a duration the runtime
     /// cannot hold.
     package static func nanoseconds(_ seconds: TimeInterval) -> Int64? {
-        guard seconds.isFinite else { return nil }
         let scaled = (seconds * 1_000_000_000).rounded()
         guard fitsInteger(scaled) else { return nil }
         return Int64(scaled)
@@ -92,7 +91,6 @@ package enum DurationUnits {
     /// returns the input. A sub-millisecond value, a neighbour of a
     /// representable value, and a non-finite value are all refused.
     package static func exactMilliseconds(_ seconds: TimeInterval) -> Int? {
-        guard seconds.isFinite else { return nil }
         let candidate = (seconds * 1_000).rounded()
         guard fitsInteger(candidate) else { return nil }
         let milliseconds = Int(candidate)
@@ -103,7 +101,6 @@ package enum DurationUnits {
     /// `seconds` (as `TimeInterval(minutes) * 60`), or nil. A fractional
     /// minute, such as 90.5 seconds, is refused.
     package static func exactMinutes(_ seconds: TimeInterval) -> Int? {
-        guard seconds.isFinite else { return nil }
         let candidate = (seconds / 60).rounded()
         guard fitsInteger(candidate) else { return nil }
         let minutes = Int(candidate)

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// One network-path report as plain values. `NetworkMonitor` (PlatformMac)
 /// maps each `NWPath` into this, so the fingerprint and the diff below can be

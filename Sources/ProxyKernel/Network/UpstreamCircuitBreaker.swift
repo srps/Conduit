@@ -328,11 +328,7 @@ package struct UpstreamCircuitBreaker: Sendable, Equatable {
     package mutating func reset(reason: ResetReason, baseOpenInterval: TimeInterval) -> Transition? {
         let alreadyClean = state == .closed
             && consecutiveFailures == 0
-            && firstFailureAt == nil
-            && openUntil == nil
-            && lastOpenedAt == nil
             && nextOpenInterval == baseOpenInterval
-            && probe == nil
         lastBaseOpenInterval = baseOpenInterval
         if alreadyClean {
             return nil

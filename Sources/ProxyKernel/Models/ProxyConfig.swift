@@ -869,10 +869,6 @@ package struct TunnelDefinition: Codable, Equatable, Hashable, Identifiable {
         label.isEmpty ? "\(localPort)→\(remoteHost):\(remotePort)" : label
     }
 
-    package var description: String {
-        "\(localPort):\(remoteHost):\(remotePort)"
-    }
-
     /// A proxied tunnel writes `remoteHost` into the CONNECT it sends, so it must be a host name or an IP literal. A
     /// direct tunnel hands it to getaddrinfo, which also reads a scoped address or a Unicode name. An empty host is a row
     /// not yet typed into, which the tunnel start refuses on its own.

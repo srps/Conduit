@@ -247,13 +247,6 @@ package struct ActiveConnectionStore: Sendable {
         guard let idx = indexByID[id] else { return }
         body(&ordered[idx])
     }
-
-    /// Drop everything. Used by the close-scope-`.all` / `.idleOnly`
-    /// teardown paths and by `stopProxy()`.
-    package mutating func removeAll() {
-        ordered.removeAll(keepingCapacity: false)
-        indexByID.removeAll(keepingCapacity: false)
-    }
 }
 
 extension ActiveConnectionStore: Equatable {

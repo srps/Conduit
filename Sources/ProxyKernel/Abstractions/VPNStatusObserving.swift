@@ -55,8 +55,6 @@ package enum VPNReconcileReason: String, Sendable {
 extension VPNStatusObserving {
     /// An observer with nothing of its own to report.
     package func setOnEvent(_ onEvent: @Sendable @escaping (RuntimeEvent, LogLevel) -> Void) {}
-    package var connectedInterfaceName: String? { nil }
-    package var liveInterfaceNames: [String] { [] }
 }
 
 /// Test/sim injection point. Drives the orchestrator's VPN-state plumbing

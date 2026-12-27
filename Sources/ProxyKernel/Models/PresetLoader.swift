@@ -47,10 +47,6 @@ package enum PresetLoader {
         return preset
     }
 
-    package static func loadConfig(_ id: String, bundle: Bundle = .module) -> ProxyConfig? {
-        load(id, bundle: bundle)?.config
-    }
-
     private static func loadJSON<T: Decodable>(_ type: T.Type, resource: String, bundle: Bundle) -> T? {
         let url = bundle.url(
             forResource: resource,

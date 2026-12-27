@@ -166,11 +166,6 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(decoded.pacRoutingEnabled, "Missing field should get default")
     }
 
-    func testTunnelDefinitionDescription() {
-        let tunnel = TunnelDefinition(localPort: 5000, remoteHost: "example.com", remotePort: 22)
-        XCTAssertEqual(tunnel.description, "5000:example.com:22")
-    }
-
     func testNoProxyForceProxyInteraction() {
         let noProxy = ["10.*", "*.local"]
         let forceProxy = ["10.0.0.1"]
