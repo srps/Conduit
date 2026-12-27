@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The typed value behind a runtime event whose family has migrated (decision
 /// 0013). The kernel's `RuntimeEvent` carries one beside its legacy fields. On

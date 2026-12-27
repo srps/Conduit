@@ -200,7 +200,6 @@ package enum HelperAuditOutcome: String, CaseIterable, Sendable {
     case invalidArguments = "invalid-arguments"
     case commandFailed = "command-failed"
     case relayFailed = "relay-failed"
-    case declined
     case refusedNotConsoleUser = "refused-not-console-user"
     case deferredNoConsoleUser = "deferred-no-console-user"
     case refusedPolicyUntrusted = "refused-policy-untrusted"

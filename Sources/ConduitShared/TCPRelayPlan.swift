@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// What the helper should do with a `start-tcp-relay` request, given what it
 /// is already running.

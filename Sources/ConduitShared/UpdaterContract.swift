@@ -16,7 +16,6 @@ import Foundation
 /// same-user process could do anyway (start a check, append an event).
 package enum UpdaterContract {
     package static let bundleIdentifier = "io.github.srps.Conduit.Updater"
-    package static let executableName = "Conduit Updater"
     /// Where the updater lives inside the host app.
     package static let relativeBundlePath = "Contents/Helpers/Conduit Updater.app"
     /// The longest detail a report may carry; longer ones are cut.

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
-import Foundation
 
 /// Whether a string is a literal IP address, decided by the resolver rather
 /// than by a pattern.
