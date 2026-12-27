@@ -209,7 +209,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         XCTAssertEqual(PlatformStateJournal(fileURL: journal.fileURL).scopes(for: .resolverFile), ["corp.example"])
     }
 
-    private struct FailingWrite: PrivilegeClient {
+    private struct ResolverWrite: PrivilegeClient {
         let run: @Sendable () throws -> Void
         func execute(_ operation: PrivilegedOperation, values: [String]) throws {
             XCTAssertEqual(operation, .applyDNS)
@@ -222,7 +222,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         let directory = try XCTUnwrap(journalDirectory)
         let foreign = "nameserver 192.0.2.2"
         try writeResolverFile("corp.example", foreign)
-        let refusing = FailingWrite {
+        let refusing = ResolverWrite {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
             throw PrivilegeClientError.refused(.unauthorized, "refused before execution")
         }
@@ -239,10 +239,39 @@ final class DNSManagerOwnershipTests: XCTestCase {
         XCTAssertFalse(cleanup.hasManagedState(), "the stale claim was settled without deleting the original (#443)")
     }
 
+    func testInPlaceWriteThroughSymlinkRemainsRecoverableAfterReopen() throws {
+        let directory = try XCTUnwrap(journalDirectory)
+        let target = directory.appendingPathComponent("prior")
+        let name = directory.appendingPathComponent("corp.example")
+        try Data("nameserver 192.0.2.123\nsearch private.example\n".utf8).write(to: target)
+        try FileManager.default.createSymbolicLink(at: name, withDestinationURL: target)
+        let contents = Data("nameserver 10.1.1.1\n".utf8)
+        let fallback = ResolverWrite {
+            // Like the AppleScript fallback's shell redirection, this leaves
+            // the link itself untouched while replacing its target's bytes.
+            let file = try FileHandle(forWritingTo: name)
+            try file.truncate(atOffset: 0)
+            try file.write(contentsOf: contents)
+            try file.close()
+        }
+        let manager = DNSManager(privilegeClient: fallback, resolverDirectory: directory.path, journal: journal)
+        try manager.applyEntryFiles(config: makeConfig(), logger: nil)
+        XCTAssertEqual(try Data(contentsOf: target), contents)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: name.path), target.path)
+        let machine = FakeMachine(resolverDirectory: directory)
+        let cleanup = DNSManager(privilegeClient: machine, resolverDirectory: directory.path,
+                                 journal: PlatformStateJournal(fileURL: journal.fileURL))
+        try cleanup.clearRecorded(configs: [], logger: nil)
+        XCTAssertEqual(machine.privilege.commands(matching: .removeDNS), [["corp.example"]])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: name.path))
+        XCTAssertEqual(try Data(contentsOf: target), contents, "remove the resolver name only (#443)")
+        XCTAssertFalse(cleanup.hasManagedState())
+    }
+
     func testAWriteInterruptedAfterChangingTheFileRemainsRecoverable() throws {
         let directory = try XCTUnwrap(journalDirectory)
         try writeResolverFile("corp.example", "nameserver 192.0.2.2")
-        let interrupted = FailingWrite {
+        let interrupted = ResolverWrite {
             try Data("nameserver 10.".utf8).write(to: directory.appendingPathComponent("corp.example"))
             throw PrivilegeClientError.executionFailed("partial write")
         }

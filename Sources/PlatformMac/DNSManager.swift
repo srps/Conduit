@@ -110,17 +110,30 @@ package final class DNSManager: @unchecked Sendable {
         try operations.withLock(body)
     }
 
-    /// The helper replaces a file atomically. The AppleScript fallback can
-    /// also truncate it in place, so include size and modification time.
+    /// The helper replaces a file atomically. The AppleScript fallback
+    /// truncates in place, following any symlink, so capture both identities.
     private func resolverIdentity(_ domain: String) throws -> String? {
-        var info = stat()
-        guard lstat(resolverFilePath(for: domain), &info) == 0 else {
+        func fingerprint(_ info: stat) -> String {
+            let modified = info.st_mtimespec
+            return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec)"
+        }
+
+        let path = resolverFilePath(for: domain)
+        var entry = stat()
+        guard lstat(path, &entry) == 0 else {
             let code = errno
             if code == ENOENT { return nil }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
-        let modified = info.st_mtimespec
-        return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec)"
+        let identity = fingerprint(entry)
+        guard entry.st_mode & S_IFMT == S_IFLNK else { return identity }
+        var target = stat()
+        guard stat(path, &target) == 0 else {
+            let code = errno
+            if code == ENOENT { return identity + "/absent" }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        return identity + "/" + fingerprint(target)
     }
 
     /// Claim one domain immediately before its write. A crash or lost reply
