@@ -552,9 +552,6 @@ final class ConfigArchitectureTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let configURL = tempDir.appendingPathComponent("config.json")
-        try json.write(to: configURL)
-
         // The legacy values come from the runtime file's own read, so the test loads through the persistence boundary.
         let env = RuntimeEnvironment(configDirectory: tempDir)
         try json.write(to: env.configFile)
@@ -573,9 +570,6 @@ final class ConfigArchitectureTests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let configURL = tempDir.appendingPathComponent("config.json")
-        try json.write(to: configURL)
 
         let env = RuntimeEnvironment(configDirectory: tempDir)
         try json.write(to: env.configFile)

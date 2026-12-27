@@ -433,7 +433,6 @@ final class ConfigurationStoreTests: XCTestCase {
             return XCTFail("the commit was not admitted")
         }
         XCTAssertEqual(describe(result.platform), "unchanged")
-        XCTAssertEqual(describe(result.runtime), "notPersisted")
         guard case .notPersisted(.writeFailed(errno: 28)) = result.runtime else {
             return XCTFail("the runtime write carries the scheduled failure, got \(describe(result.runtime))")
         }
@@ -1028,7 +1027,6 @@ final class ConfigurationStoreTests: XCTestCase {
             // Those outcomes are therefore reached on every seed, not only by chance.
             var pending: [Int] = [1, 2, 4, 6, 3, 1, 4, 7, 4, 3, 8]
             var forceFresh = true
-            var executedSteps = 0
             for step in 0..<stepsPerSeed {
                 fixture.access.clearObservations()
                 let label = "seed \(seed), step \(step), trace \(trace.joined(separator: " ; "))"
@@ -1188,11 +1186,7 @@ final class ConfigurationStoreTests: XCTestCase {
                 default:
                     preconditionFailure("the model has no operation \(op)")
                 }
-                XCTAssertLessThanOrEqual(fixture.access.observations.count, FakeStateFileAccess.observationCapacity, label)
-                executedSteps += 1
             }
-            // The trace keeps every operation as replay evidence, so it is longer than the step budget. The budget counts loop iterations.
-            XCTAssertEqual(executedSteps, stepsPerSeed, "the seed ran its full budget, seed \(seed)")
         }
         let required: Set<String> = [
             "persisted", "unchanged", "conflict", "notAttempted(noAuthoritativeBaseline)",

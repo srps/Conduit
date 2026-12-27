@@ -517,12 +517,6 @@ final class RuntimeCollectionLedgerTests: XCTestCase {
 
     /// A row whose encoding fails. The shared measure reports it as an internal failure, which is never a capacity refusal.
     private struct UnencodableRow: ControlCollectionRow {
-        init() {}
-
-        init(from decoder: any Decoder) throws {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "not decodable in this fixture"))
-        }
-
         func encode(to encoder: any Encoder) throws {
             throw EncodingError.invalidValue(0, .init(codingPath: [], debugDescription: "not encodable in this fixture"))
         }

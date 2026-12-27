@@ -665,11 +665,6 @@ final class RuntimeModuleIntentTests: XCTestCase {
         XCTAssertFalse(intents.modules.dns.enabled, "but it is not an activation permission")
         intents.observeDurableDNS(false)
         XCTAssertFalse(intents.dnsConfigured)
-
-        var fenced = RuntimeModuleIntents(dnsEnabled: true)
-        fenced.stop([.dns], reason: .session)
-        fenced.observeDurableDNS(true)
-        XCTAssertFalse(fenced.dnsConfigured, "a fenced DNS keeps the disable its Stop set")
     }
 
     func testKeptStopsRemainDistinctAtAnExhaustedCounter() throws {

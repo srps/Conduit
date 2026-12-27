@@ -237,7 +237,7 @@ final class ControlProtocolTests: XCTestCase {
           "profileName": "Corp Sensitive Profile",
           "username": "alice",
           "domain": "CORP",
-          "workstation": "alice-macbook",
+          "workstation": "test-workstation-91",
           "pacURL": "https://pac.internal.example/proxy.pac",
           "upstreams": [
             {
@@ -268,7 +268,7 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertFalse(text.contains("Corp Sensitive Profile"))
         XCTAssertFalse(text.contains("alice"))
         XCTAssertFalse(text.contains("CORP"))
-        XCTAssertFalse(text.contains("alice-macbook"))
+        XCTAssertFalse(text.contains("test-workstation-91"))
         XCTAssertFalse(text.contains("pac.internal.example"))
         XCTAssertFalse(text.contains("proxy.internal.example"))
         XCTAssertFalse(text.contains("secret.internal.example"))

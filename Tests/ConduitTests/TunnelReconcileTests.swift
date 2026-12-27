@@ -207,7 +207,6 @@ final class TunnelReconcileTests: XCTestCase {
         XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.first?.id, boundIDBefore,
                        "Same binding (no rebind) — invalid edit must not disturb the running listener")
         XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.first?.localPort, boundPortBefore)
-        XCTAssertNotNil(orchestrator.snapshot.tunnelsError)
         XCTAssertTrue(orchestrator.snapshot.tunnelsError?.hasPrefix("Tunnel reload rejected:") == true,
                       "tunnelsError must mark the rejection so the UI can distinguish it from a bind failure")
 

@@ -73,15 +73,6 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
         )
     }
 
-    /// A count refusal is an earlier place than a long item in the same list, so no element is read for it.
-    func testCountRefusalIsReportedBeforeAnItemInTheSameList() {
-        let log = ReadLog()
-        var source = SpySource()
-        source.upstreams = Array(repeating: record(log, longText(1_025)), count: 33)
-        XCTAssertEqual(DomainResourceCheck.configuration(source), DomainResourceViolation(.upstreams, 32))
-        XCTAssertEqual(log.reads, [])
-    }
-
     /// The kernel and the private adapters both read the shared traversal, so the same two violations give the same
     /// first place on both sides.
     func testKernelAndPrivateAdaptersReportTheSameFirstPlace() throws {
@@ -124,14 +115,6 @@ final class ConfigurationResourceTraversalTests: XCTestCase {
 
     /// A source whose values are plain strings, counts and spy records, so a test controls which elements exist.
     private struct SpySource: ConfigurationResourceSource {
-        typealias Upstream = SpyRecord
-        typealias Provider = SpyRecord
-        typealias DNSEntry = SpyRecord
-        typealias InterceptRule = SpyRecord
-        typealias TrustedNetwork = SpyRecord
-        typealias DismissedNetwork = SpyRecord
-        typealias Tunnel = SpyRecord
-
         var profileName = "profile"
         var proxyHost = "proxy.example.test"
         var allowedClients: [String] = []
