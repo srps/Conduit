@@ -1,9 +1,9 @@
 # 0069: Build ConduitTests once and share the test bundle across CI shards
 
 - Date: 2026-12-27
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-27, [#528](https://github.com/srps/Conduit/pull/528))
 - Implementation: implemented
-- Validation: pending
+- Validation: passed
 - Supersedes: none
 - Superseded by: none
 
@@ -46,7 +46,15 @@ That spent ~910 s (~15.2 min) of redundant macOS compilation across the three te
 - [`scripts/xctest-shard.py`](../../scripts/xctest-shard.py) and [`scripts/test-xctest-shard.py`](../../scripts/test-xctest-shard.py).
 - [`scripts/check.py`](../../scripts/check.py), [`scripts/ci-changes.py`](../../scripts/ci-changes.py), [`scripts/ci-verdict.py`](../../scripts/ci-verdict.py), and [`.github/workflows/swift.yml`](../../.github/workflows/swift.yml).
 
-Does not prove: real wall-clock and runner-minute deltas on GitHub's `xcode-27` runners until measured on a PR and on `main`.
+Validation: measured on GitHub's `xcode-27` runners in [PR #528](https://github.com/srps/Conduit/pull/528) (run [52153330771](https://github.com/srps/Conduit/actions/runs/52153330771), warm saved build restoring 1,910 of 1,920 files), strictly comparing active job execution time (`completedAt - startedAt`, discounting runner queue time):
+
+- `build-tests`: **140 s** (7 s setup/checkout, 26 s saved-build restore, 97 s incremental `swift build --build-tests` [33.4 s compile] + `--list-tests` + packing `.build/test-bundle.tar` at 106.0 MiB with 387 classes, 4,748 tests and 2 resource bundles, 5 s artifact upload at 28.3 MiB compressed).
+- `tests (1)`: **191 s** (4 s download, 171 s `xctest`, 1,230 tests, 0 failures) — vs. 305 s warm baseline (run [52154120301](https://github.com/srps/Conduit/actions/runs/52154120301)) and 439 s cold baseline (PR #522, run [52146144888](https://github.com/srps/Conduit/actions/runs/52146144888)).
+- `tests (2)`: **267 s** (4 s download, 251 s `xctest`, 2,049 tests, 4 skipped, 0 failures) — vs. 336 s warm baseline and 617 s cold baseline.
+- `tests (3)`: **254 s** (2 s download, 240 s `xctest`, 1,469 tests, 2 skipped, 0 failures) — vs. 411 s warm baseline and 585 s cold baseline.
+- Warm-cache total active Mac test-runner compute dropped from **1,052 s (17m 32s)** to **852 s (14m 12s)** (**−200 s / −19%**), with zero-queue critical path improving from **411 s (6m 51s)** to **407 s (6m 47s)** (**−4 s**). On cold builds and pushes to `main` (PR #522 cold total 1,641 s), sharing one build eliminates ~609 s (**−37%**) of redundant compilation across shards. All 4,748 tests matched PR #522's `swift test` counts exactly.
+
+Does not prove: cold-build `build-tests` timing on `main` directly (projected from PR #522's cold compiles) or behaviour over weeks of cache turnover.
 
 ## Open questions
 
