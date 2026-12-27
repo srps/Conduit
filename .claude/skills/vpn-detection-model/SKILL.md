@@ -15,7 +15,9 @@ It does if it changes the behaviour of any function in the coverage record below
 python3 formal/vpn-detection/check.py --changed 00e20a2c
 ```
 
-It prints the files in `COVERED` in `check.py` that differ from the commit, and the model's own files (`VPNDetection.tla`, `check.py`, this skill), together with those of the 0049 override spec (skill `vpn-dns-override-model`, `OVERRIDE_COVERED`). `COVERED` is the one list of this spec's covered files: CI reads it through `check.py --full-for`, which names the specs whose files changed, to choose each spec's tier, so a file added to the coverage record table must be added there too, and `--changed` fails if a listed file no longer exists.
+It prints the covered files that differ from the commit, and the model's own files (`VPNDetection.tla`, `check.py`, this skill), together with those of the 0049 override spec (skill `vpn-dns-override-model`). `formal/vpn-detection/coverage.json` is the one list of covered code: whole files, or the functions a spec describes in a shared file. A function added to the coverage record table must be added there too.
+
+`scripts/check-model-drift.py` runs on every pull request and fails when covered code changed and neither the spec nor the coverage record below did (decision 0067). When no modelled step changed, add to the record what changed and why the model still holds.
 
 `RuntimeHost.swift`, `RuntimeHostLifecycle.swift` and `ProxyOrchestrator.swift` are large; only the functions named below matter.
 

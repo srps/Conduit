@@ -68,47 +68,11 @@ TLX_BUILDS = {  # (system, machine) -> (target, archive SHA-256, binary SHA-256)
 }
 ENGINES = ("auto", "tlx", "tlc", "both")
 
-# A change to any covered or model file needs that spec's full tier (`--full-for`); CI runs the full tiers nightly and on a tag.
-COVERED = [
-    "Sources/PlatformMac/VPNStatusMonitor.swift",
-    "Sources/PlatformMac/ObserverStopBarrier.swift",
-    "Sources/PlatformMac/StoreObserverClock.swift",
-    "Sources/ProxyKernel/Network/StoreReadSchedule.swift",
-    "Sources/ProxyKernel/Network/VPNFlapTimer.swift",
-    "Sources/PlatformMac/SplitDNSVPNGate.swift",
-    "Sources/PlatformMac/SplitDNSEntryFileRepair.swift",
-    "Sources/ProxyKernel/Network/VPNObservationSequencer.swift",
-    "Sources/ProxyKernel/Network/VPNReactionHistory.swift",
-    "Sources/ConduitRuntime/RuntimeHost.swift",
-    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift",
-    "Sources/PlatformMac/PlatformWork.swift",
-    "Sources/PlatformMac/ObserverDeliveries.swift",
-    "Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift",
-    "Sources/ConduitRuntime/RuntimeHostWake.swift",
-]
+# The code each spec covers. The release notes and the nightly run ask for a spec's full tier when any of it changed
+# (`--full-for`); `scripts/check-model-drift.py` holds each change to it against the model (decision 0067).
+COVERAGE = json.loads((HERE / "coverage.json").read_text())
 MODEL = ["formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/check.py",
          ".claude/skills/vpn-detection-model/"]
-
-OVERRIDE_COVERED = [
-    "Sources/HelperSupport/VPNDNSOverridePublisher.swift",
-    "Sources/ConduitShared/VPNDNSOverrideValidation.swift",
-    "Sources/HelperSupport/VPNDNSOverrideLegacyCheck.swift",
-    "Sources/ConduitHelper/HelperDaemon.swift",
-    "Sources/ConduitHelper/HelperEventLoop.swift",
-    "Sources/ConduitHelper/VPNDNSOverrideAdapters.swift",
-    "Sources/ProxyKernel/Network/DNSFailoverRelay.swift",
-    "Sources/PlatformMac/VPNResolverOverridePolicy.swift",
-    "Sources/PlatformMac/VPNResolverOverrideController.swift",
-    "Sources/PlatformMac/ResolverOrder.swift",
-    "Sources/PlatformMac/PushedResolver.swift",
-    "Sources/PlatformMac/PushedResolverMonitor.swift",
-    "Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift",
-    "Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift",
-    # The app's DNS start, health result and teardown (AppStartDNS, AppRestartRelay, AppStop, AppTd*).
-    "Sources/ConduitRuntime/RuntimeHost.swift",
-    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift",
-    "Sources/PlatformMac/SystemDNSManager.swift",
-]
 OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/check.py",
                   ".claude/skills/vpn-dns-override-model/"]
 
@@ -137,10 +101,10 @@ class Spec:
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
 # `combined` holds the full-tier check that needs a larger tlx budget than the others.
-DETECTION = Spec("detection", "VPNDetection", COVERED, MODEL, {"GatewayUnderManagedDomain": "TRUE"},
+DETECTION = Spec("detection", "VPNDetection", list(COVERAGE["detection"]), MODEL, {"GatewayUnderManagedDomain": "TRUE"},
                  shards=("rest", "orchestrator"), full_shards=("combined",))
 # TLC's full tier of liveness and helper-faults is most of the override's time; each runs beside the rest.
-OVERRIDE = Spec("override", "VPNDNSOverride", OVERRIDE_COVERED, OVERRIDE_MODEL, {},
+OVERRIDE = Spec("override", "VPNDNSOverride", list(COVERAGE["override"]), OVERRIDE_MODEL, {},
                 shards=("rest", "liveness", "helper-faults"))
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
@@ -966,6 +930,12 @@ def validate():
                     sys.exit(f"{spec.name} shard {shard} runs no check{' with --full' if full else ''}")
 
 
+def models_changed(ref):
+    """The specs whose state machine, or the bounds and mutants it is checked with, differ from `ref`."""
+    files = set(changed(ref))
+    return [spec.name for spec in SPECS.values() if files & {p for p in spec.model if p.endswith((".tla", ".py"))}]
+
+
 def matrix(specs, full=False, reference=False):
     """The CI matrix: one entry per shard of each named spec that runs something in this tier.
     With `reference`, only the shards with something TLC can finish, for the TLC reference jobs."""
@@ -1047,6 +1017,8 @@ def main():
                         help="print the covered and model files changed since REF, and run nothing")
     parser.add_argument("--full-for", metavar="REF",
                         help="print the specs (comma-separated) whose covered or model files changed since REF")
+    parser.add_argument("--models-changed", metavar="REF",
+                        help="print the specs (comma-separated) whose spec or checks changed since REF")
     parser.add_argument("--matrix", nargs="?", const="all", metavar="SPECS",
                         help="print the CI shard matrix of these specs (comma-separated, default all) as JSON; "
                              "with --full the full tier's shards, with --engine tlc or both only shards TLC runs")
@@ -1058,6 +1030,9 @@ def main():
         return
     if args.full_for:
         print(",".join(spec.name for spec in SPECS.values() if changed(args.full_for, [spec])))
+        return
+    if args.models_changed:
+        print(",".join(models_changed(args.models_changed)))
         return
     if args.matrix:
         reference = args.engine in ("tlc", "both")

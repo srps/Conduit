@@ -62,7 +62,8 @@ class Listed(RuleTest):
 
     def test_swift_yml_runs_every_job_once(self):
         runs = re.findall(r'scripts/check\.py --job (\S+)', WORKFLOW)
-        jobs = [f'tests-{half}' for half in re.findall(r'half: (\S+)', WORKFLOW)] + [name for name in runs if '$' not in name]
+        parts = re.search(r'part: \[([\d, ]+)\]', WORKFLOW)[1].split(', ')
+        jobs = [f'tests-{part}' for part in parts] + [name for name in runs if '$' not in name]
         self.assertEqual(sorted(jobs), sorted(check.JOBS), f'\nfix: run each job of CHECKS once in swift.yml{WHY}')
 
     def test_names_and_paths_exist(self):
@@ -84,7 +85,7 @@ class Listed(RuleTest):
 
 class Selection(RuleTest):
     fix = 'correct `paths` and `but_not` in CHECKS, or `select`, in scripts/check.py'
-    always = {'event-catalogue', 'decisions', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
+    always = {'event-catalogue', 'decisions', 'model-drift', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
     here = {item.name for item in check.CHECKS if not item.ci_only and item.name != 'simulator-build'}
 
     def expect(self, names, *files):
@@ -103,12 +104,12 @@ class Selection(RuleTest):
 
     def test_the_kernel_runs_the_tests_and_the_simulator(self):
         names = selected('Sources/ProxyKernel/Proxy/CONNECTHandler.swift')
-        self.assertLessEqual({'build', 'kernel-imports', 'handler-isolation', 'tests-A-Q', 'tests-R-Z', 'perf-gate',
+        self.assertLessEqual({'build', 'kernel-imports', 'handler-isolation', 'tests-1', 'tests-2', 'tests-3', 'perf-gate',
                               'simulator-scenarios', 'security-boundaries', 'resource-bounds'}, names, WHY)
 
     def test_the_app_runs_the_tests_but_not_the_simulator(self):
         names = selected('Sources/Conduit/Views/SettingsView.swift')
-        self.assertLessEqual({'build', 'tests-A-Q', 'tests-R-Z'}, names, WHY)
+        self.assertLessEqual({'build', 'tests-1', 'tests-2', 'tests-3'}, names, WHY)
         self.assertNotIn('simulator-scenarios', names)
 
     def test_nothing_the_simulator_links_is_excepted(self):
@@ -117,6 +118,56 @@ class Selection(RuleTest):
             name = path.split('/')[1]
             self.assertRegex(package, rf'\.executableTarget\(\s*name: "{re.escape(name)}"',
                              f'{name} is not an executable target, so pm-sim can depend on it\nfix: take it out of APPS{WHY}')
+
+    def test_nothing_the_unit_tests_link_is_excepted(self):
+        package = (ROOT / 'Package.swift').read_text()
+        linked = re.search(r'name: "ConduitTests",\s*dependencies: \[(.*?)\n            \]', package, re.DOTALL)[1]
+        for path in check.UNTESTED:
+            name = path.split('/')[1]
+            self.assertRegex(package, rf'\.executableTarget\(\s*name: "{re.escape(name)}"',
+                             f'{name} is not an executable target, so a library can depend on it\nfix: take it out of UNTESTED{WHY}')
+            self.assertNotIn(f'"{name}"', linked, f'ConduitTests links {name}\nfix: take it out of UNTESTED{WHY}')
+
+    def test_each_test_class_runs_in_one_part(self):
+        classes = {f'ConduitTests.{name}/test' for path in (ROOT / 'Tests').rglob('*.swift')
+                   for name in re.findall(r'class (\w+)\s*:\s*\w*(?:TestCase|Tests)\b', path.read_text())}
+        self.assertGreater(len(classes), 100, 'found too few test classes to judge')
+        parts = {item.name: item.commands[0] for item in check.CHECKS if item.name.startswith('tests-')}
+        for name in classes:
+            runs = [part for part, words in parts.items()
+                    if any(re.search(words[i + 1], name) for i, word in enumerate(words) if word == '--filter')
+                    or ('--skip' in words and not any(re.search(words[i + 1], name) for i, word in enumerate(words) if word == '--skip'))]
+            self.assertEqual(len(runs), 1, f'{name} runs in {runs}\nfix: correct PARTS{WHY}')
+
+    def planned(self, *files):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return {job: names for job, names in check.plan(list(files), is_documentation).items() if names and job != 'checks'}
+
+    def test_ci_plans_what_a_change_needs(self):
+        parts = {'tests-1', 'tests-2', 'tests-3'}
+        for path, jobs in {
+            'Sources/ProxyKernel/Proxy/CONNECTHandler.swift': {'build', 'simulator', *parts},
+            'Sources/Conduit/Views/SettingsView.swift': {'build', *parts},
+            'Sources/pm-sim/Main.swift': {'build', 'simulator'},
+            'Sources/ConduitHelper/HelperDaemon.swift': {'build'},
+            'scripts/probe-network.sh': {'build'},
+            'formal/vpn-detection/VPNDetection.tla': set(),
+            'docs/events.md': set(),
+        }.items():
+            self.assertEqual(set(self.planned(path)), jobs, path)
+        self.assertEqual(self.planned('scripts/probe-network.sh'), {'build': ['network-probe']}, 'it needs no build')
+
+    def test_ci_builds_before_a_check_that_needs_it(self):
+        for item in check.CHECKS:
+            for path in item.paths:
+                names = self.planned(path + 'x.swift' if path.endswith('/') else path).get(item.job, [])
+                if item.built and item.name in names:
+                    self.assertTrue(set(names) & set(check.BUILDS), f'{item.name} runs without its build when {path} changes')
+
+    def test_ci_runs_everything_when_it_cannot_tell(self):
+        every = {item.name for item in check.CHECKS if item.job != 'checks'}
+        for files in ((), ('Makefile.new',), ('.github/workflows/swift.yml',), ('scripts/check.py',), ('docs/a.md', 'scripts/ci-changes.py')):
+            self.assertEqual({name for names in self.planned(*files).values() for name in names}, every, files)
 
     def test_an_unknown_file_runs_everything(self):
         self.expect(self.here, 'Makefile.new')

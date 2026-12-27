@@ -7,6 +7,7 @@
     scripts/check.py perf-gate ...   # these checks
     scripts/check.py --list          # what would run, and why the rest would not
     scripts/check.py --job build     # one swift.yml job, in order, with all output
+    scripts/check.py --job build --only build,updater    # the part of it that ci-changes.py planned (decision 0067)
 
 A changed file that no check names runs everything. Logs are in .build/checks/. Nothing here installs, quits or
 replaces an app, or needs sudo.
@@ -42,6 +43,12 @@ KERNEL = ('Sources/ProxyKernel/', 'Sources/RuntimeEvents/', *PACKAGE)
 APPS = ('Sources/Conduit/', 'Sources/ConduitDaemon/', 'Sources/ConduitHelper/', 'Sources/ConduitUpdater/',
         'Sources/pm-tunnel/', 'Sources/pmctl/', 'Sources/pm-vpn-check/', 'Sources/pm-auth-check/', 'Sources/pm-tls-check/')
 
+# What ConduitTests does not link: a change to one of these alone cannot change a unit test's result.
+UNTESTED = ('Sources/ConduitHelper/', 'Sources/ConduitUpdater/', 'Sources/pm-auth-check/', 'Sources/pm-dns/',
+            'Sources/pm-proxy/', 'Sources/pm-sim/', 'Sources/pm-tls-check/', 'Sources/pm-tunnel/', 'Sources/pmctl/')
+# A change to how CI runs or picks checks is judged by running them all there.
+CI_ITSELF = ('.github/', 'scripts/check.py', 'scripts/ci-changes.py', 'scripts/ci-verdict.py')
+
 
 class Check(NamedTuple):
     name: str
@@ -69,11 +76,17 @@ def tool(name, job, *commands, **options):
     return Check(name, job, commands, paths=options.pop('paths', ('Sources/', *PACKAGE)), but_not=APPS, built=True, **options)
 
 
-HALF = r'^ConduitTests\.[A-Q]'
+def tests(job, *patterns):
+    return Check(job, job, (('xcrun', 'swift', 'test', '-v', *patterns),), paths=SWIFT, but_not=UNTESTED, minutes=40)
+
+
+# The first letters of the test classes in the first two parts, chosen to take about as long as the rest.
+PARTS = (r'^ConduitTests\.[A-CV-Z]', r'^ConduitTests\.[D-Q]')
 CHECKS = [
     # checks: only reads the repository.
     Check('event-catalogue', 'checks', (script('check-event-catalogue.py'), script('test-event-catalogue.py'))),
     Check('decisions', 'checks', (script('check-decisions.py', '--require-history'), script('test-decisions.py'))),
+    Check('model-drift', 'checks', (script('test-model-drift.py'), script('check-model-drift.py'))),
     Check('ci-verdict', 'checks', (script('test-ci-verdict.py'),)),
     Check('ci-changes', 'checks', (script('test-ci-changes.py'),)),
     Check('check-list', 'checks', (script('test-check.py'),)),
@@ -120,10 +133,10 @@ CHECKS = [
           paths=('scripts/create-release-identity.sh', 'scripts/test-create-release-identity.sh',
                  'scripts/ed25519-public.swift', 'scripts/ed25519-verify.swift')),
 
-    # tests: two halves of ConduitTests. One pattern selects one half and skips it in the other, so every test runs in
-    # exactly one of them.
-    Check('tests-A-Q', 'tests-A-Q', (('xcrun', 'swift', 'test', '-v', '--filter', HALF),), paths=SWIFT, minutes=40),
-    Check('tests-R-Z', 'tests-R-Z', (('xcrun', 'swift', 'test', '-v', '--skip', HALF),), paths=SWIFT, minutes=40),
+    # tests: ConduitTests in parts. The last skips what the others select, so every test runs in exactly one of them.
+    tests('tests-1', '--filter', PARTS[0]),
+    tests('tests-2', '--filter', PARTS[1]),
+    tests('tests-3', '--skip', PARTS[0], '--skip', PARTS[1]),
 
     # simulator: the command-line tools end to end.
     Check('simulator-build', 'simulator', (('xcrun', 'swift', 'build'),), paths=SWIFT, minutes=30),
@@ -170,7 +183,7 @@ def select(files, is_documentation):
     """The checks these changed files need, and why the others do not run. `None` files means every check."""
     code = [path for path in files or () if not is_documentation(path)]
     known = [path for path in code if any(touches(path, check.paths) for check in CHECKS)
-             or path.startswith('.github/') or path in REPOSITORY_SCRIPTS]
+             or path.startswith(('.github/', 'formal/')) or path in REPOSITORY_SCRIPTS]
     unknown = [path for path in code if path not in known]
     everything = files is None or bool(unknown)
     if unknown:
@@ -189,7 +202,27 @@ def select(files, is_documentation):
 # The scripts of the `checks` job, which always runs.
 REPOSITORY_SCRIPTS = {argument for check in CHECKS if not check.paths for command in check.commands
                       for argument in command if argument.startswith('scripts/')} | {
-    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/appcast-notes.py'}
+    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/appcast-notes.py',
+    'scripts/test-vpn-model-selection.py', 'scripts/test-vpn-model-engine.py'}
+
+
+def plan(files, is_documentation):
+    """What CI runs for these changed files: job -> the names of its checks. `None`, or no file, means every check."""
+    if not files or any(touches(path, CI_ITSELF) for path in files):
+        files = None
+    names = {check.name for check in select(files, is_documentation)[0]}
+    code = [path for path in files or () if not is_documentation(path)]
+    everything = files is None or names >= {check.name for check in CHECKS if not check.ci_only and check.name != 'simulator-build'}
+    jobs = {}
+    for job in JOBS:
+        chosen = [check for check in CHECKS if check.job == job and (
+            everything or not check.paths or any(judges(check, path) for path in code))]
+        if any(check.built for check in chosen):
+            chosen = [check for check in CHECKS if check in chosen or (check.job == job and check.name in BUILDS)]
+        elif all(check.name == 'simulator-build' for check in chosen):
+            chosen = []  # It only serves the job's other checks; the `build` job judges the build.
+        jobs[job] = [check.name for check in chosen]
+    return jobs
 
 
 def with_build(chosen):
@@ -389,11 +422,12 @@ def run_here(checks):
 
 
 def note_models(files):
-    """CI checks the VPN models in jobs of their own; say when a change reaches them."""
+    """CI checks a changed VPN model in jobs of their own; say when this changes one."""
     model = load(ROOT / 'formal' / 'vpn-detection' / 'check.py')
-    touched = sorted(name for name, spec in model.SPECS.items() if set(files or ()) & set(spec.covered + spec.model))
+    touched = sorted(name for name, spec in model.SPECS.items()
+                     if any(path in spec.model and path.endswith(('.tla', '.py')) for path in files or ()))
     if touched:
-        print(f'NOTE this changes what the {" and ".join(touched)} VPN model covers, which CI checks and this does not.\n'
+        print(f'NOTE this changes the {" and ".join(touched)} VPN model, which CI checks and this does not.\n'
               f'     To check it here: python3 formal/vpn-detection/check.py --engine tlx --mutants --spec {touched[0]}')
 
 
@@ -402,10 +436,13 @@ def main():
     parser.add_argument('names', nargs='*', metavar='CHECK')
     parser.add_argument('--all', action='store_true', help='every check, whatever changed')
     parser.add_argument('--job', choices=JOBS, help='one swift.yml job, in order, with all output')
+    parser.add_argument('--only', metavar='CHECKS', help='with --job, just these of its checks, separated by commas')
     parser.add_argument('--list', action='store_true', help='say what would run, and run nothing')
     options = parser.parse_args()
     if sum((bool(options.names), options.all, bool(options.job))) > 1:
         parser.error('give check names, --all or --job, not two of them')
+    if options.only is not None and not options.job:
+        parser.error('--only needs --job')
     by_name = {check.name: check for check in CHECKS}
     unknown = [name for name in options.names if name not in by_name]
     if unknown:
@@ -414,6 +451,12 @@ def main():
     files, skipped = None, {}
     if options.job:
         checks = [check for check in CHECKS if check.job == options.job]
+        if options.only is not None:
+            wanted = set(options.only.split(','))
+            stray = wanted - {check.name for check in checks}
+            if stray:
+                parser.error(f'the {options.job} job has no check {", ".join(map(repr, sorted(stray)))}')
+            checks = [check for check in checks if check.name in wanted]
     elif options.names:
         checks = with_build([by_name[name] for name in options.names])
     else:

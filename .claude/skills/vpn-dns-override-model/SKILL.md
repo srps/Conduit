@@ -15,7 +15,9 @@ It does if it changes the behaviour of any function in the coverage record below
 python3 formal/vpn-detection/check.py --full-for 7199264
 ```
 
-prints `override` when a file in `OVERRIDE_COVERED` in `check.py`, the spec or this skill changed since the sync commit; `--changed REF` lists the files. `OVERRIDE_COVERED` is the one list of covered files.
+prints `override` when covered code's file, the spec or this skill changed since the sync commit; `--changed REF` lists the files. `formal/vpn-detection/coverage.json` is the one list of covered code: whole files, or the functions the spec describes in a shared file.
+
+`scripts/check-model-drift.py` runs on every pull request and fails when covered code changed and neither the spec nor the coverage record below did (decision 0067). When no modelled step changed, add to the record what changed and why the model still holds.
 
 ## Run it
 
