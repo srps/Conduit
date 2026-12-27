@@ -39,7 +39,6 @@ final class SecretBytesTests: XCTestCase {
         let secret = SecretBytes(input)
 
         XCTAssertEqual(secret.count, input.count)
-        XCTAssertFalse(secret.isEmpty)
 
         let observed: [UInt8] = secret.withUnsafeBytes { buf in
             Array(buf)
@@ -80,7 +79,6 @@ final class SecretBytesTests: XCTestCase {
 
     func testEmptySecretBytesIsValid() {
         let empty = SecretBytes([] as [UInt8])
-        XCTAssertTrue(empty.isEmpty)
         XCTAssertEqual(empty.count, 0)
         empty.withUnsafeBytes { buf in
             XCTAssertEqual(buf.count, 0)

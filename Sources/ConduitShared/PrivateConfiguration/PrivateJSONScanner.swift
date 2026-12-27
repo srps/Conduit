@@ -83,9 +83,6 @@ struct PrivateJSONScanner {
         var seen: UInt64 = 0
         while true {
             cursor.skipWhitespace()
-            guard cursor.current == UInt8(ascii: "\"") else {
-                throw PrivateConfigurationWireError.malformedBody
-            }
             let position = try scanKey(of: object)
             let bit: UInt64 = 1 << UInt64(position)
             guard seen & bit == 0 else {

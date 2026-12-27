@@ -37,11 +37,6 @@ package struct PrivateURLValue: Sendable, Equatable, CustomStringConvertible,
         self.bytes = SecretBytes(utf8: string)
     }
 
-    /// Codec use only. The codec calls this after its UTF-8 validation has passed.
-    package init(validatedUTF8 bytes: SecretBytes) {
-        self.bytes = bytes
-    }
-
     package var byteCount: Int { bytes.count }
 
     /// The exact text. This is the only route back to plaintext, and the bridge uses it
@@ -59,10 +54,6 @@ package struct PrivateURLValue: Sendable, Equatable, CustomStringConvertible,
     package var debugDescription: String { description }
     package var customMirror: Mirror {
         Mirror(self, children: [("description", description)], displayStyle: .struct)
-    }
-
-    package static func == (lhs: PrivateURLValue, rhs: PrivateURLValue) -> Bool {
-        lhs.bytes == rhs.bytes
     }
 }
 

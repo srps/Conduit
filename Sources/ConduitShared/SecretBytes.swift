@@ -108,10 +108,6 @@ package struct SecretBytes: Sendable {
     /// descriptions and length-sensitive callers that don't need content.
     package var count: Int { backing.count }
 
-    /// `true` when the buffer has zero bytes. Distinct from "not set";
-    /// `SecretBytes([])` is a valid empty-but-present value.
-    package var isEmpty: Bool { backing.count == 0 }
-
     // MARK: - Unsafe byte access
 
     /// Read-only access to the backing buffer for the duration of
