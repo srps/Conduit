@@ -541,8 +541,8 @@ final class RuntimeConfigurationWorkflow {
         intent.withLockedValue { ($0.dnsConfigured, $0.modules.dns.fenced) }
     }
 
-    /// Whether a terminal stop has latched. Read on the owner.
-    var isTerminal: Bool {
+    /// Queued platform work checks the same latch under the intent lock just before it starts a repair (#465).
+    nonisolated var isTerminal: Bool {
         intent.withLockedValue { $0.terminal }
     }
 

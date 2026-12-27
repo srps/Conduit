@@ -1470,6 +1470,19 @@ package final class RuntimeHost {
         await recordSplitDNS(observed, source: .vpnTransition, startedAt: place)
     }
 
+    /// The Quit latch retires host-wide work even when another owner still holds the host. A module Stop keeps it running.
+    func stopHostChecks() {
+        endSplitDNSHelperCheck()
+        memoryCheckTimer?.cancel()
+        memoryCheckTimer = nil
+        environmentDriftTimer?.cancel()
+        environmentDriftTimer = nil
+        environmentRepairRetry?.cancel()
+        environmentRepairRetry = nil
+        proxyRepairRetry?.cancel()
+        proxyRepairRetry = nil
+    }
+
     // MARK: - Split-DNS entry-file repair (#165)
 
     /// Feeds an entry-file outcome to `splitDNSRepair`, event first, and keeps the helper check running while something is pending. The
@@ -1484,6 +1497,8 @@ package final class RuntimeHost {
         let residue = observed.outcome.failure == nil && splitDNSRepair.pending != nil && observed.residue
         let wasPending = splitDNSRepair.pending != nil
         splitDNSRepair.record(observed.outcome, source: source, startedAt: startedAt, residue: residue, report: recordSplitDNSEvent)
+        // The terminal clear still reports its failure and keeps the journal for recovery. No new repair owns it here.
+        guard !workflow.isTerminal else { return }
         // A new episode starts its check at the first interval, not at the
         // back-off a check left over from the last episode is sleeping on.
         if !wasPending, splitDNSRepair.pending != nil { endSplitDNSHelperCheck() }
@@ -1507,7 +1522,7 @@ package final class RuntimeHost {
     /// dispatched one.
     @discardableResult
     func observeHelperForSplitDNS(available: Bool, trigger: String) -> Bool {
-        guard splitDNSRepair.shouldRetry(helperAvailable: available), !splitDNSRetryInFlight else { return false }
+        guard !workflow.isTerminal, splitDNSRepair.shouldRetry(helperAvailable: available), !splitDNSRetryInFlight else { return false }
         splitDNSRetryInFlight = true
         endSplitDNSHelperCheck()
         deliveries.deliver { [weak self] in await self?.retrySplitDNSEntryFiles(trigger: trigger) }
@@ -1516,9 +1531,12 @@ package final class RuntimeHost {
 
     private func retrySplitDNSEntryFiles(trigger: String) async {
         defer { splitDNSRetryInFlight = false }
+        guard !workflow.isTerminal else { return }
         await awaitLaunchRecovery()
+        guard !workflow.isTerminal else { return }
         // Entry files are the proxy module's surface.
         await waitUntilIdle([.proxy])
+        guard !workflow.isTerminal else { return }
         // The decision and the queueing in one turn: the write acts on the
         // gate state it was decided from (`SplitDNSEntryFileRepair.retry`).
         let managed = platformConfig.manageDNSResolvers
@@ -1527,11 +1545,14 @@ package final class RuntimeHost {
         ) else { return }
         let resolvers = dnsManager, logger = self.logger, config = self.config
         let place = splitDNSRepair.queue()
-        let outcome = await platformWork.run {
-            resolvers.serialized {
-                SplitDNSEntryFileRepair.runRetry(operation, resolversManaged: managed, config: config, dnsManager: resolvers, logger: logger)
+        let outcome = await platformWork.run { [workflow] in
+            resolvers.serialized { () -> SplitDNSEntryFileRepair.Outcome? in
+                guard !workflow.isTerminal else { return nil }
+                return SplitDNSEntryFileRepair.runRetry(operation, resolversManaged: managed, config: config, dnsManager: resolvers, logger: logger)
             }
         }
+        // The terminal clear is queued after any repair already inside the resolver lock. Its observation owns the residue.
+        guard let outcome, !workflow.isTerminal else { return }
         // A retry sweeps the residue itself.
         await recordSplitDNS(SplitDNSEntryFileRepair.Observation(outcome: outcome, residue: false), source: .retry, startedAt: place)
     }
@@ -1582,11 +1603,12 @@ package final class RuntimeHost {
                 // check, or quit. Whoever cancelled it has cleared the handle.
                 do { try await Task.sleep(for: delay) }
                 catch { return }
+                guard !Task.isCancelled, self?.workflow.isTerminal == false else { return }
                 guard self?.splitDNSRepair.pending != nil else { break }
                 let reading = await withCheckedContinuation { continuation in
                     DispatchQueue.global(qos: .utility).async { continuation.resume(returning: helper.status) }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self?.workflow.isTerminal == false else { return }
                 self?.helperRefusalHold.observe(reading)
                 if self?.observeHelperForSplitDNS(available: reading.serves, trigger: "helper_check") == true { return }
             }
@@ -1606,6 +1628,7 @@ package final class RuntimeHost {
 
     /// Same bounded proxy-drift recovery as the app, guarded against a later stop.
     func reconcileSystemProxyIfRunning() async {
+        guard !workflow.isTerminal else { return }
         scheduleEnvironmentDriftPass(trigger: .observed)
         guard platformConfig.manageSystemProxy else { return }
         guard !proxySettingsReconcileInFlight else { proxySettingsReconcileWanted = true; return }
@@ -1615,7 +1638,7 @@ package final class RuntimeHost {
             proxySettingsReconcileWanted = false
             await awaitLaunchRecovery()
             await waitUntilIdle([.proxy])
-            guard platformConfig.manageSystemProxy, runtimeState().proxyIsUp else { return }
+            guard !workflow.isTerminal, platformConfig.manageSystemProxy, runtimeState().proxyIsUp else { return }
             let token = lanes.proxy.observationToken
             let proxy = systemConduit, config = heldRuntimeConfig, platform = platformConfig
             let endpoints = clientEndpoints(for: config)
@@ -1650,7 +1673,7 @@ package final class RuntimeHost {
     /// proxy pass, and checked against the lifecycle under the manager's
     /// lock before it writes (`EnvironmentManager.repair`).
     private func reconcileEnvironmentDriftIfRunning(trigger: EnvironmentDriftRepair.Trigger) async {
-        guard platformConfig.manageEnvironmentVariables else { return }
+        guard !workflow.isTerminal, platformConfig.manageEnvironmentVariables else { return }
         guard !environmentDriftInFlight else {
             environmentDriftPending = trigger.coalesced(with: environmentDriftPending)
             return
@@ -1662,7 +1685,7 @@ package final class RuntimeHost {
             environmentDriftPending = nil
             await awaitLaunchRecovery()
             await waitUntilIdle([.proxy])
-            guard platformConfig.manageEnvironmentVariables, runtimeState().proxyIsUp else { return }
+            guard !workflow.isTerminal, platformConfig.manageEnvironmentVariables, runtimeState().proxyIsUp else { return }
             let token = lanes.proxy.observationToken
             let repair = environmentDriftRepair, config = heldRuntimeConfig
             let endpoints = clientEndpoints(for: config)
@@ -1679,6 +1702,7 @@ package final class RuntimeHost {
     /// One pass when a withheld repair's window reopens, since no trigger
     /// may follow. A newer schedule replaces it.
     private func scheduleEnvironmentRepairRetry(after delay: Duration) {
+        guard !workflow.isTerminal else { return }
         environmentRepairRetry?.cancel()
         environmentRepairRetry = Task { [weak self] in
             do { try await Task.sleep(for: delay) }
@@ -1696,7 +1720,7 @@ package final class RuntimeHost {
             while true {
                 do { try await Task.sleep(for: interval) }
                 catch { return }
-                guard let self else { return }
+                guard let self, !self.workflow.isTerminal else { return }
                 self.scheduleEnvironmentDriftPass(trigger: .timer)
             }
         }
@@ -1709,7 +1733,7 @@ package final class RuntimeHost {
             while true {
                 do { try await Task.sleep(for: interval) }
                 catch { return }
-                guard let self else { return }
+                guard let self, !self.workflow.isTerminal else { return }
                 self.checkMemory()
             }
         }
@@ -1761,6 +1785,7 @@ package final class RuntimeHost {
     /// One pass when a contended repair budget reopens, since no notification
     /// may follow.
     private func scheduleProxyRepairRetry(after delay: Duration) {
+        guard !workflow.isTerminal else { return }
         proxyRepairRetry?.cancel()
         proxyRepairRetry = Task { [weak self] in
             do { try await Task.sleep(for: delay) }

@@ -1967,6 +1967,102 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertEqual(recorded(), ["observability.memory_checked", "observability.memory_grew", "observability.memory_unreadable"])
     }
 
+    /// Keep a strong reference past the final flush. Even a failed cleanup cannot admit a later repair under a retired owner (#465).
+    @RuntimeActor func testTerminalQuitLeavesFailedResolverRemovalForRecoveryAndStopsSampling() async throws {
+        var config = GenericDefaults.shared.makeConfig()
+        config.localPort = 0
+        config.dnsForwarderPort = 0
+        config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["10.0.0.53"])]
+        harness = try DaemonHarness(config: config, platformConfig: PlatformIntegrationConfig(manageDNSResolvers: true))
+        harness.splitDNSHelperCheckInterval = .milliseconds(10)
+        let samples = NIOLockedValueBox(0)
+        harness.memoryCheck = MemoryCheckSchedule(interval: .milliseconds(10)) {
+            samples.withLockedValue { $0 += 1 }
+            return ProcessMemory(footprintBytes: 40 * 1_048_576, heapBytes: 0, heapBlocks: 0)
+        }
+        let host = try await harness.makeHost()
+        try await host.startRuntime()
+        harness.vpn.emit(.connected)
+        await host.deliveries.drain()
+        let machine = harness.machine
+        XCTAssertNotNil(machine.resolverFile(for: "corp.example"))
+        for _ in 0..<500 where samples.withLockedValue({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertGreaterThan(samples.withLockedValue { $0 }, 0, "Start the monitor before checking its retirement (#465).")
+        harness.helper.status = .notInstalled
+        machine.privilege.failingDomains = ["corp.example"]
+        await host.shutdown()
+        await host.deliveries.drain()
+        let pending = try XCTUnwrap(host.splitDNSRepair.pending)
+        let removals = machine.privilege.commands(matching: .removeDNS).count
+        let helperReads = harness.helper.statusReads
+        let atQuit = samples.withLockedValue { $0 }
+        let events = host.orchestrator.eventLog
+        let memoryAtQuit = events.events.filter { $0.event == "observability.memory_checked" }.count
+        XCTAssertTrue(events.events.contains { $0.event == "platform.split_dns_failed" })
+        machine.privilege.failingDomains = []
+        harness.helper.status = .installed
+        XCTAssertFalse(host.observeHelperForSplitDNS(available: true, trigger: "helper_available"),
+                       "A healthy helper cannot restart repairs after the Quit latch (#465).")
+        try await Task.sleep(for: .milliseconds(80))
+        await host.deliveries.drain()
+        XCTAssertEqual(samples.withLockedValue { $0 }, atQuit, "Cancel sampling before the final diagnostic flush (#465).")
+        XCTAssertEqual(events.events.filter { $0.event == "observability.memory_checked" }.count, memoryAtQuit)
+        XCTAssertEqual(harness.helper.statusReads, helperReads, "The failed terminal removal cannot restart the helper timer (#465).")
+        XCTAssertEqual(machine.privilege.commands(matching: .removeDNS).count, removals)
+        XCTAssertEqual(host.splitDNSRepair.pending, pending)
+        XCTAssertNotNil(machine.resolverFile(for: "corp.example"))
+        XCTAssertTrue(host.dnsManager.hasManagedState(), "Leave the failed cleanup in the journal for recovery (#465).")
+    }
+
+    /// The delivery is queued on this actor before the latch, but cannot run until after it.
+    @RuntimeActor func testAQueuedHelperRetryCannotOutliveQuitAdmission() async throws {
+        let host = try await launch(platform: PlatformIntegrationConfig(manageDNSResolvers: true))
+        try await host.startRuntime()
+        harness.vpn.emit(.connected)
+        await host.deliveries.drain()
+        harness.machine.privilege.failingDomains = ["corp.example"]
+        await host.stopRuntime()
+        XCTAssertNotNil(host.splitDNSRepair.pending)
+        XCTAssertTrue(host.observeHelperForSplitDNS(available: true, trigger: "helper_available"),
+                      "An ordinary Stop must still admit helper recovery (#465).")
+        let quit = host.admitQuit(until: nil, flushing: .none)
+        await quit.value
+        await host.deliveries.drain()
+        XCTAssertFalse(host.orchestrator.eventLog.events.contains { $0.event == "platform.split_dns_retry" },
+                       "A delivery queued before Quit must recheck the latch before it plans a repair (#465).")
+        XCTAssertNotNil(host.splitDNSRepair.pending)
+    }
+
+    /// The owner already planned the retry, but a prior job still occupies the platform queue at Quit.
+    @RuntimeActor func testQuitRevokesAPlannedResolverRetryBeforeItTakesThePhysicalLock() async throws {
+        let host = try await launch(platform: PlatformIntegrationConfig(manageDNSResolvers: true))
+        try await host.startRuntime()
+        harness.vpn.emit(.connected)
+        await host.deliveries.drain()
+        let machine = harness.machine
+        machine.privilege.failingDomains = ["corp.example"]
+        await host.stopRuntime()
+        let removals = machine.privilege.commands(matching: .removeDNS).count
+        let gate = HeldCall()
+        gate.arm { _, _ in true }
+        defer { gate.releaseAll() }
+        let blocker = Task { await host.platformWork.run { gate.pass("prior", []) } }
+        let held = await gate.waitUntilReached(within: .seconds(5))
+        XCTAssertTrue(held, "Hold the host's queue before admitting resolver repair (#465).")
+        XCTAssertTrue(host.observeHelperForSplitDNS(available: true, trigger: "helper_available"))
+        func planned() -> Bool { host.orchestrator.eventLog.events.contains { $0.event == "platform.split_dns_retry" } }
+        for _ in 0..<5_000 where !planned() { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertTrue(planned(), "Reach the queued physical retry before Quit (#465).")
+        let quit = host.admitQuit(until: nil, flushing: .none)
+        gate.releaseAll()
+        await blocker.value
+        await quit.value
+        await host.deliveries.drain()
+        XCTAssertEqual(machine.privilege.commands(matching: .removeDNS).count, removals + 1,
+                       "Only terminal cleanup may attempt a removal after Quit admission (#465).")
+        XCTAssertNotNil(host.splitDNSRepair.pending)
+    }
+
     /// The `ConduitDaemon --exit-after-ready --start-runtime` sequence, run through the FakeMachine harness rather
     /// than the executable. It is the process quit: the shutdown latches, never calls the terminal exit, and its own
     /// flush confirms the stopped state, since the readiness flush happened before the stop.
