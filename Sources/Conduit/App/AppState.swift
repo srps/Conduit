@@ -115,7 +115,7 @@ final class AppState: ObservableObject {
     }
     private var stopLanes: [ControlModule: StopLane] = [:]
     /// One preflight read out, one wanted after it, and whether a wanted one names a replaced helper.
-    private var preflightInFlight = false
+    private(set) var preflightInFlight = false
     private var preflightWanted: Bool?
     private var helperRecheck: Task<Void, Never>?
     /// Notices the host did not admit, tried again on a later snapshot a bounded number of times.
