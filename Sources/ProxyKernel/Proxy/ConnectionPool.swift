@@ -379,12 +379,6 @@ private extension Array where Element == PooledUpstreamConnection {
 }
 
 package final class ConnectionPool: @unchecked Sendable {
-    /// Default circuit-breaker thresholds. Used when `HealthSection` doesn't
-    /// override them. The names mirror `UpstreamCircuitBreaker` for grep-ability;
-    /// the breaker itself is configuration-free and takes these as arguments.
-    fileprivate static let defaultCircuitFailureThreshold = 5
-    fileprivate static let defaultCircuitBaseOpenInterval: TimeInterval = 30
-    fileprivate static let defaultCircuitMaxOpenInterval: TimeInterval = 300
     private static let maxConnectionAgeSeconds: TimeInterval = 300
     /// The data-path connect budget never drops below this, whatever the
     /// config says: a shorter dial gives up on a slow but healthy upstream.

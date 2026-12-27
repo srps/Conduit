@@ -26,11 +26,6 @@ package struct RuntimeFileRequirements: Sendable, Equatable {
 
     /// The decoder key that carries these requirements to the envelope, so it builds only the components this read keeps.
     static let userInfoKey = CodingUserInfoKey(rawValue: "conduit.runtimeFileRequirements")!
-
-    package init(platform: Bool, preferences: Bool) {
-        self.platform = platform
-        self.preferences = preferences
-    }
 }
 
 /// The JSON kind a known key accepts, and for a string the resource field that charges it. Null is accepted for every

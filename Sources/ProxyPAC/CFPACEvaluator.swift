@@ -131,30 +131,11 @@ package final class CFPacScriptEvaluator: PacScriptEvaluating, @unchecked Sendab
             let runLoop = CFRunLoopGetCurrent()
             CFRunLoopAddSource(runLoop, runLoopSource, mode)
 
-            // Cleanup order matters:
-            //   1. Invalidate the source — per Apple's `CFRunLoopSource`
-            //      docs, after invalidation the source's perform routine
-            //      will not be invoked. This is the canonical way to cancel
-            //      a CFNetwork PAC evaluation: the source represents the
-            //      in-flight evaluation, and invalidating it releases
-            //      CFNetwork's hold on our context (which calls
-            //      `releaseCallback`, dropping the box's CFNetwork-side
-            //      retain).
-            //   2. Remove the source from the runloop — pure runloop
-            //      bookkeeping; no-op if invalidate already cleaned it.
-            //
-            // Without invalidate the source's internal state never releases
-            // and the callback could fire AFTER this function returns —
-            // accessing `resultBox` through a pointer freed when the
-            // function's stack frame went away. With both invalidate and
-            // the retain/release context callbacks above, both the timeout
-            // path (CFNetwork retains box → invalidate → release → box dies
-            // cleanly) and the success path (callback fires → invalidate
-            // is a no-op → context release → box dies cleanly) are leak-
-            // and UAF-free.
+            // Invalidation removes the source from every mode and prevents a late
+            // callback after a timeout. The context callbacks above keep the box
+            // alive until CFNetwork releases it.
             defer {
                 CFRunLoopSourceInvalidate(runLoopSource)
-                CFRunLoopRemoveSource(runLoop, runLoopSource, mode)
             }
 
             // returnAfterSourceHandled: true → exits on first callback fire.
@@ -479,7 +460,6 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     /// proxy or SOCKS would change what the script asked for (#49).
     package func parseRoute(_ entry: String) -> PACRoute? {
         let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
 
         let parts = trimmed.split(whereSeparator: \.isWhitespace)
         guard let kind = parts.first?.uppercased() else { return nil }

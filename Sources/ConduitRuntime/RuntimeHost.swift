@@ -633,9 +633,6 @@ package final class RuntimeHost {
                 self.reconcileSplitDNSDetection()
             }
         }
-        // `onConfigChange` is not wired. The orchestrator fires it only from `applyConfigChange`, which here runs only the reconciler's
-        // pushes of inputs this host already adopted, and its delivery lands later. A writer there would move `config` outside
-        // `adoptHostView`, which keeps the accepted view, the flap window and `configGeneration` together.
         // The two ladder outcomes need no host action: the kernel records them as typed `proxy_recovery.*` events.
         orchestrator.onEvent = { [weak self, deliveries] event in
             guard case .proxyListenerRebound = event, let self else { return }

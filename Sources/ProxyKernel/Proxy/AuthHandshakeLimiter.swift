@@ -64,10 +64,6 @@ package final class AuthHandshakeLimiter: @unchecked Sendable {
     package var pendingCount: Int {
         lock.withLock { totalPending }
     }
-
-    package func pendingCount(for source: String) -> Int {
-        lock.withLock { pendingBySource[source, default: 0] }
-    }
 }
 
 package final class AuthHandshakePermit: @unchecked Sendable {

@@ -132,24 +132,6 @@ package struct ConfigurationFrozenLoad: Sendable {
     /// The legacy components the runtime file carries as values (see `RuntimeFileDocument.carriedLegacyComponents`). A rewrite of the
     /// runtime file drops these keys, so a caller must keep their values somewhere before it writes.
     package let runtimeCarriesLegacy: Set<ConfigurationComponent>
-
-    package init(
-        runtime: ProxyConfigMigrationResult,
-        platform: PlatformConfigMigrationResult,
-        preferences: AppPreferencesMigrationResult,
-        runtimeFilePresent: Bool,
-        platformSidecarPresent: Bool,
-        preferencesSidecarPresent: Bool,
-        runtimeCarriesLegacy: Set<ConfigurationComponent>
-    ) {
-        self.runtime = runtime
-        self.platform = platform
-        self.preferences = preferences
-        self.runtimeFilePresent = runtimeFilePresent
-        self.platformSidecarPresent = platformSidecarPresent
-        self.preferencesSidecarPresent = preferencesSidecarPresent
-        self.runtimeCarriesLegacy = runtimeCarriesLegacy
-    }
 }
 
 /// The one pure load and decode over a frozen observation (decisions 0021, 0023 and 0026). It is the only place that decodes the
@@ -267,14 +249,6 @@ package struct RuntimeConfigurationLoadResult {
     package let appPreferences: AppPreferences
     package let migrated: Bool
     package let warnings: [String]
-
-    package init(config: ProxyConfig, platformConfig: PlatformIntegrationConfig, appPreferences: AppPreferences, migrated: Bool, warnings: [String]) {
-        self.config = config
-        self.platformConfig = platformConfig
-        self.appPreferences = appPreferences
-        self.migrated = migrated
-        self.warnings = warnings
-    }
 }
 
 // MARK: - Runtime Config Persistence
@@ -524,10 +498,6 @@ package enum ProxyConfigPersistence {
 package struct ConfigurationResourceRefusal: Error, LocalizedError, Sendable {
     package let violation: DomainResourceViolation
 
-    package init(violation: DomainResourceViolation) {
-        self.violation = violation
-    }
-
     package var errorDescription: String? {
         "Cannot save the configuration: \(violation.description). Nothing was written and the previous file is unchanged. Reduce the entries to the limit."
     }
@@ -543,11 +513,6 @@ package struct ConfigurationResourceRefusal: Error, LocalizedError, Sendable {
 package struct ConfigurationFileSizeRefusal: Error, LocalizedError, Sendable {
     package let encodedBytes: Int
     package let limit: Int
-
-    package init(encodedBytes: Int, limit: Int) {
-        self.encodedBytes = encodedBytes
-        self.limit = limit
-    }
 
     package var errorDescription: String? {
         "Cannot save the configuration: its encoded form is \(encodedBytes) bytes, past the \(limit)-byte runtime file limit. Nothing was written and the previous file is unchanged."
@@ -582,11 +547,6 @@ package struct ConfigurationSidecarSaveRefusal: Error, LocalizedError, Sendable 
     package let file: ConfigurationSidecarFile
     package let cause: Cause
 
-    package init(file: ConfigurationSidecarFile, cause: Cause) {
-        self.file = file
-        self.cause = cause
-    }
-
     package var errorDescription: String? {
         let detail: String
         switch cause {
@@ -619,11 +579,6 @@ package struct ConfigFileRepresentabilityError: Error, LocalizedError, Sendable 
 
     package let field: String
     package let requirement: Requirement
-
-    package init(field: String, requirement: Requirement) {
-        self.field = field
-        self.requirement = requirement
-    }
 
     package var errorDescription: String? {
         "Cannot save \(field): the schema 2 file holds \(requirement.rawValue) exactly, so nothing was written and the previous file is unchanged. Change the value to one the file can hold."

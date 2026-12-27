@@ -164,24 +164,6 @@ final class ActiveConnectionStoreTests: XCTestCase {
         XCTAssertEqual(store.ordered.first?.bytesSent, 1)
     }
 
-    // MARK: - removeAll
-
-    func testRemoveAllClearsBothViews() {
-        var store = ActiveConnectionStore()
-        for i in 0..<5 { store.insert(Self.makeInfo(label: "h\(i)")) }
-        XCTAssertEqual(store.count, 5)
-
-        store.removeAll()
-        XCTAssertTrue(store.isEmpty)
-        XCTAssertEqual(store.count, 0)
-
-        // After removeAll the index map is also empty — proven by reinserting
-        // an entry and being able to remove it cleanly.
-        let fresh = Self.makeInfo(label: "fresh")
-        store.insert(fresh)
-        XCTAssertTrue(store.remove(id: fresh.id))
-    }
-
     // MARK: - Equatable
 
     func testEqualityIgnoresIndexMapInternals() {

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// Why the proxy is currently in a direct/degraded connectivity state, or
 /// `.none` when upstream routing is healthy.

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// What the VPN-state-observation layer (Tier B utun observer + Tier C NWPathMonitor
 /// fallback) currently believes about the VPN. Single source of truth consumed by
@@ -53,24 +52,6 @@ package enum VPNDisconnectReason: Sendable, Equatable, Codable {
 }
 
 extension VPNObservedState {
-    /// `true` iff the VPN is up enough for routing-via-upstream to be expected
-    /// to work. False during reasserting (we're hopeful but the kernel is
-    /// dropping packets) and disconnected (definitely down).
-    package var isConnected: Bool {
-        switch self {
-        case .connected: return true
-        case .unknown, .reasserting, .disconnected: return false
-        }
-    }
-
-    /// `true` iff this state should trigger silent control-plane behavior. During
-    /// `.reasserting`, do not flip direct-mode for new requests yet — the kernel
-    /// may resume delivery within seconds and active streams must not be torn down.
-    package var isReasserting: Bool {
-        if case .reasserting = self { return true }
-        return false
-    }
-
     /// The compact form events carry: `connected`, `reasserting`,
     /// `disconnected` or `unknown`.
     package var eventLabel: String {

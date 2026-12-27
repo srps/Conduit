@@ -69,20 +69,6 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
         return "http://\(localPACHost):\(localPACPort)\(LocalPACServer.pacPath)"
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case proxyHost
-        case proxyPort
-        case socksHost
-        case socksPort
-        case localPACHost
-        case localPACPort
-        case dnsHost
-        case dnsPort
-        case transparentProxyHost
-        case transparentProxyPort
-        case tunnels
-    }
-
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.proxyHost = try c.decodeIfPresent(String.self, forKey: .proxyHost)
@@ -331,7 +317,6 @@ package final class ProxyOrchestrator {
         didSet { emitSnapshotImmediate() }
     }
     package var onEvent: ((ProxyOrchestratorEvent) -> Void)?
-    package var onConfigChange: ((ProxyConfig) -> Void)?
 
     package let logStore: any LogSink
     /// Injected so a composition can give its diagnostic writers the same log before
@@ -784,8 +769,6 @@ package final class ProxyOrchestrator {
         networkTrustCoordinator.apply(imported: imported)
     }
 
-    package var managedTrustedNetworks: ManagedTrustedNetworks { networkTrustCoordinator.managed }
-
     /// Decision 0061: the host asked for a reading of the network's DNS after a wake or a path change; until it lands
     /// (`restoreNetworkTrust`) the trusted-network match is not used.
     package func withholdNetworkTrust(_ reason: VPNReconcileReason) {
@@ -888,7 +871,6 @@ package final class ProxyOrchestrator {
             guard diff.inputChanged else { return }
             emitEvent(.config, "config.metadata_changed")
             config = newConfig
-            onConfigChange?(config)
             return
         }
 
@@ -1084,8 +1066,6 @@ package final class ProxyOrchestrator {
                 logStore.log(.warning, "Config reload: local PAC update failed — \(error.displayDescription).", category: .pac)
             }
         }
-
-        onConfigChange?(config)
     }
 
     package func testUpstream(named name: String) async -> ProbeResult? {
@@ -1599,7 +1579,6 @@ package final class ProxyOrchestrator {
         // same "no PAC" branch they already handle today for users who left
         // `ProxyConfig.pacRoutingEnabled = false`.
         self.pacEvaluator = pacEvaluator
-        self.snapshot = ProxyOrchestratorSnapshot()
         networkTrustCoordinator.onDisplayChange = { [weak self] display in self?.publishNetworkTrust(display) }
         networkTrustCoordinator.apply(user: config.dns.trustedNetworks, dismissed: config.dns.dismissedNetworks)
         // The hop reads the tracker when it runs, not the count it was queued with: a stop resets the tracker in its teardown, so a hop
@@ -1750,7 +1729,6 @@ package final class ProxyOrchestrator {
                 try ensureStartCurrent(epoch)
             }
 
-            try ensureStartCurrent(epoch)
             let directCause = snapshot.directModeCause
             mutateSnapshot {
                 Self.projectProxyListener(self.localProxyServer, into: &$0.bindings)

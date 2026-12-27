@@ -9,15 +9,6 @@ package enum HTTPRequestBody: @unchecked Sendable {
     case memory(ByteBuffer)
     case spooled(SpooledHTTPRequestBody)
 
-    package var readableBytes: Int {
-        switch self {
-        case .memory(let buffer):
-            return buffer.readableBytes
-        case .spooled(let body):
-            return body.readableBytes
-        }
-    }
-
     package func writeClientBody(
         context: ChannelHandlerContext
     ) -> EventLoopFuture<Void> {

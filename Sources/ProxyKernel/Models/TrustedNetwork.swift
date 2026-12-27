@@ -266,7 +266,6 @@ package struct NetworkFingerprint: Hashable, Sendable, Codable {
         let underCountryGeneric = labels.count >= 3 && labels[labels.count - 1].count == 2
             && countryGenericLabels.contains(String(labels[labels.count - 2]))
         let kept = underCountryGeneric ? 3 : 2
-        guard labels.count >= kept else { return nil }
         return labels.suffix(kept).joined(separator: ".")
     }
 

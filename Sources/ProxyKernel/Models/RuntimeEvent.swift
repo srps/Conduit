@@ -126,7 +126,6 @@ package final class RuntimeEventLog: @unchecked Sendable {
     }
 
     package func append(_ event: RuntimeEvent) {
-        let capacity = self.capacity
         let sink = stateLock.withLockedValue { state -> (@Sendable (RuntimeEvent) -> Void)? in
             state.buffer[state.writeIndex] = event
             state.writeIndex = (state.writeIndex + 1) % capacity
@@ -143,7 +142,6 @@ package final class RuntimeEventLog: @unchecked Sendable {
     }
 
     package var events: [RuntimeEvent] {
-        let capacity = self.capacity
         return stateLock.withLockedValue { state in
             if state.count < capacity {
                 return Array(state.buffer[0..<state.count])

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 
 /// Where a rule's server came from. The forwarder does not branch on it;
 /// events and the UI do.

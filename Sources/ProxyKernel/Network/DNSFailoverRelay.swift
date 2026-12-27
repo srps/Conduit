@@ -1085,8 +1085,6 @@ package final class DNSFailoverRelay: @unchecked Sendable {
         )
     }
 
-    package var udpRunning: Bool { udp.isRunning }
-    package var tcpRunning: Bool { tcp.isRunning }
     package var target: Int? { lock.withLock { wantedTarget } }
 
     package var listeningPort: Int? {

@@ -28,16 +28,4 @@ package enum RuntimeAuthOutcome: String, Sendable, Codable, Equatable {
     /// `ntlmv2` config: NTLMv2 was used directly, no Kerberos attempt. Not a
     /// fallback — the user explicitly configured NTLM.
     case ntlmDirect
-
-    /// Stable string used in `ConnectionAuditRecord.authMethod` and other
-    /// compliance / log surfaces. Distinct from the raw `rawValue` because
-    /// the audit log is a pinned wire contract (consumed by Splunk /
-    /// Datadog dashboards) and shouldn't shift if we ever rename a case.
-    package var auditTag: String {
-        switch self {
-        case .kerberos: return "Negotiate"
-        case .ntlmFallback: return "NTLM"
-        case .ntlmDirect: return "NTLM"
-        }
-    }
 }

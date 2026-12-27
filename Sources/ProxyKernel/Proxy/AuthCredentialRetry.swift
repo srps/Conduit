@@ -161,8 +161,4 @@ package final class AuthCredentialRetry: @unchecked Sendable {
     private func clearOutage(host: String) {
         lock.withLock { _ = outages.removeValue(forKey: host) }
     }
-
-    package func reset() {
-        lock.withLock { outages.removeAll() }
-    }
 }

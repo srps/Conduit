@@ -139,8 +139,6 @@ package struct ProxyHostNames: Hashable, Sendable {
         return false
     }
 
-    package var isEmpty: Bool { names.isEmpty }
-
     static func normalize(_ host: String) -> String {
         var lower = host.lowercased()
         while lower.hasSuffix(".") { lower.removeLast() }
