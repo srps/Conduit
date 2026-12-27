@@ -39,7 +39,7 @@ enum RequestBodySpoolScenarios {
         config.noProxyHosts = []
         config.forceProxyHosts = []
         config.maxBufferedBodyBytes = 1_024
-        config.maxSpooledBodyBytes = 1_048_576
+        config.maxSpooledBodyBytes = bodySize
         config.upstreams = [UpstreamProxy(name: "Counting", host: "127.0.0.1", port: upstream.port, priority: 0)]
         let fixed = config
 
@@ -95,9 +95,22 @@ enum RequestBodySpoolScenarios {
         let restored = await send()
         notes.append("restored: \(restored.split(separator: "\r\n").last.map(String.init) ?? restored)")
 
+        // The decoder can deliver a second head before the first spool finishes.
+        // Its incomplete body must not take or discard the first request's bytes.
+        let overlap = "POST http://\(target)/first HTTP/1.1\r\nHost: \(target)\r\nContent-Length: \(bodySize)\r\n\r\n\(body)"
+            + "POST http://\(target)/next HTTP/1.1\r\nHost: \(target)\r\nContent-Length: 4\r\n\r\nTWO"
+        let first = try await RawHTTPAuditClient.request(group: group, host: "127.0.0.1", port: port, request: overlap)
+
+        // A final chunk can cross the limit just before the decoder emits the next head from the same read.
+        // Leave that next body incomplete. Only the first request can answer, and it must still be a 413 (#428).
+        let tooLarge = "POST http://\(target)/large HTTP/1.1\r\nHost: \(target)\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + "10000\r\n\(body)\r\n1\r\n!\r\n0\r\n\r\n"
+            + "POST http://\(target)/next HTTP/1.1\r\nHost: \(target)\r\nContent-Length: 4\r\n\r\nTWO"
+        let refused = try await RawHTTPAuditClient.request(group: group, host: "127.0.0.1", port: port, request: tooLarge)
+
         await server.stop()
         return ScenarioResult(
-            name: name, clientCount: 3, clientsOpened: 3, clientsWithFirstByte: 2, clientsClosedEarly: 1,
+            name: name, clientCount: 5, clientsOpened: 5, clientsWithFirstByte: 4, clientsClosedEarly: 1,
             totalBytes: 0, durationSeconds: Date().timeIntervalSince(started), aggregateMBps: 0,
             minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [
@@ -110,6 +123,8 @@ enum RequestBodySpoolScenarios {
                           && failure?.detail?.contains("spool directory") == true),
                 .init("restored: the body spools and reaches the upstream whole", restored.hasSuffix(whole)),
                 .init("restored: no further spool failure", spoolFailures().count == 1),
+                .init("overlap: the first request keeps its complete body (#428)", first.contains(whole)),
+                .init("overlap: the next head cannot erase the first request’s spool limit (#428)", refused.hasPrefix("HTTP/1.1 413")),
             ],
             notes: notes
         )

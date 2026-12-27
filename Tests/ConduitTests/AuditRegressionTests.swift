@@ -320,6 +320,43 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertTrue(response.contains("413 Payload Too Large"))
     }
 
+    func testPipelinedHeadCannotResetEarlierRequestSpoolLimit() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        var config = ProxyConfig.testFixture()
+        config.localPort = 0
+        config.socksEnabled = false
+        config.upstreams = []
+        config.maxBufferedBodyBytes = 1
+        config.maxSpooledBodyBytes = 1_024
+
+        let server = LocalProxyServer(
+            logger: DiscardingLogSink(),
+            configProvider: { config },
+            directModeProvider: { (false, .none) },
+            authenticatorProvider: { _ in AuditStaticAuthenticator() },
+            directConnectDetector: DirectConnectDetector(group: group, logger: DiscardingLogSink()),
+            pacRoutingEngine: nil,
+            onConnectionOpened: { _ in },
+            onConnectionClosed: { _ in },
+            onRequestCompleted: { _, _ in }
+        )
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        let port = try XCTUnwrap(server.listeningPort)
+        let response = try await rawHTTPExchange(
+            port: port,
+            request:
+                "POST http://example.com/large HTTP/1.1\r\n" +
+                "Host: example.com\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                "400\r\n\(String(repeating: "x", count: 1_024))\r\n1\r\n!\r\n0\r\n\r\n" +
+                "POST http://example.com/next HTTP/1.1\r\n" +
+                "Host: example.com\r\nContent-Length: 4\r\n\r\nTWO"
+        )
+
+        XCTAssertTrue(response.hasPrefix("HTTP/1.1 413"), "The first request exceeded its own spool limit (#428)")
+    }
+
     private func startSOCKS5Server(
         directMode: Bool,
         config providedConfig: ProxyConfig? = nil,
