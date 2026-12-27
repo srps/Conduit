@@ -113,6 +113,7 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertTrue(state.isShowingOnboarding)
         XCTAssertEqual(try Data(contentsOf: harness.environment.configFile), before)
         XCTAssertTrue(harness.secrets.accounts.isEmpty)
+        XCTAssertTrue(events(state, named: "auth.credential_notice").isEmpty)
         XCTAssertEqual(events(state, named: "auth.credential_store").last?.detail, "operation=save outcome=refused reason=invalid_payload")
         harness.secrets.saveFailure = nil
         XCTAssertTrue(state.finishPasswordSetup(password: "synthetic") { applied += 1 })
@@ -121,6 +122,9 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertFalse(state.isShowingOnboarding)
         XCTAssertEqual(state.credentialManager.savedCredentialStatus(for: state.config), .saved)
         XCTAssertEqual(events(state, named: "auth.credential_store").last?.detail, "operation=save outcome=saved")
+        await harness.settle("the host admitted the credential change") {
+            self.events(state, named: "auth.credential_notice").last?.detail == "attempt=1 outcome=admitted exhausted=false"
+        }
     }
 
     func testKerberosSetupDoesNotRequireASavedPassword() async throws {

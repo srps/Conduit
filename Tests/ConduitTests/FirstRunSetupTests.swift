@@ -271,6 +271,19 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertEqual(setup.step, .localPort)
     }
 
+    func testFailedPreparationDiscardsThePreviousEntryAndHoldsTheSignInStep() {
+        var setup = manualSetup()
+        setup.upstreamHost = "proxy.example.com"
+        setup.continueFromUpstream()
+        setup.authentication = .ntlm
+        setup.username = "synthetic"
+        setup.passwordWasEntered()
+        setup.passwordPreparationFailed()
+        XCTAssertFalse(setup.passwordEntered)
+        XCTAssertEqual(setup.step, .authentication)
+        XCTAssertFalse(setup.problems.isEmpty)
+    }
+
     func testChangingTheUserForgetsThePasswordEnteredForTheLastOne() {
         var setup = manualSetup()
         setup.upstreamHost = "proxy.example.com"

@@ -884,13 +884,29 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The host drops the credential it caches. A notice the host did not admit is owed and sent again on a later snapshot.
     private func notifyCredentialsChanged() {
-        guard !quitFence else { return }
+        owedNotices.credentialsChanged.changed()
+        sendCredentialNoticeIfDue()
+    }
+
+    private func sendCredentialNoticeIfDue() {
+        guard !quitFence, let attempt = owedNotices.credentialsChanged.reserve() else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let admitted = await self.submitNotice(.credentialsChanged)
-            self.owedNotices.credentialsChanged = admitted ? 0 : self.owedNotices.credentialsChanged + 1
+            guard let self, !self.quitFence else { return }
+            let outcome = await self.submitCredentialNotice()
+            let next = self.owedNotices.credentialsChanged.finished(outcome)
+            guard !self.quitFence else { return }
+            self.record(RuntimeEvent(kind: .auth, event: "auth.credential_notice",
+                                     detail: "attempt=\(attempt) outcome=\(outcome.rawValue) exhausted=\(next == .exhausted)"),
+                        level: outcome == .admitted ? .notice : .warning)
+            switch next {
+            case .sendLatest:
+                self.sendCredentialNoticeIfDue()
+            case .exhausted:
+                self.lastErrorMessage = "The running proxy could not refresh its credentials. Restart the proxy to load the change."
+            case .wait:
+                break
+            }
         }
     }
 
@@ -1250,21 +1266,19 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Submits a notice and says whether the host admitted it.
-    private func submitNotice(_ command: ControlRuntimeCommand) async -> Bool {
-        guard let control, let incarnation else { return false }
+    private func submitCredentialNotice() async -> CredentialNotice.Admission {
+        guard let control, let incarnation else { return .refused }
         do {
             let admission = try await control.submit(
-                command, requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
+                .credentialsChanged, requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
                 deadline: .after(RuntimeEditorSession.exchangeBudget, from: .now)
             )
-            if case .rejected = admission { return false }
-            return true
+            if case .rejected = admission { return .refused }
+            return .admitted
         } catch RuntimeClientError.admissionUnknown {
-            // It may have been admitted; a notice is not replayed blindly.
-            return true
+            return .unknown
         } catch {
-            return false
+            return .refused
         }
     }
 
@@ -1389,9 +1403,7 @@ final class AppState: ObservableObject {
         + "Check which modules are running, and start the one you need again."
 
     private func payOwedNotices() {
-        if owedNotices.credentialsChanged > 0, owedNotices.credentialsChanged <= OwedNotices.attempts {
-            notifyCredentialsChanged()
-        }
+        sendCredentialNoticeIfDue()
         if let helperReplaced = owedNotices.preflight, owedNotices.preflightAttempts <= OwedNotices.attempts {
             owedNotices.preflight = nil
             refreshPreflight(helperReplaced: helperReplaced)
@@ -2157,10 +2169,49 @@ private final class FirstSignal: @unchecked Sendable {
     }
 }
 
+/// One cache invalidation out and at most one newer change behind it (#473).
+/// Reserve synchronously so snapshots arriving before the task runs cannot spend the same retry twice.
+enum CredentialNotice {
+    enum Admission: String { case admitted, unknown, refused }
+    enum Next { case wait, sendLatest, exhausted }
+
+    case idle, due(Int), sending(Int), superseded
+
+    mutating func changed() {
+        switch self {
+        case .idle, .due: self = .due(1)
+        case .sending, .superseded: self = .superseded
+        }
+    }
+
+    mutating func reserve() -> Int? {
+        guard case .due(let attempt) = self else { return nil }
+        self = .sending(attempt)
+        return attempt
+    }
+
+    mutating func finished(_ admission: Admission) -> Next {
+        switch self {
+        case .superseded:
+            self = .due(1)
+            return .sendLatest
+        case .sending(let attempt):
+            self = .idle
+            // An unknown admission might have succeeded. Replay only a known refusal.
+            guard admission == .refused else { return .wait }
+            guard attempt <= OwedNotices.attempts else { return .exhausted }
+            self = .due(attempt + 1)
+            return .wait
+        case .idle, .due:
+            preconditionFailure("Finish a credential notice only after reserving it. Overlapping sends lose the latest save (#473).")
+        }
+    }
+}
+
 /// Notices the host did not admit, owed to it. Each is one flag or count, never a queue.
 private struct OwedNotices {
     static let attempts = 3
-    var credentialsChanged = 0
+    var credentialsChanged = CredentialNotice.idle
     var preflight: Bool?
     var preflightAttempts = 0
 }
