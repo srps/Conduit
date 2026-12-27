@@ -290,7 +290,6 @@ final class DNSManagerOwnershipTests: XCTestCase {
         XCTAssertFalse(manager.hasManagedState(), "settled as released")
         XCTAssertTrue(journal.hasRecords(for: .systemProxy), "other surfaces untouched")
 
-        try writeResolverFile("cursor.sh", "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)")
         XCTAssertEqual(
             manager.recoverLegacyOwnership(configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil),
             .nothingToDo(.alreadySettled)

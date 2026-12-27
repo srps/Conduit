@@ -76,7 +76,6 @@ final class KeychainAccessTests: XCTestCase {
         XCTAssertEqual(decoded.username, original.username)
         XCTAssertEqual(decoded.domain, original.domain)
         XCTAssertEqual(decoded.workstation, original.workstation)
-        // SecretBytes is Equatable (constant-time); compares by content.
         XCTAssertEqual(decoded.ntHash, original.ntHash)
     }
 }

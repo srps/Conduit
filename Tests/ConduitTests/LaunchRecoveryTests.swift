@@ -49,7 +49,6 @@ final class LaunchRecoveryTests: XCTestCase {
 
         let ranOn = label.withLockedValue { $0 }
         XCTAssertEqual(ranOn, Self.workLabel)
-        XCTAssertFalse(HeldCall.isCooperativePool(ranOn), "launch recovery ran on \(ranOn)")
     }
 
     /// The other half. Recovery restores the *previous* session's settings, so

@@ -99,8 +99,6 @@ final class SystemProxyManagerTests: XCTestCase {
         let runner = FakeNetworksetupRunner()
         runner.autoProxyEnabled = true
         runner.autoProxyURL = "https://proxy.example.com/proxy.pac"
-        runner.webProxyEnabled = false
-        runner.secureWebProxyEnabled = false
         let manager = SystemProxyManager(journal: makeJournal(), commandRunner: runner.run)
 
         XCTAssertTrue(manager.isApplied(config: config, mode: .pac, endpoints: .configured(config)))
@@ -125,9 +123,6 @@ final class SystemProxyManagerTests: XCTestCase {
 
     func testIsClearedReturnsTrueWhenAllProxiesDisabled() {
         let runner = FakeNetworksetupRunner()
-        runner.webProxyEnabled = false
-        runner.secureWebProxyEnabled = false
-        runner.autoProxyEnabled = false
         let manager = SystemProxyManager(journal: makeJournal(), commandRunner: runner.run)
 
         XCTAssertTrue(manager.isCleared())
@@ -606,8 +601,6 @@ extension SystemProxyManagerTests {
     func testResidueProbeIgnoresDisabledLocalProxySettings() throws {
         let runner = FakeNetworksetupRunner()
         runner.proxyHost = "127.0.0.1"
-        runner.webProxyEnabled = false
-        runner.secureWebProxyEnabled = false
 
         let manager = SystemProxyManager(
             privilegeClient: RecordingPrivilegeClient(),

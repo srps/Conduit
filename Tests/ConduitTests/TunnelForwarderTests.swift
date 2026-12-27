@@ -1223,9 +1223,6 @@ private final class StubAuthenticator: ProxyAuthenticator, @unchecked Sendable {
     func reset() {}
 }
 
-/// Records helper-command invocations without touching `/etc/resolver`. Used by the DNS
-/// override reconciliation regression tests to verify which hostnames were applied / removed.
-
 /// Answers any CONNECT with a `200` and the first greeting in one write, then
 /// the remaining greetings; it never needs the client to speak.
 private final class GreetingConnectProxy: ChannelInboundHandler, @unchecked Sendable {

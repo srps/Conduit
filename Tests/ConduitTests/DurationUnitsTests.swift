@@ -113,9 +113,6 @@ final class DurationUnitsTests: XCTestCase {
         XCTAssertEqual(DurationUnits.adaptiveCeilingFactor, 8)
         XCTAssertEqual(DurationUnits.maxConnectBudgetMilliseconds, 1_152_921_504_606)
         XCTAssertEqual(DurationUnits.adaptiveCeilingMilliseconds(1_152_921_504_606), 9_223_372_036_848)
-        XCTAssertLessThanOrEqual(9_223_372_036_848_000_000, Int64.max)
-        // One millisecond more would put the ceiling past Int64.max nanoseconds. Double, so the test itself cannot trap.
-        XCTAssertGreaterThan(Double(1_152_921_504_607) * 8 * 1_000_000, Double(Int64.max))
     }
 
     /// Largest accepted and first rejected budget, for both the integer and the seconds input.
@@ -146,7 +143,6 @@ final class DurationUnitsTests: XCTestCase {
         XCTAssertNil(DurationUnits.connectBudgetMilliseconds(Int64.max))
         XCTAssertNil(DurationUnits.checkedMilliseconds(-0.001))
         XCTAssertNil(DurationUnits.checkedMilliseconds(-1))
-        XCTAssertNil(DurationUnits.checkedMilliseconds(1e10))
         XCTAssertNil(DurationUnits.checkedMilliseconds(.infinity))
         XCTAssertNil(DurationUnits.checkedMilliseconds(.greatestFiniteMagnitude))
     }

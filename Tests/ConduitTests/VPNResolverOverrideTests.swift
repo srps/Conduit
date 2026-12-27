@@ -228,8 +228,7 @@ final class VPNResolverOverrideControllerTests: XCTestCase {
         XCTAssertEqual(events, [
             "dns.vpn_override_armed service=com.cisco.anyconnect servers=2",
             "dns.vpn_override_published service=com.cisco.anyconnect",
-        ])
-        XCTAssertFalse(events.joined().contains("192.0.2"), "no server address in an event")
+        ], "Override events report the server count without disclosing addresses.")
 
         await controller.pass({ self.inputs() }, pollStatus: false)
         XCTAssertEqual(client.requests.count, 2, "a matching arm sends nothing")

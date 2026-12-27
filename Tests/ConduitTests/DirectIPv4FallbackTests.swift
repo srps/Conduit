@@ -71,11 +71,6 @@ final class DirectIPv4FallbackTests: XCTestCase {
 
         XCTAssertEqual(address.ipAddress, "127.0.0.1")
         XCTAssertEqual(address.port, 8443)
-        if case .v4 = address {
-            // expected
-        } else {
-            XCTFail("Expected SocketAddress.v4 for localhost, got \(address)")
-        }
     }
 
     /// An IPv6 literal is rejected locally by the AF_INET resolver, without

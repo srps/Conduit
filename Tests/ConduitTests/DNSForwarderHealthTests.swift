@@ -608,7 +608,6 @@ final class DNSForwarderHealthTests: XCTestCase {
         config.localPort = 9
         let frozen = config
         var tuning = DNSForwarderTuning()
-        tuning.internalServerPort = defaultInternalPort
         tuning.internalServerEndpoint = { server in
             beforeInternalConnect?()
             return ("127.0.0.1", endpoints[server] ?? defaultInternalPort)

@@ -278,7 +278,6 @@ final class LoggingTests: XCTestCase {
         XCTAssertTrue(LogLevel.info < LogLevel.notice)
         XCTAssertTrue(LogLevel.notice < LogLevel.warning)
         XCTAssertTrue(LogLevel.warning < LogLevel.error)
-        XCTAssertTrue(LogLevel.debug < LogLevel.error)
     }
 
     @MainActor func testLogEntryFormattedContainsAllFields() {
