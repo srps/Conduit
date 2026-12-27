@@ -16,13 +16,14 @@ enum ProbeLeaseScenarios {
 
     private final class AnsweringUpstream: @unchecked Sendable {
         private let plainRequests = NIOLockedValueBox(0)
+        let streamingPeer = NIOLockedValueBox<Channel?>(nil)
         private var channel: Channel?
 
         var port: Int { channel?.localAddress?.port ?? 0 }
         var served: Int { plainRequests.withLockedValue { $0 } }
 
         func start(group: EventLoopGroup) async throws {
-            let plainRequests = self.plainRequests
+            let plainRequests = self.plainRequests, streamingPeer = self.streamingPeer
             channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .childChannelInitializer { channel in
@@ -31,6 +32,7 @@ enum ProbeLeaseScenarios {
                         if requestLine.hasPrefix("CONNECT ") {
                             response = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
                         } else if requestLine.contains("stream.test") {
+                            streamingPeer.withLockedValue { $0 = channel }
                             plainRequests.withLockedValue { $0 += 1 }
                             response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n"
                         } else {
@@ -257,7 +259,12 @@ enum ProbeLeaseScenarios {
         var whileStreaming: [Result<Int, Error>] = []
         for index in 0..<3 { whileStreaming.append(await streaming.get("http://during.test/\(index)")) }
         let servedWhileStreaming = streamer.served
-        streaming.pool.closeAll()
+        // The peer must cut the stream. Closing the pool is a local
+        // retirement and cannot exercise a breaker failure (#432).
+        guard let peer = streamer.streamingPeer.withLockedValue({ $0 }) else {
+            throw ScenarioExecutionError(message: "the streamed probe never reached the upstream")
+        }
+        try await peer.close().get()
         let streamCut: Error?
         do {
             _ = try await stream.get()

@@ -11,7 +11,7 @@ import XCTest
 final class ScriptedUpstream: @unchecked Sendable {
     /// `openStream`: a chunked 200 with one chunk, then nothing, so the response never ends.
     /// `stalledChallenge`: a 407 head that announces a body which never arrives.
-    enum Answer { case ok, status(Int), silent, openStream, stalledChallenge }
+    enum Answer { case ok, status(Int), silent, openStream(@Sendable (Channel) -> Void), stalledChallenge }
 
     private let script: @Sendable (_ connection: Int, _ requestLine: String) -> Answer
     private let connections = NIOLockedValueBox(0)
@@ -39,7 +39,9 @@ final class ScriptedUpstream: @unchecked Sendable {
                     case .status(let code): response = "HTTP/1.1 \(code) Answered\r\nContent-Length: 0\r\n\r\n"
                     case .ok where requestLine.hasPrefix("CONNECT "): response = "HTTP/1.1 200 Connection established\r\n\r\n"
                     case .ok: response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
-                    case .openStream: response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n"
+                    case .openStream(let opened):
+                        opened(channel)
+                        response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n"
                     case .stalledChallenge:
                         response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 64\r\n\r\n"
                     }

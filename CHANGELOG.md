@@ -34,6 +34,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   the log claimed the interface was re-pinned. The next repair that lands
   clears the error (#398).
 
+- An HTTP download without a declared length could appear complete when a
+  connection reset, VPN change, restart or stop cut it short. The client now
+  sees the interruption. Local closures spare the upstream breaker (#432).
+
 ## 0.8.0
 
 This release closes a connection leak that could take the proxy down after a

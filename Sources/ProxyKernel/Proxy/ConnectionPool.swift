@@ -38,6 +38,9 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     case bodyTooLargeForReplay
     case authHandshakeLimitExceeded
     case streamingResponseInterrupted
+    /// The pool or the VPN sweep closed the connection. Once a response
+    /// has started, even a local failure must cut the downstream stream.
+    case exchangeRetired(responseStarted: Bool)
     /// The upstream delivered the whole response, but the client had closed
     /// before its end could be written. A client hang-up, not an upstream
     /// failure.
@@ -82,6 +85,8 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
             return "Too many proxy authentication handshakes are already pending."
         case .streamingResponseInterrupted:
             return "The upstream response stream ended after client response forwarding began."
+        case .exchangeRetired:
+            return "Conduit retired the connection during the HTTP exchange."
         case .clientClosedDuringResponse:
             return "The client closed its connection before the response was complete."
         case .upstreamResponseTimedOut:
@@ -116,7 +121,7 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     }
 
     package static func isLocalNonUpstreamFailure(_ error: Error) -> Bool {
-        isAuthHandshakeLimitExceeded(error) || isPoolExhausted(error) || isVPNTransitionDuringConnect(error)
+        isAuthHandshakeLimitExceeded(error) || isPoolExhausted(error) || isVPNTransitionDuringConnect(error) || isExchangeRetired(error)
             || isConnectionTrackingFull(error) || isIdleConnectionSilent(error) || error as? ConnectionPoolError == .malformedTunnelTarget
             || error as? ConnectionPoolError == .tunnelCoordinatorReleased
     }
@@ -170,11 +175,16 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
         return false
     }
 
-    package static func isStreamingResponseInterrupted(_ error: Error) -> Bool {
-        if case ConnectionPoolError.streamingResponseInterrupted = error {
-            return true
-        }
+    static func isExchangeRetired(_ error: Error) -> Bool {
+        if case ConnectionPoolError.exchangeRetired = error { return true }
         return false
+    }
+
+    package static func isStreamingResponseInterrupted(_ error: Error) -> Bool {
+        switch error as? ConnectionPoolError {
+        case .streamingResponseInterrupted, .exchangeRetired(responseStarted: true): return true
+        default: return false
+        }
     }
 }
 
@@ -239,6 +249,7 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
         var lastUsedAt = Date()
         var isDedicatedTunnel = false
         var hasIdled = false
+        var retiredByPool = false
     }
 
     package let id = UUID()
@@ -276,6 +287,12 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
 
     /// Whether a VPN-transition sweep closed it.
     package var wasRetiredByVPNTransition: Bool { transitionTicket?.isRetired ?? false }
+
+    /// A shutdown or restart need not retire the VPN ticket (#432).
+    fileprivate var retirement: ConnectionPoolError? {
+        if wasRetiredByVPNTransition { return .vpnTransitionDuringConnect }
+        return metadata.withLockedValue { $0.retiredByPool } ? .exchangeRetired(responseStarted: false) : nil
+    }
 
     package init(proxy: UpstreamProxy, channel: Channel) {
         self.proxy = proxy
@@ -886,6 +903,8 @@ package final class ConnectionPool: @unchecked Sendable {
             retireConnectionsLocked(ids: Self.connectionIDsToClose(from: allConnections.values, scope: scope))
         }
         for connection in closing {
+            // Closing can immediately run the response decoder's EOF path.
+            connection.update { $0.retiredByPool = true }
             connection.channel.close(mode: .all, promise: nil)
         }
         return closing.count
@@ -1089,20 +1108,18 @@ package final class ConnectionPool: @unchecked Sendable {
     }
 
     /// An exchange on a connection a VPN-transition sweep closed failed
-    /// because of the sweep: report it as `vpnTransitionDuringConnect`, a
-    /// local failure, so it is neither retried on a fresh upstream
-    /// connection (routing may have gone DIRECT) nor fed to the breaker
-    /// (#148). A client hang-up and a stream interrupted after the response
-    /// began keep their own meaning.
+    /// because of the sweep: report it as a local failure, like a pool
+    /// shutdown, so it is neither retried nor fed to the breaker (#148).
+    /// A started stream still forbids a second status and a client hang-up
+    /// after a complete answer remains its own case (#432).
     private func attributingRetirement<T>(_ exchange: EventLoopFuture<T>, connection: PooledUpstreamConnection) -> EventLoopFuture<T> {
-        exchange.flatMapErrorThrowing { [weak self] error in
-            guard let self,
-                  !ConnectionPoolError.isClientClosedDuringResponse(error),
-                  !ConnectionPoolError.isStreamingResponseInterrupted(error),
-                  connection.wasRetiredByVPNTransition
-            else { throw error }
-            self.logger.log(.info, "Upstream exchange via \(connection.proxy.endpoint) ended by a VPN-transition sweep: \(error.displayDescription)", category: .proxy)
-            throw ConnectionPoolError.vpnTransitionDuringConnect
+        exchange.flatMapErrorThrowing { error in
+            guard !ConnectionPoolError.isClientClosedDuringResponse(error),
+                  let reason = connection.retirement else { throw error }
+            if ConnectionPoolError.isStreamingResponseInterrupted(error) {
+                throw ConnectionPoolError.exchangeRetired(responseStarted: true)
+            }
+            throw reason
         }
     }
 
@@ -2067,7 +2084,15 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !completed, !streamedResponseEnded, closedWhileHeld == nil else { return }
         let part = unwrapInboundIn(data)
+        // The decoder finishes a close-delimited response from inside
+        // channelInactive. Admit a genuine EOF, never a local close (#432).
+        // Check before queueing parts for proxy identity verification.
+        if case .end = part, !context.channel.isActive, let reason = connection.retirement {
+            interrupt(reason)
+            return
+        }
         if heldParts != nil {
             heldParts?.append(part)
             return
@@ -2235,7 +2260,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             eventSink?(ConnectionPool.streamingResponseInterruptedEvent(
                 uri: originalHead.uri,
                 upstream: connection.proxy.endpoint,
-                cause: error
+                cause: connection.retirement ?? error
             ))
             clientChannel?.close(mode: .all, promise: nil)
             failPromises(ConnectionPoolError.streamingResponseInterrupted)
@@ -2383,7 +2408,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         let endRequest: @Sendable () -> Void = {
             self.resetResponseTimeout(context: ctx)
             ctx.writeAndFlush(self.wrapOutboundOut(.end(nil))).whenFailure { error in
-                self.failPromises(error)
+                self.interrupt(error)
                 ctx.close(promise: nil)
             }
         }
@@ -2396,7 +2421,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             case .success:
                 endRequest()
             case .failure(let error):
-                self.failPromises(error)
+                self.interrupt(error)
                 ctx.close(promise: nil)
             }
         }
