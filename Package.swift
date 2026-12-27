@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.4
 import PackageDescription
 
 let nioProducts: [Target.Dependency] = [
@@ -28,10 +28,10 @@ let package = Package(
         .executable(name: "ConduitUpdater", targets: ["ConduitUpdater"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.101.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
         // Only `ConduitUpdater` links it; see `UpdaterContract` for why Sparkle
         // stays out of the app process (#111).
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.1"),
     ],
     targets: [
         .target(
