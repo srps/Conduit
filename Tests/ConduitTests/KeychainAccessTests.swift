@@ -5,9 +5,6 @@ import XCTest
 @testable import PlatformMac
 @testable import ProxyKernel
 
-/// Tests verifying keychain store error handling and credential manager behavior.
-/// Note: Actual keychain operations may require entitlements; these tests
-/// verify error handling and the credential manager logic.
 final class KeychainAccessTests: XCTestCase {
 
     func testKeychainStoreErrorDescriptions() {
@@ -33,35 +30,60 @@ final class KeychainAccessTests: XCTestCase {
         XCTAssertNotNil(error.errorDescription)
     }
 
-    func testCredentialManagerAccountKeyIsUnique() throws {
-        var config1 = ProxyConfig.testFixture()
-        config1.username = "user1"
-        config1.domain = "DOMAIN1"
+    func testReplacementRefusalKeepsLastUsableItem() throws {
+        let account = "synthetic"
+        let item = FakeKeychainItem(account: account)
+        let store = KeychainStore(items: item.items)
+        let original = SecretBytes.repeating(1, count: 16)
+        let replacement = SecretBytes.repeating(2, count: 16)
+        XCTAssertFalse(try store.exists(account: account))
+        try store.save(secret: original, account: account)
+        XCTAssertTrue(try store.exists(account: account))
 
-        var config2 = ProxyConfig.testFixture()
-        config2.username = "user2"
-        config2.domain = "DOMAIN2"
-
-        // CredentialManager now requires an identityProvider closure
-        // for the protocol-required `credentials(for: UpstreamProxy)` /
-        // `setCredentials(_:for:)` methods. The legacy per-config API
-        // (`loadCredentials(for:)`, `hasSavedCredentials(for:)`,
-        // `clear(for:)`) doesn't depend on the closure, so any identity
-        // works for these tests.
-        let identity: CredentialManager.Identity = (domain: "test", username: "test", profileName: "test")
-        let manager = CredentialManager(identityProvider: { identity })
-        // Loading for non-existent accounts should throw
-        XCTAssertThrowsError(try manager.loadCredentials(for: config1))
-        XCTAssertThrowsError(try manager.loadCredentials(for: config2))
+        item.writeFailure = errSecAuthFailed
+        XCTAssertThrowsError(try store.save(secret: replacement, account: account)) { error in
+            XCTAssertEqual(error.credentialReadFailureReason, "denied")
+        }
+        XCTAssertTrue(try store.load(account: account) == original,
+                      "Update the existing Keychain item in place. A refused save must preserve the previous password (#473).")
+        item.writeFailure = nil
+        try store.save(secret: replacement, account: account)
+        XCTAssertTrue(try store.load(account: account) == replacement)
+        XCTAssertEqual(item.addCount, 1, "Only an absent item can be inserted (#473).")
+        XCTAssertEqual(item.deleteCount, 0)
+        try store.delete(account: account)
+        XCTAssertFalse(try store.exists(account: account))
+        XCTAssertEqual(item.deleteCount, 1)
     }
 
-    func testMissingCredentialCheckReturnsFalse() {
-        let identity: CredentialManager.Identity = (domain: "test", username: "test", profileName: "test")
-        let manager = CredentialManager(identityProvider: { identity })
-        var config = ProxyConfig.testFixture()
-        config.username = "nonexistent-test-user-\(UUID().uuidString)"
-        config.domain = "NOSUCHTESTDOMAIN"
-        XCTAssertFalse(manager.hasSavedCredentials(for: config))
+    func testMissingItemInsertionFailureIsReturnedToCaller() throws {
+        let item = FakeKeychainItem(account: "synthetic")
+        let store = KeychainStore(items: item.items)
+        item.writeFailure = errSecDuplicateItem
+        XCTAssertThrowsError(try store.save(secret: .repeating(1, count: 16), account: "synthetic")) { error in
+            guard case KeychainStoreError.unexpectedStatus(errSecDuplicateItem) = error else {
+                return XCTFail("Report an insertion race without deleting or overwriting another writer's item (#473).")
+            }
+        }
+        XCTAssertEqual(item.addCount, 1)
+        XCTAssertEqual(item.deleteCount, 0)
+    }
+
+    func testCredentialManagerScopesSavedItemsToTheFullIdentity() throws {
+        let manager = CredentialManager(identityProvider: { ("", "", "") }, store: InMemorySecretStore())
+        let config = ProxyConfig.testFixture()
+        let original = SecretBytes.repeating(1, count: 16)
+        try manager.saveHash(original, for: config)
+        for field in [\ProxyConfig.username, \.domain, \.profileName] {
+            var other = config
+            other[keyPath: field] += "-other"
+            XCTAssertThrowsError(try manager.loadCredentials(for: other)) { error in
+                guard case CredentialManagerError.missingCredentials = error else {
+                    return XCTFail("Each identity component must select a separate saved item (#473).")
+                }
+            }
+        }
+        XCTAssertTrue(try manager.loadCredentials(for: config).ntHash == original)
     }
 
     func testProxyCredentialsCodableRoundTrip() throws {

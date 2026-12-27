@@ -5,6 +5,7 @@ import ProxyKernel
 import ConduitShared
 import HelperSupport
 import SystemConfiguration
+import Security
 
 package struct FakeUpdatePreflight: UpdatePreflighting {
     package let failure: String?
@@ -1158,6 +1159,75 @@ package final class FakeDNSProbe: @unchecked Sendable {
 }
 
 // MARK: - InMemorySecretStore
+
+/// One synthetic generic password. Check the actual Security dictionaries
+/// at the storage boundary without retaining a query or logging a value.
+final class FakeKeychainItem: @unchecked Sendable {
+    private let lock = NSLock()
+    private let account: String
+    private var value: SecretBytes?
+    private var failure: OSStatus?
+    private var adds = 0
+    private var deletes = 0
+
+    init(account: String) { self.account = account }
+
+    var writeFailure: OSStatus? {
+        get { lock.withLock { failure } }
+        set { lock.withLock { failure = newValue } }
+    }
+
+    var addCount: Int { lock.withLock { adds } }
+    var deleteCount: Int { lock.withLock { deletes } }
+
+    private func matches(_ query: NSDictionary) -> Bool {
+        query[kSecClass] as? String == kSecClassGenericPassword as String
+            && query[kSecAttrService] as? String == "io.github.srps.Conduit"
+            && query[kSecAttrAccount] as? String == account
+    }
+
+    var items: KeychainStore.Items {
+        KeychainStore.Items(
+            update: { [self] query, attributes in
+                lock.withLock {
+                    guard matches(query), (query as NSDictionary).count == 3,
+                          (attributes as NSDictionary).count == 1,
+                          let bytes = (attributes as NSDictionary)[kSecValueData] as? Data else { return errSecParam }
+                    guard value != nil else { return errSecItemNotFound }
+                    if let failure { return failure }
+                    value = SecretBytes(bytes)
+                    return errSecSuccess
+                }
+            },
+            add: { [self] query, _ in
+                lock.withLock {
+                    adds += 1
+                    guard matches(query), (query as NSDictionary)[kSecAttrAccessible] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+                          let bytes = (query as NSDictionary)[kSecValueData] as? Data else { return errSecParam }
+                    if let failure { return failure }
+                    guard value == nil else { return errSecDuplicateItem }
+                    value = SecretBytes(bytes)
+                    return errSecSuccess
+                }
+            },
+            copyMatching: { [self] query, result in
+                lock.withLock {
+                    guard matches(query), let value else { return errSecItemNotFound }
+                    result?.pointee = value.withUnsafeBytes { Data($0) as CFData }
+                    return errSecSuccess
+                }
+            },
+            delete: { [self] query in
+                lock.withLock {
+                    deletes += 1
+                    guard matches(query) else { return errSecParam }
+                    value = nil
+                    return errSecSuccess
+                }
+            }
+        )
+    }
+}
 
 /// A `SecretStore` that forgets on exit, for a host whose credential
 /// controls must not reach the login Keychain. Counts its reads, and can be

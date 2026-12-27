@@ -38,10 +38,30 @@ extension KeychainStoreError: CredentialReadFailureDescribing {
     }
 }
 
-package struct KeychainStore {
-    private let service = "io.github.srps.Conduit"
+package struct KeychainStore: SecretStore {
+    /// Keep every item operation on the same backend. A test of replacement
+    /// must never execute even a lookup or a delete on the login Keychain.
+    struct Items: Sendable {
+        let update: @Sendable (CFDictionary, CFDictionary) -> OSStatus
+        let add: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+        let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+        let delete: @Sendable (CFDictionary) -> OSStatus
+    }
 
-    package init() {}
+    private let items: Items
+
+    package init() {
+        self.init(items: Items(update: SecItemUpdate, add: SecItemAdd, copyMatching: SecItemCopyMatching, delete: SecItemDelete))
+    }
+
+    init(items: Items) { self.items = items }
+
+    private func key(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "io.github.srps.Conduit",
+         kSecAttrAccount as String: account]
+    }
+
     package static var accessibleAttribute: CFString {
         kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     }
@@ -60,24 +80,17 @@ package struct KeychainStore {
     /// The secret is also Keychain-encrypted at rest per
     /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
     package func save(secret: SecretBytes, account: String) throws {
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let status: OSStatus = secret.withUnsafeBytes { buf in
-            let data = Data(buf)
-            let addQuery: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: Self.accessibleAttribute
-            ]
-            return SecItemAdd(addQuery as CFDictionary, nil)
+        let match = key(account)
+        let status: OSStatus = secret.withUnsafeBytes { bytes in
+            let data = Data(bytes)
+            // Replace only the payload, preserving the existing item's access
+            // controls. Never delete a usable value to make room for a new one.
+            let update = items.update(match as CFDictionary, [kSecValueData: data] as CFDictionary)
+            guard update == errSecItemNotFound else { return update }
+            var newItem = match
+            newItem[kSecValueData as String] = data
+            newItem[kSecAttrAccessible as String] = Self.accessibleAttribute
+            return items.add(newItem as CFDictionary, nil)
         }
 
         guard status == errSecSuccess else {
@@ -90,16 +103,11 @@ package struct KeychainStore {
     /// data immediately; the intermediate `Data` (produced by
     /// `SecItemCopyMatching`) is released at the end of this method.
     package func load(account: String) throws -> SecretBytes? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-
+        var query = key(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = items.copyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
             return nil
         }
@@ -113,14 +121,9 @@ package struct KeychainStore {
     }
 
     package func exists(account: String) throws -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        var query = key(account)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let status = items.copyMatching(query as CFDictionary, nil)
         if status == errSecItemNotFound {
             return false
         }
@@ -131,13 +134,7 @@ package struct KeychainStore {
     }
 
     package func delete(account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-
-        let status = SecItemDelete(query as CFDictionary)
+        let status = items.delete(key(account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainStoreError.unexpectedStatus(status)
         }
@@ -154,5 +151,3 @@ package protocol SecretStore: Sendable {
     func exists(account: String) throws -> Bool
     func delete(account: String) throws
 }
-
-extension KeychainStore: SecretStore {}
