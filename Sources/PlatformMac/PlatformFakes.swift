@@ -588,8 +588,13 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
             }
             try content.write(to: resolverDirectory.appendingPathComponent(values[0]), atomically: true, encoding: .utf8)
         case .removeDNS:
-            guard let domain = values.first else { return }
-            try? FileManager.default.removeItem(at: resolverDirectory.appendingPathComponent(domain))
+            guard let domain = values.first, HelperInputValidator.validateDomain(domain) else {
+                throw PrivilegeClientError.executionFailed("removeDNS requires a valid domain")
+            }
+            if unlink(resolverDirectory.appendingPathComponent(domain).path) != 0 {
+                let code = errno
+                if code != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+            }
         case .startDNSRelay:
             let target = values.first.flatMap { Int($0) }
             if let target { _ = vpnDNSRelay.start(targetPort: target) }

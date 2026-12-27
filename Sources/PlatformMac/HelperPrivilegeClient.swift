@@ -237,6 +237,7 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let socketPath: String
     private let binaryPath: String
+    private let resolverDirectory: String
     private let transactionMilliseconds: Int
 
     // A refusal — either kind — returns on the first reply. There is no
@@ -270,12 +271,14 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
     package init(
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
         socketPath: String = HelperConstants.socketPath,
+        resolverDirectory: String = "/etc/resolver",
         fallback: AppleScriptPrivilegeClient = AppleScriptPrivilegeClient(),
         transactionMilliseconds: Int = HelperTransactionBudget.clientMilliseconds,
         binaryPath: String = HelperConstants.binaryInstallPath
     ) {
         self.eventSink = eventSink
         self.socketPath = socketPath
+        self.resolverDirectory = resolverDirectory
         self.binaryPath = binaryPath
         self.fallback = fallback
         self.transactionMilliseconds = transactionMilliseconds
@@ -401,6 +404,14 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
                     // prompt only to fail identically, so this is a real
                     // error, not a reachability problem.
                     throw PrivilegeClientError.executionFailed(response.errorMessage ?? "Command failed")
+                }
+                // Older helpers acknowledged a failed removal. Require actual
+                // absence before releasing ownership, with no fallback prompt (#444).
+                if command == .removeDNS, let domain = values.first {
+                    var info = stat()
+                    guard lstat("\(resolverDirectory)/\(domain)", &info) != 0, errno == ENOENT else {
+                        throw PrivilegeClientError.executionFailed("Could not confirm removal of the resolver for \(domain).")
+                    }
                 }
             } catch {
                 // One catch, deliberately, and not two. There used to be a

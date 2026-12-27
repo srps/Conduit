@@ -45,7 +45,8 @@ package final class TunnelResolverManager: TunnelResolverApplying, @unchecked Se
         await work.run { [self] in applyAllNow(hostnames: hostnames, listenIP: listenIP) }
     }
 
-    package func removeAll(hostnames: [String]) async {
+    @discardableResult
+    package func removeAll(hostnames: [String]) async -> [String] {
         await work.run { [self] in removeAllNow(hostnames: hostnames) }
     }
 
@@ -68,14 +69,17 @@ package final class TunnelResolverManager: TunnelResolverApplying, @unchecked Se
         return (succeeded, failed)
     }
 
-    private func removeAllNow(hostnames: [String]) {
+    private func removeAllNow(hostnames: [String]) -> [String] {
+        var failed: [String] = []
         for hostname in hostnames {
             do {
                 try remove(hostname: hostname)
             } catch {
+                failed.append(hostname)
                 logger.log(.warning, "Tunnel DNS: failed to remove resolver for \(hostname): \(error.localizedDescription)", category: .tunnel)
             }
         }
+        return failed
     }
 
     private func cleanupStaleNow(activeHostnames: Set<String>) {
