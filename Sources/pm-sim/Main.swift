@@ -107,6 +107,7 @@ enum PMSim {
               tunnel-remote-host-refused  Tunnels: a proxied tunnel whose remote host is not a host is refused alone, blocking nothing else
               audit-expect-trailers   Audit: Expect: 100-continue answered, trailers passed through
               dns-doh-blocked         DNS: internal server dead + DoH answering 404 still answers the client
+              dns-doh-slow-peer       DNS: a stalled DoH provider cannot hold a valid answer until its own timeout
               dns-doh-upstream-407    DNS: DoH never reaches a 407-answering upstream directly; a proxy challenge is refused, never handed to macOS (0045)
               dns-upstream-spoof      DNS: wrong-ID and QR-clear replies are dropped, never answered or cached
               dns-internal-unreachable-falls-back  DNS: a split-DNS name whose server is silent resolves through DoH
@@ -356,6 +357,7 @@ enum PMSim {
         "tunnel-remote-host-refused",
         "audit-expect-trailers",
         "dns-doh-blocked",
+        "dns-doh-slow-peer",
         "dns-doh-upstream-407",
         "dns-upstream-spoof",
         "dns-internal-unreachable-falls-back",
@@ -615,6 +617,8 @@ enum PMSim {
             return [try await AuditScenarios.expectContinueAndTrailers(verbose: verbose)]
         case "dns-doh-blocked":
             return [try await DNSResolverScenarios.dohBlockedStillAnswers(verbose: verbose)]
+        case "dns-doh-slow-peer":
+            return [try await DNSHealthScenarios.dohSlowPeer(verbose: verbose)]
         case "dns-doh-upstream-407":
             return [try await DoHProxyAuthScenarios.upstreamChallengeNeverReached(verbose: verbose)]
         case "dns-upstream-spoof":

@@ -206,6 +206,49 @@ enum DNSHealthScenarios {
         )
     }
 
+    /// One provider receives the questions but never replies. A drain that waits for every fetch would keep the
+    /// valid answers until the DoH request timeout (#543). Ask distinct names so the cache cannot hide the race.
+    @RuntimeActor
+    static func dohSlowPeer(verbose: Bool) async throws -> ScenarioResult {
+        let start = Date()
+        let group = MultiThreadedEventLoopGroup.singleton
+        let silent = FakeAnsweringDoHProvider(group: group, ip: internalIP)
+        let answering = FakeAnsweringDoHProvider(group: group, ip: publicIP)
+        silent.holdResponses(true)
+        for provider in [silent, answering] {
+            ScenarioCleanup.register { await provider.stop() }
+            try await provider.start()
+        }
+        var config = ProxyConfig.testFixture()
+        config.dnsEntries = []
+        config.upstreams = []
+        config.dohProviders = [silent, answering].map { "http://127.0.0.1:\($0.port)/dns-query" }
+        let fixed = config
+        let forwarder = LocalDNSForwarder(
+            group: group, logger: ConsoleLogSink(minLevel: verbose ? .debug : .warning),
+            configProvider: { fixed }, doHRoute: { .directOnly })
+        ScenarioCleanup.register { await forwarder.stop() }
+        try await forwarder.start(host: "127.0.0.1", port: 0)
+
+        let queries = (0..<4).map { DNSWireFormat.buildQuery(domain: "drain-\($0).example", txID: UInt16($0)) }
+        let began = ContinuousClock.now
+        let replies = try await DNSBurstClient.ask(queries, port: forwarder.listeningPort ?? 0, group: group)
+        let elapsed = began.duration(to: .now)
+        let held = silent.requests(naming: "drain-")
+        let answered = queries.filter { query in
+            replies.contains { DNSWireFormat.isResponse($0, to: query) && DNSWireFormat.firstIPv4Answer(in: $0)?.ip == publicIP }
+        }.count
+        return result(
+            name: "dnsDoHSlowPeer", start: start, notes: ["silent requests=\(held), matching answers=\(answered), elapsed=\(elapsed)"],
+            clients: queries.count, answered: answered,
+            assertions: [
+                .init("the race reached the silent provider on loopback", held > 0),
+                .init("each client got its own answer from the responding provider", answered == queries.count),
+                .init("cancel stalled peers before the four-second DoH timeout (#543)", elapsed < .seconds(2)),
+            ]
+        )
+    }
+
     /// `pm-sim dns-no-split-entries` (#296). With the only entry disabled,
     /// a public name is answered by DoH and the internal server, which also
     /// sits on the default internal port, receives nothing.
