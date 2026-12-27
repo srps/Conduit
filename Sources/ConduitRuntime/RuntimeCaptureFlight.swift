@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import ProxyKernel
 
 /// A frozen, pure projection of one collection: the owner takes its input in the owner turn whose snapshot named the revision and total,

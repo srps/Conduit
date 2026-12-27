@@ -303,7 +303,6 @@ final class RuntimeObserver {
                 presentation.rowsUnavailable(kind, knownTotal: nil)
                 return failed(kind, "the \(kind.rawValue) list is larger than one complete capture may hold")
             case .inconsistent:
-                presentation.rowsNotCurrent(kind)
                 return failed(kind, "the \(kind.rawValue) pages did not form one revision")
             }
         }

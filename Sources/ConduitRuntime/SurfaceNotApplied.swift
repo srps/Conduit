@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import ProxyKernel
 
 /// Why a managed system setting the runtime wrote did not land, as `platform.surface_not_applied` names it.

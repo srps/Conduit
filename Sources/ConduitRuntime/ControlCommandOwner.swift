@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import ProxyKernel
 
 /// The owner's synchronous answer to one command. The owner records its own fence here, and it starts no

@@ -58,8 +58,4 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .advanced: return "wrench.and.screwdriver"
         }
     }
-
-    var isConfigureSection: Bool {
-        Self.configureSections.contains(self)
-    }
 }

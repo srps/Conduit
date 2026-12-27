@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 /// How `RuntimeHost.settleStoppedEffects` ended. Only `.settled` says that the work the stopped host still ran, its

@@ -67,12 +67,10 @@ struct RuntimeAliasTable {
         self.limits = limits
     }
 
-    /// The number of aliases held, across every partition.
     var count: Int {
         aliases.count
     }
 
-    /// The bytes every partition charges, together.
     var bytesTotal: Int {
         bytes.values.reduce(0, +)
     }

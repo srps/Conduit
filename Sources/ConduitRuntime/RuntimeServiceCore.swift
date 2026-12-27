@@ -345,12 +345,6 @@ final class RuntimeServiceCore {
         return .finished(entry.outcome)
     }
 
-    /// The owner's safe snapshot, when it belongs to this incarnation.
-    func currentSnapshot() -> ControlRuntimeSnapshot? {
-        guard let snapshot = owner.snapshot() else { return nil }
-        return snapshot.stamp.incarnation == incarnation ? snapshot : nil
-    }
-
     // MARK: - Observation
 
     /// The owner reports that its safe state changed. It runs in the owner's turn. The state is captured once and offered to the slot,
@@ -694,8 +688,6 @@ final class RuntimeServiceCore {
     var outcomeCount: Int { outcomes.count }
     var observedHighWater: Int { observation.highWater }
     var observedFirstRetained: Int { observation.firstRetained }
-    var controlFloor: Int { observation.controlFloor }
-    var isObservationExhausted: Bool { observation.exhausted }
     /// The collection ledger's held state for one kind: its proofs, the row sets still physically held, and the retained bytes of all kinds.
     func collectionRetention(_ kind: ControlCollectionKind) -> (proofs: Int, rowSets: Int, retainedBytes: Int) {
         (collections.proofCount(kind), collections.retainedRowSetCount(kind), collections.retainedRowBytes)

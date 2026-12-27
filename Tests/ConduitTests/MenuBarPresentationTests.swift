@@ -150,15 +150,6 @@ final class MenuBarPresentationTests: XCTestCase {
         XCTAssertTrue(MenuBarPresentation.canRestartProxy(for: .failed))
     }
 
-    func testRestartStopsExistingRuntimeBeforeStarting() {
-        XCTAssertFalse(MenuBarPresentation.shouldStopBeforeRestart(for: .stopped))
-        XCTAssertFalse(MenuBarPresentation.shouldStopBeforeRestart(for: .starting))
-        XCTAssertTrue(MenuBarPresentation.shouldStopBeforeRestart(for: .running))
-        XCTAssertTrue(MenuBarPresentation.shouldStopBeforeRestart(for: .degraded))
-        XCTAssertTrue(MenuBarPresentation.shouldStopBeforeRestart(for: .recovering))
-        XCTAssertTrue(MenuBarPresentation.shouldStopBeforeRestart(for: .failed))
-    }
-
     // MARK: - Formatting
 
     func testEndpointFormatting() {

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The one parked wait a subscriber may hold. Its token names the registration exactly, so a stale cleanup cannot remove a newer one.
 struct RuntimeParkedWaiter {
@@ -65,7 +64,6 @@ struct RuntimeSubscriptionTable {
 
     /// Commits a cursor that a peek produced, once its frame has been delivered. A subscriber that has left is not revived.
     mutating func commit(_ subscriber: Int, _ cursor: RuntimeSubscriberCursor) {
-        guard records[subscriber] != nil else { return }
         records[subscriber]?.cursor = cursor
     }
 

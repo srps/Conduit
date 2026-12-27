@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 
 /// The one shipping control-service profile of the in-process app (decisions 0030, 0034 and 0038): the bounds its host's service enforces,
 /// the frame cap its framed client decodes under, and the cap on the budget one request may carry.

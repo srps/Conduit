@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 
 /// One retained position of the event ring. A gap reserves a position and carries no event, so a
 /// replay that reaches it ends with a resync and never fabricates a wire event.
