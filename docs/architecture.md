@@ -148,6 +148,7 @@ graph TD
 
     PMDns --> Kernel
     PMCtl --> Shared
+    PMVPN --> Shared
     PMVPN --> Kernel
     PMVPN --> Platform
     PMVPN --> SwiftNIO
@@ -186,7 +187,7 @@ graph TD
 | `pm-tunnel`            | ✓           | ✓         | —        | —           | —             | —             | —                  | — | —    |
 | `pm-dns`               | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
 | `pmctl`                | —           | —         | —        | —           | ✓             | —             | —                  | — | —    |
-| `pm-vpn-check`         | ✓           | —         | —        | ✓           | —             | —             | —                  | — | ✓    |
+| `pm-vpn-check`         | ✓           | —         | —        | ✓           | ✓             | —             | —                  | — | ✓    |
 | `pm-auth-check`        | —           | —         | —        | —           | —             | —             | —                  | — | —    |
 | `pm-tls-check`         | —           | —         | —        | ✓           | —             | —             | —                  | — | —    |
 | `ConduitHelper`        | ✓           | —         | —        | —           | ✓             | —             | —                  | — | —    |
