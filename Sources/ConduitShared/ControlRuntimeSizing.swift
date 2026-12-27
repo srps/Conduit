@@ -244,12 +244,6 @@ extension ControlLifecycleEvent {
 
 // MARK: - Snapshot
 
-extension ControlBaseline {
-    package func measure(into budget: inout ControlFrameBudget) throws {
-        try snapshot.measure(into: &budget)
-    }
-}
-
 extension ControlRuntimeSnapshot {
     /// The scalar text of a snapshot. Its counts, enums and timestamps are fixed width.
     package func measure(into budget: inout ControlFrameBudget) throws {

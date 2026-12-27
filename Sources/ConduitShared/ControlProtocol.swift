@@ -352,7 +352,6 @@ public struct ControlRuntimeEvent: Codable, Sendable, Equatable {
         kind = try container.decode(String.self, forKey: .kind)
         event = try container.decode(String.self, forKey: .event)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
-        typed = nil
         if container.contains(.typed) {
             let value = try container.decode(ControlTypedRuntimeEvent.self, forKey: .typed)
             guard !Self.disagrees(value, kind: kind, event: event, detail: detail) else {

@@ -101,10 +101,6 @@ package struct ControlRuntimeRequest: Sendable, Equatable {
         self.budget = budget
         self.call = call
     }
-
-    package var kind: ControlRuntimeRequestKind {
-        call.kind
-    }
 }
 
 /// The response discriminators the v2 wire defines.
