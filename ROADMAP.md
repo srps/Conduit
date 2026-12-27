@@ -20,16 +20,13 @@ with remaining validation called out separately. An item needs a pillar fit.
 See also [Product Pillars](./CONTRIBUTING.md#product-pillars), [`AGENTS.md`](./AGENTS.md),
 and [`docs/STYLE.md`](./docs/STYLE.md).
 
-## Current (2026-12-14)
+## Current release
 
-[0.7.0](https://github.com/srps/Conduit/releases/tag/v0.7.0) is the latest
-release. It brought level-triggered VPN detection (decisions 0047 and 0048,
-modelled in [`formal/vpn-detection/`](./formal/vpn-detection/)), split DNS that
-follows the resolvers a VPN pushes (0044), the full-tunnel default-resolver
-override (0049), the network-resolver fallback (0050), upstream proxy names
-resolved through the tunnel (0051), no DoH route through the upstream (0052),
-trusted networks (0058) and the first loop-confined channel handler (0056).
-0.6.2 and 0.6.1 are summarized in [`CHANGELOG.md`](./CHANGELOG.md).
+[0.8.1](./CHANGELOG.md#081) follows [0.8.0](./CHANGELOG.md#080) with
+fixes to HTTP transfers, DNS recovery, credential updates and memory use.
+The [verification log](./formal/CHANGELOG.md) records the VPN checks and
+the boundary between the formal models and the Swift lifecycle tests.
+For the latest published build, see [Releases](https://github.com/srps/Conduit/releases/latest).
 
 Owner acceptance is a separate lane. Do not add happy-path tests merely to
 declare these items closed:
