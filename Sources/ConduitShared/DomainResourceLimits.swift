@@ -8,16 +8,6 @@ import Foundation
 // and disabled entries count. The stricter grammars (`DomainNameSyntax`, `IPAddressSyntax`,
 // `ProxyBypassSyntax`) still apply on top of these.
 
-/// What one ceiling counts.
-package enum DomainResourceMeasure: Sendable, Equatable {
-    /// The elements of one array.
-    case entries
-    /// The decoded UTF-8 bytes of one string.
-    case utf8Bytes
-    /// The JSON bytes of a list of strings, measured as `ProxyBypassSyntax` measures a bypass list.
-    case encodedBytes
-}
-
 /// The approved ceilings. Each name is the value the decision records select.
 package enum DomainResourceLimits {
     package static let upstreams = 32
@@ -113,25 +103,6 @@ package enum DomainResourceField: CaseIterable, Sendable, Equatable {
         case .pacURL, .checkURL, .dohProvider, .browserTestURL: DomainResourceLimits.urlText
         case .token: DomainResourceLimits.token
         case .noProxyList: DomainResourceLimits.noProxyList
-        }
-    }
-
-    package var measure: DomainResourceMeasure {
-        switch self {
-        case .upstreams, .tunnelDefinitions, .dnsEntries, .dnsServers, .interceptRules, .allowedClients,
-             .forceProxyHosts, .noProxyHosts, .dohProviders,
-             .trustedNetworks, .trustedNetworkServers, .trustedNetworkDomains, .trustedNetworkProbePins,
-             .dismissedNetworks, .dismissedNetworkServers, .dismissedNetworkDomains:
-            .entries
-        case .profileName, .upstreamName, .tunnelLabel, .trustedNetworkName, .authUsername, .authDomain, .authWorkstation,
-             .auditLogPath, .proxyHost, .upstreamHost, .tunnelRemoteHost, .dnsDomain, .dnsServer,
-             .trustedNetworkServer, .trustedNetworkDomain, .trustedNetworkProbeHost, .trustedNetworkProbePin,
-             .dismissedNetworkServer, .dismissedNetworkDomain,
-             .interceptAddress, .transparentProxyIP, .allowedClient, .forceProxyPattern, .noProxyPattern,
-             .interceptPattern, .pacURL, .checkURL, .dohProvider, .browserTestURL, .token:
-            .utf8Bytes
-        case .noProxyList:
-            .encodedBytes
         }
     }
 
