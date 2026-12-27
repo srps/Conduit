@@ -1,7 +1,7 @@
 # 0068: Pull requests start from main's build
 
 - Date: 2026-12-27
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-27, [#427](https://github.com/srps/Conduit/pull/427))
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
