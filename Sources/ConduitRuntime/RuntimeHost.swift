@@ -170,6 +170,9 @@ package final class RuntimeHost {
     private var environmentRepairRetry: Task<Void, Never>?
     private var environmentDriftTimer: Task<Void, Never>?
     private let environmentDriftInterval: Duration
+    private let memoryCheckSchedule: MemoryCheckSchedule
+    private var memoryGrowthCheck = MemoryGrowthCheck()
+    private var memoryCheckTimer: Task<Void, Never>?
     /// A failed re-apply of the system proxy or the environment, reported and retried through the drift passes (#194, narrow).
     private(set) lazy var reapplyRetry: ConfigReapplyRetry = {
         let retry = ConfigReapplyRetry(schedule: reapplyRetrySchedule) { [weak self] event, level in
@@ -394,6 +397,7 @@ package final class RuntimeHost {
         effects: RuntimeHostEffects,
         networkLocationLimits: NetworkLocationLimits = .init(),
         environmentDriftInterval: Duration = .seconds(300),
+        memoryCheck: MemoryCheckSchedule = .standard,
         reapplyRetrySchedule: ConfigReapplyRetry.Schedule = .standard,
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
@@ -430,6 +434,7 @@ package final class RuntimeHost {
             effects: effects,
             networkLocationLimits: networkLocationLimits,
             environmentDriftInterval: environmentDriftInterval,
+            memoryCheck: memoryCheck,
             reapplyRetrySchedule: reapplyRetrySchedule,
             splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
             networkPathSettle: networkPathSettle,
@@ -464,6 +469,7 @@ package final class RuntimeHost {
         effects: RuntimeHostEffects,
         networkLocationLimits: NetworkLocationLimits = .init(),
         environmentDriftInterval: Duration = .seconds(300),
+        memoryCheck: MemoryCheckSchedule = .standard,
         reapplyRetrySchedule: ConfigReapplyRetry.Schedule = .standard,
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
@@ -476,6 +482,7 @@ package final class RuntimeHost {
         self.dnsProbe = effects.dnsProbe
         self.relayRecheckPause = effects.relayRecheckPause
         self.environmentDriftInterval = environmentDriftInterval
+        self.memoryCheckSchedule = memoryCheck
         self.dnsHealthProbeInterval = dnsHealthProbeInterval
         self.reapplyRetrySchedule = reapplyRetrySchedule
         self.networkPathObserver = effects.networkPath
@@ -723,6 +730,7 @@ package final class RuntimeHost {
         startLocationObserver()
         startWakeObserver()
         startEnvironmentDriftTimer()
+        startMemoryCheckTimer()
     }
 
     /// The connection audit sink the orchestrator records each closed connection to, the composition's only one: off (the default) is the
@@ -1691,6 +1699,34 @@ package final class RuntimeHost {
                 guard let self else { return }
                 self.scheduleEnvironmentDriftPass(trigger: .timer)
             }
+        }
+    }
+
+    /// One task for the host's lifetime, as the drift timer.
+    private func startMemoryCheckTimer() {
+        let interval = memoryCheckSchedule.interval
+        memoryCheckTimer = Task { [weak self] in
+            while true {
+                do { try await Task.sleep(for: interval) }
+                catch { return }
+                guard let self else { return }
+                self.checkMemory()
+            }
+        }
+    }
+
+    private func checkMemory() {
+        guard let event = memoryGrowthCheck.record(
+            Result { try memoryCheckSchedule.read() }, uptime: Date().timeIntervalSince(startedAt)) else { return }
+        orchestrator.eventLog.append(event)
+        let detail = event.detail ?? ""
+        switch event.event {
+        case "observability.memory_grew":
+            logger.log(.warning, "Conduit's memory use has grown well past its level after launch (\(detail)). Quitting and reopening it clears this; please report it with a diagnostics bundle.", category: .general)
+        case "observability.memory_unreadable":
+            logger.log(.warning, "Conduit could not read its own memory use (\(detail)).", category: .general)
+        default:
+            logger.log(.debug, "Memory check: \(detail)", category: .general)
         }
     }
 

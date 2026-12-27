@@ -278,13 +278,24 @@ enum RuntimeHostEffectsScenario {
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home)
+                effects: effects(fakes, home: home),
+                memoryCheck: .scripted(footprintsMB: [40, 95])
             )
         } catch {
             notes.append("workflow host did not open: \(error.localizedDescription)")
             check("the workflow host opened over the saved configuration", false)
             return Shutdown(quiesced: true, assertions: assertions, notes: notes, pinnedHost: nil)
         }
+        // The scripted readings end in a failure, which is reported once, so no later check adds an event or a log line.
+        let memoryEvents = ["observability.memory_checked", "observability.memory_grew", "observability.memory_unreadable"]
+        var recordedMemory: [String] = []
+        let memoryDeadline = ContinuousClock.now.advanced(by: .seconds(20))
+        repeat {
+            try? await Task.sleep(for: .milliseconds(20))
+            recordedMemory = ((try? recordedEvents(in: environment.eventsFile)) ?? []).map(\.event).filter(memoryEvents.contains)
+        } while recordedMemory.count < memoryEvents.count && ContinuousClock.now < memoryDeadline
+        check("the host records a memory reading, its growth and a failed read", recordedMemory == memoryEvents)
+
         let applied = host.status().profileName
 
         // An invalid runtime file is refused. Nothing is written, and the applied view stays where it was.
