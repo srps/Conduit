@@ -252,12 +252,16 @@ final class AppStateActivationParityTests: XCTestCase {
 
     private static let refusing = HelperToolPrivilegeClient.Status.callerNotAccepted(message: "caller identity is not the pinned one")
 
-    /// Starts the proxy with the VPN up and the entry file written, the observers running.
+    /// Starts the proxy with the VPN up and the entry file written, the observers running. The preflight the app sends once its Start ends
+    /// has ended too: one still out would read whatever helper state the scenario sets next.
     private func startWithTheTunnelUp(_ state: AppState, _ harness: AppStateHarness) async {
         await startProxy(state, harness)
         await observersRun(harness)
         harness.vpn.emit(.connected)
         await harness.settle("the entry file is written") { harness.machine.resolverFile(for: "corp.example") != nil }
+        await harness.settle("the Start and its preflight ended") {
+            state.editor?.ledger.ownCommands.isEmpty == true && !state.preflightInFlight
+        }
     }
 
     /// #165, as reported: the helper refuses this build, so the removal on a VPN drop fails and the entry file stays with the tunnel down.
@@ -400,7 +404,9 @@ final class AppStateActivationParityTests: XCTestCase {
         await harness.settle("the recheck reads the helper answering and the retry removes the file") {
             harness.machine.resolverFile(for: "corp.example") == nil
         }
-        XCTAssertTrue(hostEvents(harness, "platform.split_dns_retry").last?.contains("trigger=helper_available") == true)
+        await harness.settle("the retry is recorded as the recheck's") {
+            self.hostEvents(harness, "platform.split_dns_retry").last?.contains("trigger=helper_available") == true
+        }
     }
 
     /// A check left sleeping on a long back-off from an earlier episode does not delay a new one: after a VPN flip settles the repair, a
@@ -441,7 +447,9 @@ final class AppStateActivationParityTests: XCTestCase {
         await harness.settle("a fresh check finds the helper within a few intervals") {
             harness.machine.resolverFile(for: "corp.example") == nil
         }
-        XCTAssertTrue(hostEvents(harness, "platform.split_dns_retry").last?.contains("trigger=helper_check") == true)
+        await harness.settle("the retry is recorded as the check's") {
+            self.hostEvents(harness, "platform.split_dns_retry").last?.contains("trigger=helper_check") == true
+        }
     }
 
     /// A PAC application the location store refused while the helper was outdated is repaired once a preflight finds the helper installed,
@@ -476,7 +484,7 @@ final class AppStateActivationParityTests: XCTestCase {
         state.refreshPreflight()
         await harness.settle("the installed helper repairs PAC") { appliedPACURL()?.contains(":\(pacPort)") == true }
         XCTAssertEqual(state.runtime.bindings, bindings, "nothing restarted")
-        XCTAssertFalse(hostEvents(harness, "platform.location_reconcile").isEmpty)
+        await harness.settle("the repair is recorded") { !self.hostEvents(harness, "platform.location_reconcile").isEmpty }
     }
 
     /// A listen-host commit while the proxy and DNS run replaces the HTTP listener and leaves the DNS forwarder where the resolver files and
@@ -544,11 +552,18 @@ final class AppStateActivationParityTests: XCTestCase {
                 harness.vpn.emit(report)
             }
             let wanted = last == .connected
-            await harness.settle("the entry file follows the burst's last report") {
-                (harness.machine.resolverFile(for: "corp.example") != nil) == wanted
+            // The burst passes through the wanted state on its way, so the state has to last. An earlier report landing after the last one
+            // would leave the other state for good.
+            var heldSince: ContinuousClock.Instant?
+            await harness.settle("the entry file follows the burst's last report and stays") {
+                guard (harness.machine.resolverFile(for: "corp.example") != nil) == wanted else {
+                    heldSince = nil
+                    return false
+                }
+                let since = heldSince ?? .now
+                heldSince = since
+                return since.duration(to: .now) >= .milliseconds(200)
             }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(harness.machine.resolverFile(for: "corp.example") != nil, wanted, "no earlier report of the burst lands after it")
         }
     }
 
@@ -625,7 +640,8 @@ final class AppStateActivationParityTests: XCTestCase {
         await harness.settle("the proxy stopped") { state.runtime.runtimeStatus.state == .stopped }
         await harness.settle("the DNS Stop reached the host and ran") { state.runtime.dnsRunState == .stopped }
         XCTAssertFalse(state.logStore.exportDiagnosticLog().contains("stop dropped"), "no Stop was dropped by the ordinary cap")
-        XCTAssertFalse(try harness.savedConfig.dnsForwarderEnabled, "the DNS Stop saved its disable")
+        // The Stop saves its disable after DNS has stopped.
+        await harness.settle("the DNS Stop saved its disable") { (try? harness.savedConfig.dnsForwarderEnabled) == false }
     }
 
     /// An edit another writer made to the file refuses the next save (decision 0027): nothing is overwritten and a reload is offered. The

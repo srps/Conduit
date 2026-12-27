@@ -191,7 +191,9 @@ final class AppStateHarness {
         return state
     }
 
-    /// Polls until `condition` holds, for edges the app observes asynchronously through its stream.
+    /// Polls until `condition` first holds, for edges the app observes asynchronously through its stream. It returns in that same turn, so
+    /// the scenario goes on before anything else runs on the main actor. A scenario that needs the state to last says so itself.
+    /// `timeoutMilliseconds` counts 1 ms sleeps, which take longer on a loaded machine.
     func settle(
         _ what: String,
         timeoutMilliseconds: Int = 5_000,
@@ -199,7 +201,8 @@ final class AppStateHarness {
         line: UInt = #line,
         until condition: @MainActor () -> Bool
     ) async {
-        for _ in 0..<timeoutMilliseconds where !condition() {
+        for _ in 0..<timeoutMilliseconds {
+            if condition() { return }
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
         XCTAssertTrue(condition(), "timed out waiting until \(what)", file: file, line: line)
@@ -418,6 +421,32 @@ final class AppStateHarnessTests: XCTestCase {
     private var wifi: FakeMachine.Service { harness.machine.service("Wi-Fi") }
 
     // MARK: Opening
+
+    /// The harness's wait stops at the first success: checking on holds the main actor, so the updates a scenario waits for next cannot
+    /// arrive, and each check may read a file.
+    func testSettleChecksNoMoreOnceItsConditionHolds() async throws {
+        let harness = try makeHarness()
+        for heldFrom in [1, 3] {
+            var checks = 0
+            await harness.settle("check \(heldFrom) succeeds") {
+                checks += 1
+                return checks >= heldFrom
+            }
+            XCTAssertEqual(checks, heldFrom, "settle went on checking after its condition held")
+        }
+    }
+
+    /// A condition that never holds fails the test, naming what was waited for; one that holds only at the last check does not.
+    func testSettleFailsWhenItsConditionNeverHolds() async throws {
+        let harness = try makeHarness()
+        var checks = 0
+        await harness.settle("the last check succeeds", timeoutMilliseconds: 3) {
+            checks += 1
+            return checks == 4
+        }
+        XCTExpectFailure("a wait that times out is a failure") { $0.compactDescription.contains("timed out waiting until nothing happens") }
+        await harness.settle("nothing happens", timeoutMilliseconds: 3) { false }
+    }
 
     /// The drafts and their baselines come from one editor observation of the files the host opened; nothing was written, and the
     /// controls are enabled only after readiness.
