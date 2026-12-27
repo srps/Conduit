@@ -158,6 +158,8 @@ graph TD
     Helper --> Shared
     Helper --> HelperSupport
 
+    Tests --> HelperSupport
+    Tests --> PMVPN
     Tests --> App
     Tests --> Runtime
     Tests --> Daemon
@@ -195,7 +197,9 @@ graph TD
 | `ConduitDaemon`        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓    |
 | `ConduitTests`         | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓    |
 
-The matrix lists **direct** dependencies declared in `Package.swift`. `HelperSupport` is left out of its columns: it depends on `ProxyKernel` and `ConduitShared`, and `ConduitHelper`, `PlatformMac`, `pm-sim` and `ConduitTests` declare it. `ConduitUpdater` is the only target that declares Sparkle. `Conduit` (app) and `ConduitDaemon` declare `ConduitShared` and `RuntimeEvents` themselves rather than reaching them through `PlatformMac`. Transitive reach is a separate question: `pm-proxy` declares no `PlatformMac`, and none of its declared targets (`ProxyKernel`, `ProxyAuth`, `ProxyPAC`, `ProxyControlBridge`, `ConduitShared`, `RuntimeEvents`) depends on it, so its closure contains no `PlatformMac`, Sparkle or `ConduitDaemon`. The kernel import fence in CI covers `ProxyKernel` and `RuntimeEvents`; the target graph is what keeps `PlatformMac` out of `pm-proxy`.
+The matrix shows direct library dependencies in [Package.swift](../Package.swift). The graph also shows executable dependencies, including the test target's dependency on `pm-vpn-check`. `HelperSupport` depends on `ProxyKernel` and `ConduitShared`. Its callers are `ConduitHelper`, `PlatformMac`, `pm-sim` and `ConduitTests`. Only `ConduitUpdater` declares Sparkle.
+
+The targets reachable from `pm-proxy` exclude `PlatformMac`, Sparkle and `ConduitDaemon`. The kernel import check in CI separately covers the source imports of `ProxyKernel` and `RuntimeEvents`.
 
 `ConduitRuntime` contains the one `RuntimeHost` composed by the app and daemon. The app uses the actual framed in-memory `RuntimeClient` and private editor client over its service. Production daemon ownership and v2 socket adoption remain later work; the in-process client boundary prepares that transport change. The complete runtime control-owner cluster shares RuntimeActor; UI/AppKit and client presentation remain MainActor, NIO stays on its loops, and blocking effects use the injected physical workers. The global actor supplies isolation only; each host owns its resources explicitly.
 
@@ -207,7 +211,7 @@ The matrix lists **direct** dependencies declared in `Package.swift`. `HelperSup
 - **`ProxyControlBridge`** — maps kernel and `RuntimeEvents` values onto `ConduitShared` wire values, with exhaustive switches and no default cases. `ControlStatusMapping.swift` covers v1 status; `RuntimeEventControlProjection.swift` and `RuntimeSnapshotControlProjection.swift` cover the v2 values. `ProxyControlBridgeProtectedDiagnosticResources.swift` maps the runtime environment to the files a diagnostic writer must never write, including the control socket and daemon-ready names. Depends on `ProxyKernel`, `ConduitShared` and `RuntimeEvents`.
 - **`ProxyAuth`** — opt-in capability layer. NTLM message generation (`NTLMAuth.swift`, CommonCrypto for MD4/HMAC-MD5), Kerberos/Negotiate (`KerberosAuth.swift`, GSS.framework), and `AuthenticatorFactory.swift` which assembles a `ProxyAuthenticator` from the active config + a `CredentialProvider`.
 - **`ProxyPAC`** — opt-in capability layer with the CFNetwork-backed `CFPACEvaluator` (`CFNetworkExecuteProxyAutoConfigurationScript` on a private CFRunLoop, paired with `CFPacScriptEvaluator`). This is the sole production `PacEvaluator` implementation after the CFNetwork evaluator graduated; the JavaScriptCore-backed resolver was removed.
-- **`PlatformMac`** — macOS-only glue. Keychain, `networksetup` wrappers, `SMAppService`, `SCDynamicStore`-based VPN monitor, `NWPathMonitor`, `/etc/resolver/*` writer, helper XPC client, shell runner, first-run example-corp preset injection. It depends on `ProxyKernel`, `ConduitShared` and `RuntimeEvents`, and is linked by the GUI app, `ConduitDaemon`, `ConduitUpdater`, `pm-sim`, `pm-vpn-check` and `pm-tls-check`. `pm-proxy` does not link it.
+- **`PlatformMac`** — macOS-only glue. Keychain, `networksetup` wrappers, `SMAppService`, `SCDynamicStore`-based VPN monitor, `NWPathMonitor`, `/etc/resolver/*` writer, helper socket client and shell runner. It depends on `ProxyKernel`, `ConduitShared`, `RuntimeEvents` and `HelperSupport`, and is linked by the GUI app, `ConduitDaemon`, `ConduitUpdater`, `pm-sim`, `pm-vpn-check` and `pm-tls-check`. `pm-proxy` does not link it.
 - **`Conduit`** (app target) — SwiftUI GUI, editor drafts and app administration. `AppComposition` explicitly supplies host effects; `AppState` opens one host and uses its framed clients. `RuntimeObserver` feeds bounded wire snapshots/pages into `RuntimePresentationAdapter`, while `RuntimeEditorSession` and its ledger track draft and receipt authority. It also hosts `AppLogStore`, the MainActor ring-buffered log store. Direct dependencies are listed in the matrix above.
 - **`HelperSupport`** — the helper's decision-0049 policy without its SystemConfiguration session: `VPNDNSOverridePublisher`, its `VPNDNSStore` protocol, the `VPNDNSFailoverRelay` protocol and `DNSFailoverRelay`'s conformance to it, and the start-up report of a legacy record, which writes nothing. `ConduitHelper` runs it over the real store; `PlatformMac`'s `FakeMachine` and pm-sim run it over a fake store, with pm-sim injecting the real relay. It keeps publication policy out of `ConduitShared`, which holds only IPC values, and out of the kernel, whose relay owns its own mode, probe outcome and server validation. Putting it in `PlatformMac` would link all of `PlatformMac` into the privileged helper.
 - **`ConduitHelper`** — privileged LaunchDaemon at `/Library/PrivilegedHelperTools/io.github.srps.Conduit.Helper`. Communicates with the app over a Unix-domain socket at `/var/run/io.github.srps.Conduit.Helper.sock` using the `ConduitShared` contract. Depends on the kernel for the `UDPRelay`, `TCPRelay` and `DNSFailoverRelay` implementations, and on `HelperSupport` for the override publisher.
@@ -236,24 +240,19 @@ Sources/ProxyKernel/
 
 `Sources/ProxyKernel/Abstractions/` contains the kernel-facing contracts. The table also includes platform-local contracts declared in `PlatformMac`. Keep each protocol focused on one responsibility.
 
-| Protocol                 | Methods                               | Callers                                              | Conformers                                                                                              | Introduced               |
-| ------------------------ | ------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------ |
-| `LogSink`                | 1 (+ `minLevel` prop + `@autoclosure` ext) | 15 files (~21 init params)                          | `ConsoleLogSink`, `DiscardingLogSink`, `RecordingLogSink` (kernel), `AppLogStore` (app)                 | module split             |
-| `CredentialProvider`     | 2 (`credentials(for:)`, `setCredentials(_:for:)`) | 1 (`AuthenticatorFactory`)                 | `CredentialManager` (PlatformMac, Keychain), `InMemoryCredentialProvider` (kernel, headless/test)       | module split (later widened) |
-| `PacEvaluator`           | 3 (`fetchPAC`, `makeEvaluator`, `routeChain`) | 1 (`PACRoutingEngine`)                         | `CFPACEvaluator` (CFNetwork-backed, ProxyPAC)                                                           | module split (CFNetwork rework) |
-| `PacScriptEvaluating`    | 1 (`resolveProxyChain(for:)`)          | 1 (`PACRoutingEngine.jsEvaluator`)                   | `CFPacScriptEvaluator` (ProxyPAC)                                                                       | module split (CFNetwork rework) |
-| `PrivilegeClient`        | 2 (`execute`, `execute(batch:)`)      | 2 (orchestrator relay calls, platform managers)     | `HelperToolPrivilegeClient`, `AppleScriptPrivilegeClient`, `AuditingPrivilegeClient`, `RecordingPrivilegeClient`, `FakeMachine` (all PlatformMac) | pre-split (surfaced during split) |
-| `HelperLifecycleManaging` (PlatformMac) | 2 methods (`installHelper(from:)`, `uninstallHelper`) + `status` property | 1 (`AppState` Settings surface)      | `HelperToolPrivilegeClient`, `FakeHelperLifecycle` (PlatformMac)                                        | dev mode (#24)           |
-| `SecretStore` (PlatformMac) | 4 (`save`, `load`, `exists`, `delete`) | 1 (`CredentialManager`)                            | `KeychainStore`, `InMemorySecretStore` (PlatformMac)                                                    | dev mode (#24)           |
-| `ProxyAuthenticator`     | 4 methods + `scheme` property; per-handshake state | 4 NIO handlers                                       | `NTLMAuthenticator`, `KerberosAuthenticator`, `NegotiateAuthenticator` (ProxyAuth), `MockAuthenticator` (pm-sim) | pre-split                |
-| `VPNStatusObserving`     | 2 (`setOnChange`, `start`)            | 1 (`RuntimeHost`)                                    | `VPNStatusMonitor` (PlatformMac), `FakeVPNStatusObserver` (pm-sim/tests)                                | pre-split                |
-| `TunnelResolverApplying` | 3 (`cleanupStale`, `applyAll`, `removeAll`) | 1 (`TunnelForwarder`)                          | `TunnelResolverManager` (PlatformMac); test no-op on demand                                             | module split             |
+| Contract | Responsibility | Implementations and callers |
+| --- | --- | --- |
+| [`LogSink`](../Sources/ProxyKernel/Abstractions/LogSink.swift) | Filter messages by level, write, drain and report statistics | `ConsoleLogSink`, `DiscardingLogSink`, `RecordingLogSink` and the app's `AppLogStore` |
+| [`CredentialProvider`](../Sources/ProxyKernel/Abstractions/CredentialProvider.swift) | Look up and set credentials and evict a rejected cached entry | The auth factory uses `CredentialManager` or `InMemoryCredentialProvider` |
+| [`PacEvaluator` and `PacScriptEvaluating`](../Sources/ProxyKernel/Abstractions/PacEvaluator.swift) | Fetch, prepare and evaluate a PAC script and interpret its routes | `PACRoutingEngine` uses `CFPACEvaluator` and `CFPacScriptEvaluator` |
+| [`PrivilegeClient`](../Sources/ProxyKernel/Abstractions/PrivilegeClient.swift) | Execute privileged operations, check the DNS relay and manage VPN DNS override | `HelperToolPrivilegeClient`, `AppleScriptPrivilegeClient`, `AuditingPrivilegeClient`, `RecordingPrivilegeClient` and `FakeMachine` |
+| [`HelperLifecycleManaging`](../Sources/PlatformMac/HelperPrivilegeClient.swift) | Report status, install and uninstall from Settings | `HelperToolPrivilegeClient` and `FakeHelperLifecycle` |
+| [`SecretStore`](../Sources/PlatformMac/KeychainStore.swift) | Save, load, check and delete a saved entry | `CredentialManager` uses `KeychainStore` or `InMemorySecretStore` |
+| [`ProxyAuthenticator`](../Sources/ProxyKernel/Abstractions/ProxyAuthenticator.swift) | Select the scheme, generate and continue a handshake, check the proxy proof, handle rejection and reset | [Kerberos, Negotiate, NTLM and None](auth-architecture.md), plus `MockAuthenticator` in simulations |
+| [`VPNStatusObserving`](../Sources/ProxyKernel/Abstractions/VPNStatusObserving.swift) | Start and stop observation, report changes and request reconciliation | `VPNStatusMonitor` and `FakeVPNStatusObserver` |
+| [`TunnelResolverApplying`](../Sources/ProxyKernel/Abstractions/TunnelResolverApplying.swift) | Apply hostnames, remove them and clean up stale entries | `TunnelForwarder` uses `TunnelResolverManager` or an injected fake |
 
-Notes:
-
-- **Protocol size follows responsibility, not a universal three-method limit.** `SecretStore` has four required methods for credential storage, and `ProxyAuthenticator` has four methods plus its scheme property for a stateful handshake. There is no composite platform protocol: `RuntimeHost` composes PlatformMac's managers, and the narrow seams above, `RuntimeReconcilerHost` and `UserNotifying` keep each side effect replaceable by a fake.
-- **`package` access** everywhere. Types are visible within the SwiftPM package but not to external consumers. This access level limits external visibility; using protocols rather than concrete types at target boundaries remains an architectural rule reviewed at call sites.
-- **`LogSink`'s `@autoclosure` extension** lets call sites skip message interpolation when a level is filtered out. `DiscardingLogSink.minLevel` returns `.error` (the highest case) so every `.debug`/`.info`/`.notice`/`.warning` call short-circuits before building the string.
+`RuntimeHost` composes these contracts with `RuntimeReconcilerHost` and `UserNotifying` so each effect can be tested independently. Swift's `package` access keeps these APIs inside the package. Review target boundaries for protocol use. The `LogSink` autoclosure avoids constructing a message when the sink filters out its level.
 
 ### Models
 
@@ -261,7 +260,7 @@ Notes:
 
 | File                         | Contents                                                                                                                |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ProxyConfig.swift`          | The ~50-field `Codable` root config + `testFixture()` (vendor-neutral)                                   |
+| `ProxyConfig.swift`          | Runtime configuration and the vendor-neutral `testFixture()`                                   |
 | `ConfigDefaults.swift`       | `ConfigDefaultsProvider` protocol + `GenericDefaults`                                                                  |
 | `PresetLoader.swift`         | Bundled preset index/record loader for `Resources/Presets/*.json`; validates decoded configs before returning them      |
 | `ConfigSections.swift`       | Nested `Codable` struct groupings referenced from `ProxyConfig`                                                        |
@@ -279,7 +278,7 @@ NIO handlers, the orchestrator, routing, and tunneling.
 
 - **`ProxyOrchestrator.swift`** — composes `LocalProxyServer`, `LocalDNSForwarder`, `TunnelForwarder`, `TransparentTCPProxy`, `TunnelDNSResponder`, `ConnectionPool`, `HealthChecker`, `AutoRecovery`, and `UpstreamProber` into one runtime. Takes `LogSink`, `CredentialProvider`, `PacEvaluator`, `PrivilegeClient`, `authenticatorProvider` — all protocol-typed; no `PlatformMac` concretes referenced. Exposes `configSnapshotProvider: @Sendable () -> ProxyConfig` — the one authoritative mirror of the live config, readable from any thread. **Two-tier snapshot emission** (added during the UI performance cleanup): state-transition callsites use `emitSnapshotImmediate()` (synchronous fire); per-request / per-connection / per-DNS-tick callsites use `emitSnapshotCoalesced()` (100 ms `DispatchSourceTimer` throttle). Counter-tier bursts collapse owner snapshot emission to at most ten per second; the bounded runtime service then supplies the UI's wire snapshots and pages. State-transition emissions cancel pending coalesced flushes so there's no double-emit. See "Cross-target wiring" below.
 - **`LocalProxyServer.swift`** — binds the HTTP proxy listener (default `127.0.0.1:3128`, configurable; gateway mode binds `0.0.0.0`). NIO pipeline: `ClientIPFilter?` → `HTTPRequestDecoder` → `HTTPResponseEncoder` → `HTTPProxyHandler`. Conforms to `RecoverableProxyService` so `AutoRecovery` can restart it.
-- **`HTTPProxyHandler.swift`** — per-request routing. Consults `NoProxyMatcher` (wildcards like `*.local`, `10.*`), `ForceProxy` overrides (e.g., `aka.ms` must always proxy), `PACRoutingEngine`, and `DirectConnectDetector` to decide direct vs upstream. Streams non-CONNECT requests through `ConnectionPool`.
+- **`HTTPProxyHandler.swift`** selects direct or upstream routing using the bypass list, forced routes, PAC and direct-connect detection. [`HTTPRequestBodyCollector`](../Sources/ProxyKernel/Proxy/HTTPRequestBodyCollector.swift) starts a separate body for every request. It detaches the body at the end of the request before asynchronous finalization. A later request cannot overwrite the previous request's bytes, size limit or temporary file. Cleanup waits for outstanding writes.
 - **`CONNECTHandler.swift`** + **`ConnectionPool.swift`** — dedicated raw-TCP CONNECT tunnels through upstream proxies, with the 407 handshake done in raw bytes (not NIO's HTTP parser state, which would corrupt on the retry). `ConnectionPool` tracks Keep-Alive reuse, `authenticated` flag, stalled-reaper lifecycle, per-upstream failover, and max-connection limit. Configured upstream priority is user-owned: Settings exposes it as draggable top-to-bottom order, and reachability probes do not rewrite it.
 - **`SOCKS5Server.swift`** — optional SOCKS5 listener (default `127.0.0.1:1080`). State machine plus IPv6 routing; reuses the `CONNECTHandler` coordinator for upstream tunneling.
 - **`PACRoutingEngine.swift`** — caches the `PacScriptEvaluating` across lookups, refreshes on a configurable interval, and enforces bounded construction / per-request evaluation timeouts. The concrete evaluator is CFNetwork-backed and supports the full `PROXY a; PROXY b; DIRECT` fallback chain.
@@ -308,13 +307,13 @@ Side-effect-free network logic. Everything macOS-specific (`VPNStatusMonitor`, `
 
 - **`ProxyCredentials.swift`** — Foundation-only `Equatable` struct: `username`, `domain`, `workstation`, `ntHash: SecretBytes`. Explicit `keychainData()` serializer (not `Codable` — Keychain format is deliberately bespoke). `CredentialManagerError` lives next door. Consumed by `ProxyAuth` for NTLM token generation.
 - **`SecretBytes.swift`** (added during the security-hardening work) — opaque class-backed `Sendable` struct used at every in-memory credential boundary. Three structural defenses: `CustomStringConvertible` + `CustomDebugStringConvertible` + `CustomReflectable` all return the redacted form `"SecretBytes(<redacted, N bytes>)"` (so `print` / `dump` / lldb `po` redact); deliberately **not** `Codable` (refuses accidental JSON serialisation); zeroes its backing storage on `deinit`. Access is via `withUnsafeBytes` / `withUnsafeMutableBytes` callbacks — there is no public byte-array accessor. `KeychainPayload` keeps `Data` for the bespoke Keychain wire format with explicit conversion at the boundary.
-- **`InMemoryCredentialProvider.swift`** — `NIOLockedValueBox<[UpstreamProxy: ProxyCredentials]>`-backed `CredentialProvider`. Default-constructed empty store returns `nil` for every lookup (preserves the "no creds, fall back to Kerberos" semantics). Used by `pm-proxy`, `pm-tunnel`, `pm-sim`, and tests.
+- **`InMemoryCredentialProvider.swift`** — `NIOLockedValueBox<[UpstreamProxy: ProxyCredentials]>`-backed `CredentialProvider`. An empty store returns `nil` for every lookup. Kerberos can still use the system ticket cache. Used by `pm-proxy`, `pm-tunnel`, `pm-sim`, and tests.
 
 ### Support
 
 - **`RuntimeEnvironment.swift`** — narrow DI boundary for persistence paths (`configDirectory`, `configFile`, `savedDNSFile`, `exportDefaultFile`). Every executable constructs this explicitly at its boundary; kernel runtime services never read `PM_CONFIG_DIR` or other ambient process state directly. See [`docs/design-module-split.md § Pillar five`](./design-module-split.md).
 - **`ProxyConfigPersistence.swift`** — atomic write + load for `ProxyConfig` JSON. File-only; no Keychain interaction.
-- **`StandardLogSinks.swift`** — `ConsoleLogSink` (synchronous stderr write; default for headless daemons), `DiscardingLogSink` (no-op, `minLevel = .error` so the autoclosure always short-circuits; default for tests that don't care about log output), `RecordingLogSink` (`NIOLockedValueBox`-backed capture buffer; used by tests that assert on log content and by `pm-sim` scenarios that check severity).
+- **`StandardLogSinks.swift`** supplies bounded asynchronous stderr output for headless tools (`ConsoleLogSink`), a sink that discards messages (`DiscardingLogSink`) and a sink for assertions in tests and simulations (`RecordingLogSink`).
 - **`ErrorFormatting.swift`** — NIO channel/protocol error → human-readable string conversion.
 - **`TCPKeepalive.swift`** — Darwin libc syscalls to tune `TCP_KEEPALIVE` on an NIO channel.
 
@@ -356,14 +355,14 @@ flowchart TD
 
     Upstream --> Auth
     CONNECT --> Auth
-    Auth -->|"fallback if Kerberos fails"| CredProv
+    Auth -->|"NTLM or eligible fallback"| CredProv
 ```
 
 1. **Inbound**: client points `HTTP_PROXY` / SOCKS env var at the local listener. In gateway mode (`0.0.0.0` bind), `ClientIPFilter` runs first and rejects peers outside `allowedClients`.
 2. **Routing**: `HTTPProxyHandler` decides per-request — no-proxy match, force-proxy match, PAC decision, direct-connect cache, or CONNECT method — which mode to use.
-3. **Upstream (non-CONNECT)**: `ConnectionPool` yields a Keep-Alive connection (per-upstream ID), `HTTPExchangeHandler` attaches `Proxy-Authorization`, handles 407 challenge-response, forwards the buffered request body, and streams the upstream response.
-4. **CONNECT tunnels**: `CONNECTCoordinator` opens a dedicated raw TCP channel, `RawConnectHandshakeHandler` does the auth dance in raw bytes, then `TunnelRelayHandler` splices the channels.
-5. **Auth**: every 407 path consults a `ProxyAuthenticator` from the `authenticatorProvider` closure; Kerberos tries first, NTLM lazy-falls-back only if Kerberos errors, and only then reads the `CredentialProvider` for stored hashes.
+3. **Upstream HTTP.** `ConnectionPool` supplies a connection for the upstream. `HTTPExchangeHandler` sends the request and its collected body and streams the response to the client.
+4. **CONNECT tunnels.** `CONNECTCoordinator` establishes an upstream tunnel. `RawConnectHandshakeHandler` checks the reply before `TunnelRelayHandler` relays bytes between the channels.
+5. **Authentication.** A new authenticated exchange uses one `ProxyAuthenticator` through the challenge and proof check. Kerberos can fall back to NTLM on eligible initial failures. The other modes request NTLM directly or send no credentials. See [authentication architecture](auth-architecture.md).
 6. **Direct mode**: `HTTPProxyHandler` opens a direct TCP connection and strips `Proxy-Authorization` on the way out.
 7. **SOCKS5**: `SOCKS5Server` runs the state machine and delegates upstream tunneling to the same `CONNECTCoordinator`.
 
@@ -404,13 +403,12 @@ The popover is shown in a clear `NSPanel` hosting `StatusBarView`, presented fro
 
 `Sources/pm-proxy/PMProxy.swift` is the `PlatformMac`-free equivalent. Same orchestrator, different wiring:
 
-- `InMemoryCredentialProvider()` instead of `CredentialManager` — empty store, every credential lookup returns `nil`, auth handshakes fall back to Kerberos (which is the healthy path on a Mac with a current TGT from `kinit`)
-- `ConsoleLogSink(minLevel:)` instead of `AppLogStore` — bounded asynchronous stderr output, independent of UI history
-- `CFPACEvaluator()` injected as `pacEvaluator` (pm-proxy links `ProxyPAC`)
-- No privileged relay command is injected; the kernel reports that the relay is unavailable without calling a helper. The `--no-system-*` flags are implicit: `pm-proxy` cannot write `/etc/resolver`, cannot set system DNS, cannot install login items, cannot send user notifications. `otool -L .build/debug/pm-proxy` shows no linkage against `Security.framework`, `SystemConfiguration.framework`, `UserNotifications.framework`, or `ServiceManagement.framework`.
-- NDJSON status writer — emits a `ready` event after successful bind; periodic snapshots when `--status-interval` is set.
+- An empty `InMemoryCredentialProvider` allows Kerberos with a system ticket but supplies no NTLM credentials.
+- `ConsoleLogSink` writes to standard error. The NDJSON status writer emits a `ready` record on standard output and reports changes when `--status-interval` is set.
+- `CFPACEvaluator` evaluates PAC through `ProxyPAC`.
+- No privileged relay command is injected. The kernel reports an unavailable relay without calling the helper. The host leaves system DNS, `/etc/resolver`, system proxy settings and login items alone.
 
-The package graph keeps these platform dependencies out of pm-proxy; the kernel import fence checks its narrower allowlist.
+See the [headless walkthrough](getting-started.md#run-a-headless-proxy) for the status socket and listener ports.
 
 ### Simulator (`pm-sim`)
 
@@ -446,28 +444,22 @@ The one surviving match is the orchestrator's internal box. `VPNStatusMonitor`'s
 
 ## Configuration
 
-`ProxyConfig` in `Sources/ProxyKernel/Models/ProxyConfig.swift` is a `Codable` struct with ~50 fields covering:
+[`ProxyConfig`](../Sources/ProxyKernel/Models/ProxyConfig.swift) describes the runtime settings in `config.json`. The current schema is **2**. [RuntimeFileDocument](../Sources/ProxyKernel/Support/RuntimeFileDocument.swift) checks the input and refuses a newer schema. [ProxyConfigPersistence](../Sources/ProxyKernel/Support/ProxyConfigPersistence.swift) migrates older and unversioned documents. A load can apply the migration in memory without saving the result.
 
-- **Network**: local host / port, SOCKS port, upstream proxies ordered by priority, PAC URL
-- **Auth**: mode (Kerberos default / NTLMv2), username, domain, workstation
-- **Routing**: no-proxy hosts, force-proxy hosts, upstream PAC routing toggle, adaptive local PAC server settings
-- **System**: manage system proxy, environment variables, DNS resolvers
-- **DNS**: forwarder port, DoH providers, manage system DNS
+- **Network** includes the local and SOCKS listeners, upstreams in priority order and the PAC URL.
+- **Authentication** selects Kerberos with optional NTLM fallback, NTLMv2 or None. [Saved credentials](auth-architecture.md#ntlmauthenticator) live outside the configuration.
+- **Routing** includes bypass and forced routes, upstream PAC routing and the local PAC server.
+- **DNS** includes the forwarder port and DoH providers.
 - **DNS intercept**: `dnsInterceptRules` (pattern, interceptIP, enabled), `transparentProxyEnabled`, `transparentProxyIP`, `transparentProxyPort`
 - **Split DNS from the VPN**: `dnsFollowVPNResolvers` (default on; decision 0044). Off, the network's own DNS is still read for decisions 0050 and 0058 (decision 0059)
 - **Trusted networks**: `dnsTrustedNetworks` (name, enabled, `dnsServers`, `domains`, optional `httpsProbe`; at most 16; decision 0058), `dnsImportCiscoTrustedNetworks` (default on), `dnsTrustedNetworkDNSFirstAfterWake` (default off; for 30 s after a wake or a network change, public names ask the trusted network's DNS before DoH; decision 0058 item 12), `dnsDismissedNetworks` (fingerprints the trust prompt never offers again; at most 16). A configuration profile's entries and Cisco Secure Client's imported entries come first at runtime and are never stored here
 - **Tunnels**: `tunnelDefinitions` (local port, remote host/port, proxied flag, preset, label), `maxTunnelSessions`, `maxSessionsPerTunnel`
 - **Limits**: max connections, stalled timeout, body buffer limit, connection thresholds
-- **Behavior**: gateway mode, strict mode, auto VPN enable/disable, verbose logging
-- **UI**: menu bar icon, floating window, global shortcut
+- **Behaviour** includes gateway mode, strict mode and verbose logging.
 
-All fields have defaults via `GenericDefaults`. The `Codable` decoder uses `decodeIfPresent` with fallbacks for backward compatibility — new fields are additive, old persisted configs load unchanged. `ProxyConfigPersistence.loadMigrating(from:)` detects unversioned or older `schemaVersion` values, decodes through that tolerant path, then atomically writes the normalized current schema back to disk. Vendor-specific profiles are data resources loaded through `PresetLoader`, not Swift defaults.
+[PlatformIntegrationConfig and AppPreferences](../Sources/ProxyKernel/Models/ConfigSections.swift) hold separate settings. `platform.json` covers macOS proxy and DNS management, resolver files, shell variables and launch at login. `preferences.json` holds app preferences. The [agent setup guide](agent-setup.md#3-write-the-configuration) gives a minimal runtime configuration.
 
-Two factory methods coexist:
-
-- `ProxyConfig.testFixture()` — vendor-neutral populated valid config for tests that need upstreams without reaching real infrastructure.
-- `PresetLoader.load(_:)` — loads bundled preset records (`config`, optional platform settings, optional app preferences) from `Sources/ProxyKernel/Resources/Presets/`.
-- `ProxyConfig.currentSchemaVersion` — persisted runtime config schema marker. Version `1` is the current flat JSON schema; legacy files without the marker migrate automatically on load.
+`GenericDefaults` provides vendor-neutral defaults. `ProxyConfig.testFixture()` supplies a populated configuration for tests. `PresetLoader` loads packaged presets from `Sources/ProxyKernel/Resources/Presets/`.
 
 ## Testing
 

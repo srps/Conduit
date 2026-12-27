@@ -28,48 +28,29 @@ Every change is measured against these pillars. A proposed feature either lands 
 ## Prerequisites
 
 - macOS 26 (Tahoe) or later on Apple Silicon
-- The Xcode 27.2 or later toolchain, the version CI builds with. Its Command Line Tools are enough for `swift build`; `bundle-app.sh` uses Xcode unless you set `DEVELOPER_DIR`. **Running the test suite** also needs Xcode 27.2 or later, because XCTest ships with Xcode rather than the Command Line Tools.
+- Xcode 27.2 or later. CI uses Xcode 27.2 and the package requires Swift tools 6.4. The standalone Command Line Tools lack XCTest.
 - Git
 
 ## Build
 
-```bash
-swift build
-```
+In each Terminal window, point `DEVELOPER_DIR` at your full Xcode installation. Run these commands from the repository root.
 
-Or with the Xcode toolchain explicitly:
-
-```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build
+```sh
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcrun swift build
 ```
 
 ### Open in Xcode
 
-Open the cloned `Conduit` package directory in Xcode. Xcode opens Swift packages natively, resolves the `swift-nio` dependency graph, and runs the macOS app target.
+Open the cloned `Conduit` package directory in Xcode. Swift Package Manager resolves the dependencies in `Package.resolved`. For a separate, bundled app, follow [Try a change in the app](#try-a-change-in-the-app).
 
 ## Run the headless proxy
 
-`pm-proxy` never touches the host: no system proxy, environment file, `/etc/resolver`, login items, or helper calls.
-
-```bash
-swift run pm-proxy --port 3128 --state-dir /tmp/pm-test
-```
-
-Then test it:
-
-```bash
-curl -x http://localhost:3128 https://httpbin.org/ip
-```
-
-[`docs/getting-started.md`](docs/getting-started.md) covers upstream configuration and auth modes.
+Follow the [headless walkthrough](docs/getting-started.md#run-a-headless-proxy) to start `pm-proxy` on free ports, inspect it with `pmctl` and try an upstream. It leaves the system proxy, environment files, `/etc/resolver` and login items alone and makes no helper calls.
 
 ## Run the DNS forwarder on its own
 
-```bash
-swift run pm-dns --minimal --port 5353 --verbose
-```
-
-Point your system DNS at `127.0.0.1`. Queries for internal domains then go through corporate DNS, and external domains resolve through DoH. In the app, **Manage system DNS** does this for you.
+The [standalone DNS walkthrough](docs/getting-started.md#run-the-dns-forwarder-on-its-own) sends a single query with `dig` to a test listener. Keep your Mac's DNS settings unchanged.
 
 ## Try a change in the app
 
@@ -97,39 +78,25 @@ The dev instance shows the menu bar popover in a "Popover preview" panel for scr
 
 Launch it with `open -n`, which starts a new instance instead of activating the installed app. Running the executable directly works from a terminal, but from a script or an agent session it has no window server access and shows nothing.
 
-For a real "proxied" state, point the dev instance at a side-effect-free `pm-proxy`:
+To try a local upstream, [start a headless proxy](docs/getting-started.md#run-a-headless-proxy) in another window. Set `state` to the directory it printed and pass the assigned port to the dev app.
 
-```bash
-swift run pm-proxy --port 3129 --state-dir /tmp/pm-dev --status-interval 5      # terminal 1
-open -n -a "$PWD/Conduit Dev.app" --args --upstream 127.0.0.1:3129             # terminal 2
+```sh
+state='/tmp/pm-XXXXXX'
+port="$(plutil -extract proxyPort raw -o - "$state/ready.json")"
+open -n -a "$PWD/Conduit Dev.app" --args --upstream "127.0.0.1:$port"
 ```
 
 State lives under `$TMPDIR/conduit-dev`, or under `--dev-state-dir PATH`. The state directory's `proxy.log` says when the preview window and the app window came up, which is what a script checks instead of a screenshot.
 
-The production flags `--port`, `--no-system-proxy`, and `--no-env` still work on their own for a second real instance. That instance talks to the real helper.
-
 ## Build and install the app from source
 
-Build, bundle, and install to `/Applications` in one step. This quits and replaces a running Conduit.
+**Installing quits and replaces the running Conduit.** If the installed app is serving your Mac, use the [dev bundle](#try-a-change-in-the-app) for testing. When you are ready to replace the app in `/Applications`, run the following command for an optimized build. Omit `--release` for a debug build.
 
-```bash
-./bundle-app.sh --install
-```
-
-For an optimized release build:
-
-```bash
+```sh
 ./bundle-app.sh --release --install
 ```
 
-To make a local bundle that stays in the project directory:
-
-```bash
-./bundle-app.sh
-open Conduit.app
-```
-
-Once installed, the app is in Spotlight, Launchpad, and **Finder > Applications**. To pin it to the Dock, right-click its Dock icon and choose **Options > Keep in Dock**. The **Launch at Login** setting needs the app in `/Applications`.
+To build a local bundle in the project directory without installing, run `./bundle-app.sh`. **Launch at login** needs the app in `/Applications`.
 
 On first launch macOS may show a Gatekeeper warning ("cannot verify the developer"), because the app is not notarized. Release builds carry a self-signed certificate and local builds a self-signed or ad-hoc signature. Open **System Settings > Privacy & Security** and choose **Open Anyway**. You need to do this only once.
 
@@ -145,20 +112,36 @@ Send the ZIP under `.build/share/`. It keeps executable permissions and uses ad-
 
 ### Package a release
 
-Maintainers can run `bash scripts/package-release.sh` to also create a disk image with an Applications shortcut and SHA-256 checksums. `VERSION` sets the app and asset versions. Only this package, built with `bundle-app.sh --share --published`, has `VERSION` as its bundle version (`CFBundleVersion`). Every other build, local, `--dev` or `--share`, gets its bundle version from git. A build whose history contains the `v<VERSION>` tag already holds that release, so it has `VERSION` followed by the number of commits since the tag, for example `0.8.0.3`. The updater orders that above `0.8.0` and below `0.8.1`, so the build is never offered the release it contains. Any other build, including one made outside a git checkout or without the tag fetched, has `VERSION` followed by `local`, for example `0.8.1local`. The updater orders that just below the `0.8.1` release, so the build is offered the published release of its own `VERSION`, and nothing older. `VERSION` changes only in the pull request that prepares a release. The Release packages workflow builds and tests the Apple Silicon package on pull requests that change packaging, or when run manually. After merging, push a matching `v<version>` tag to prepare a draft GitHub release with the installable packages attached. Review the draft and publish it when ready. [Release signing](docs/release-signing.md) describes the certificates.
+1. In the release PR, reconcile **Unreleased** in [the changelog](CHANGELOG.md) with the changes that landed. Call out any helper update, configuration or rollback requirements. Set `VERSION` and give the release a matching `## <version>` heading without a leading `v`. Keep a section for future unreleased work.
+2. Run the [checks](#run-the-tests) and inspect the update notes. A missing version heading renders only the version number.
+
+   ```sh
+   python3 scripts/test-appcast-notes.py
+   python3 scripts/appcast-notes.py "$(cat VERSION)"
+   ```
+
+3. Check the [Release packages workflow](.github/workflows/release.yml) on the PR. A `VERSION` change triggers an Apple Silicon test and package build. PR and manual builds use ad-hoc signing. To inspect the ZIP, disk image and checksums locally, run `bash scripts/package-release.sh` and look in `.build/share/`.
+4. After the release PR merges, push the matching `v<version>` tag at the approved commit. The workflow uses the [release signing identity](docs/release-signing.md), signs the update feed and prepares a **draft** GitHub release. Check the [installation notes](docs/release-installation.md), asset names, checksums and feed before publishing.
+5. Record installed validation on macOS 26 and 27, including Gatekeeper, helper acceptance on a managed Mac, interruption and relaunch, and recovery or rollback. The dev bundle and simulator cannot validate those installed behaviours.
+
+Only the published package format (`bundle-app.sh --share --published`) sets `CFBundleVersion` to `VERSION`. Other builds use git history to decide which update the app should offer.
+
+| Build history | Example bundle version | Update behaviour |
+| --- | --- | --- |
+| Includes the `v<VERSION>` tag | `0.8.0.3`, three commits after `v0.8.0` | Skips `0.8.0` and can update to `0.8.1` |
+| Does not include the tag, or has no git history | `0.8.1local` | Can update to the published `0.8.1` |
 
 ## Set up the privileged helper from a source build
 
-Managed system proxy and system DNS settings need helper v5. Resolver writes and the port-53 DNS relay also need admin authorization. Install the privileged helper once:
+Managed system proxy and system DNS settings need helper v5. Resolver writes and the port-53 DNS relay also need admin authorization. After [installing the intended app](#build-and-install-the-app-from-source), install its helper.
 
-```bash
-./bundle-app.sh --install
+```sh
 sudo ./install-helper.sh
 ```
 
 The install script finds the helper binary in the installed app bundle in `/Applications`, then the local bundle, then the build directory. It installs a LaunchDaemon that runs as root. The app talks to it over a Unix domain socket at `/var/run/io.github.srps.Conduit.Helper.sock`. After installation, proxy enable and disable, DNS changes, and the port-53 relay happen with no further admin prompts.
 
-You can also install and uninstall the helper from the app, in **Conduit > General > Privileged Helper**.
+You can also install and uninstall the helper from the app, in **Settings > General > Privileged Helper**.
 
 ### Pin the helper to your build
 
@@ -170,7 +153,7 @@ scripts/create-signing-identity.sh      # once; self-signed "Conduit Local Signi
 sudo ./install-helper.sh                # pins that certificate for the helper's callers
 ```
 
-The pin is the certificate, so later app builds signed with the same identity need no helper reinstall. When the app carries the published release certificate (`Resources/release-signing.pem`, bundled beside `install-helper.sh`), the pin admits that certificate too, so GitHub releases keep working beside your local builds. See [release signing](docs/release-signing.md).
+The pin continues to admit later builds signed with the same identity. A change to the helper binary still requires a reinstall. When the app carries the published release certificate (`Resources/release-signing.pem`, bundled beside `install-helper.sh`), the pin admits that certificate too, so GitHub releases keep working beside your local builds. See [release signing](docs/release-signing.md).
 
 - `./install-helper.sh --print-caller-requirement /Applications/Conduit.app` shows the pin without installing anything.
 - A pinned helper refuses an app signed ad-hoc, with a message that points here. Reinstalling the helper from an ad-hoc app removes the pin.
@@ -207,17 +190,19 @@ The app's own log file is `~/Library/Logs/Conduit/proxy.log`. It is on by defaul
 
 ## Run the tests
 
-Tests use XCTest, which Xcode provides and the Command Line Tools do not, so point `DEVELOPER_DIR` at Xcode:
+Run the XCTest suite with Xcode and account for expected skips in CI. The simulator exercises fault scenarios in `Sources/pm-sim/`. Use a scenario name for a focused run or `all` for the combined suite. The memory-growth scenario runs in its own process.
 
-```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test
+```sh
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcrun swift test
+xcrun swift run pm-sim kerberos-proxy-identity
+xcrun swift run pm-sim all
+xcrun swift run pm-sim memory-growth
 ```
 
-Run the full suite before you submit a PR, and account for any expected skips in the CI result. The suite has unit tests, integration tests, and fault-injection scenarios. Run a single simulator scenario with `swift run pm-sim <scenario>`, or all of them with `swift run pm-sim all`. Scenarios live in `Sources/pm-sim/`.
+Before pushing, run the repository's check selector.
 
-Before pushing, run the checks CI runs:
-
-```bash
+```sh
 scripts/check.py
 ```
 
@@ -240,7 +225,7 @@ Coverage includes NTLM, PAC routing and CFNetwork PAC evaluation, the DoH DNS fo
 
 Cross-target calls go through protocols in `Sources/ProxyKernel/Abstractions/`, listed in [the architecture doc](docs/architecture.md#abstractions-directory-the-seam). Kernel types use Swift's `package` access level, which makes them visible within the SwiftPM package but not outside it.
 
-The kernel import allowlist is Foundation, Dispatch, the linked NIO modules, Darwin and Glibc, and `ConduitShared` for domain-name grammar. Apple platform frameworks belong behind protocols in `ProxyAuth`, `ProxyPAC`, or `PlatformMac`. CI enforces imports with [`scripts/check-kernel-imports.py`](scripts/check-kernel-imports.py), which asks the Swift compiler what each file imports in debug and release. Linking alone cannot enforce this fence. Naming `Process` in the kernel does not compile, and the script rejects a qualified `Foundation.Process` in the built object.
+The kernel import allowlist is Foundation, Dispatch, the linked NIO modules, Darwin and Glibc, `RuntimeEvents` and `ConduitShared` for domain-name grammar. Apple platform frameworks belong behind protocols in `ProxyAuth`, `ProxyPAC`, or `PlatformMac`. CI enforces imports with [`scripts/check-kernel-imports.py`](scripts/check-kernel-imports.py), which asks the Swift compiler what each file imports in debug and release. Linking alone cannot enforce this fence. Naming `Process` in the kernel does not compile, and the script rejects a qualified `Foundation.Process` in the built object.
 
 ## Before you submit
 
@@ -254,11 +239,11 @@ The kernel import allowlist is Foundation, Dispatch, the linked NIO modules, Dar
    - No silent failures.
    - Put side effects behind protocols.
 
-3. **Add tests.** New runtime behaviour adds unit tests and, where applicable, a `pm-sim` scenario before it ships. The full suite must stay green on Xcode's toolchain (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test`).
+3. **Add tests.** New runtime behaviour adds unit tests and a `pm-sim` scenario before it ships. The full suite must stay green on Xcode's toolchain (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test`).
 
 4. **Never commit secrets.** No credentials, tokens, `.env` files, or unmasked auth headers in source or logs.
 
-5. **Respect the import fence.** After `swift build`, run `DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer" python3 scripts/check-kernel-imports.py`.
+5. **Respect the import fence.** After `xcrun swift build`, run `DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer" python3 scripts/check-kernel-imports.py`.
 
 ## PR process
 

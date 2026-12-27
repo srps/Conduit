@@ -7,13 +7,26 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+### Proxy reliability
+
+- Overlapping HTTP uploads could share the wrong request body. Each request
+  now keeps its own data, including while a large upload is being written to
+  disk. Failed writes and cleanup errors are reported separately (#428).
+- Conduit now checks the Kerberos identity proof an upstream proxy sends
+  when it accepts a connection. A wrong proof closes the connection before
+  a tunnel opens or a response reaches the client. A missing proof is still
+  accepted for compatibility (#422).
+
 ### Changed
 
-- A local build whose git history contains the `v<VERSION>` release tag now
-  has `VERSION` followed by the number of commits since the tag as its bundle
-  version, for example `0.8.0.3`, so the updater never offers it the release
-  it already contains. `VERSION` no longer has to move to the next version
-  after each release.
+- The proxy uses up to four event loops to reduce idle memory use. The app
+  also reduces the memory retained after each Kerberos handshake (#422).
+- The app and daemon check their memory use hourly. The first reading sets
+  a baseline. Later readings warn in Events when memory crosses another
+  50 MiB above that baseline (#424).
+- A local build that includes the `v<VERSION>` tag now appends the number of
+  commits since that tag to its bundle version, for example `0.8.0.3`. The
+  updater skips the release that build already contains (#409).
 
 ### Fixed
 
