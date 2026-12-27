@@ -6,17 +6,17 @@ import ProxyKernel
 
 /// Turns periodic memory readings into events. The first reading is the baseline, taken one interval after the start so that
 /// launch work has settled. Each further `warningStep` above it warns once.
-package struct MemoryGrowthCheck: Sendable {
-    package static let warningStep: UInt64 = 50 * 1_048_576
+struct MemoryGrowthCheck: Sendable {
+    static let warningStep: UInt64 = 50 * 1_048_576
 
     private var baseline: ProcessMemory?
     private var stepsReported: UInt64 = 0
     private var readFailureReported = false
 
-    package init() {}
+    init() {}
 
     /// The event for one reading, or nil for a repeated read failure.
-    package mutating func record(_ reading: Result<ProcessMemory, any Error>, uptime: TimeInterval) -> RuntimeEvent? {
+    mutating func record(_ reading: Result<ProcessMemory, any Error>, uptime: TimeInterval) -> RuntimeEvent? {
         switch reading {
         case .failure(let error):
             guard !readFailureReported else { return nil }
@@ -42,7 +42,7 @@ package struct MemoryGrowthCheck: Sendable {
     private static func megabytes(_ bytes: UInt64) -> UInt64 { bytes / 1_048_576 }
 }
 
-/// When and how the host reads its own memory. A test passes a short interval and scripted readings.
+/// When and how the host reads its own memory. Package so that `pm-sim` can pass one; a test passes a short interval and scripted readings.
 package struct MemoryCheckSchedule: Sendable {
     package let interval: Duration
     package let read: @Sendable () throws -> ProcessMemory
