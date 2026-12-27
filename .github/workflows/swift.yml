@@ -58,6 +58,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.changes.outputs.build }}
+      packaging: ${{ steps.changes.outputs.packaging }}
       tests: ${{ steps.changes.outputs.tests }}
       simulator: ${{ steps.changes.outputs.simulator }}
     steps:
@@ -78,8 +79,9 @@ jobs:
         fi
 
   build:
-    # The clean, logged build with the checks that read it, and the packaging
-    # and script tests.
+    # The clean, logged build with the checks that read it. It never starts
+    # from a saved build, so every pull request that changes code is compiled
+    # from scratch once (decision 0068).
     needs: changes
     if: needs.changes.outputs.build != 'none'
     runs-on: macos-26
@@ -91,10 +93,28 @@ jobs:
         ONLY: ${{ needs.changes.outputs.build }}
       run: python3 scripts/check.py --job build --only "$ONLY"
 
+  packaging:
+    # The app's entry and bundle, the updater end to end, and the helper and
+    # setup scripts.
+    needs: changes
+    if: needs.changes.outputs.packaging != 'none'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - if: github.event_name == 'pull_request'
+      uses: ./.github/actions/saved-build
+      with:
+        mode: restore
+    - name: Packaging and scripts
+      env:
+        ONLY: ${{ needs.changes.outputs.packaging }}
+      run: python3 scripts/check.py --job packaging --only "$ONLY"
+
   tests:
     # ConduitTests in three parts of about the same length, each on its own
-    # runner. With the two other Mac jobs that is five, the number of macOS
-    # runners GitHub gives a free account at once.
+    # runner. On a pull request they start from the build main saved last; the
+    # first part saves it there.
     needs: changes
     if: needs.changes.outputs.tests != 'none'
     strategy:
@@ -106,10 +126,18 @@ jobs:
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - if: github.event_name == 'pull_request'
+      uses: ./.github/actions/saved-build
+      with:
+        mode: restore
     - name: Run tests
       env:
         PART: ${{ matrix.part }}
       run: python3 scripts/check.py --job "tests-$PART"
+    - if: github.event_name == 'push' && matrix.part == 1
+      uses: ./.github/actions/saved-build
+      with:
+        mode: save
 
   simulator:
     # The command-line tools end to end: every pm-sim scenario, the pm-proxy
@@ -120,6 +148,10 @@ jobs:
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - if: github.event_name == 'pull_request'
+      uses: ./.github/actions/saved-build
+      with:
+        mode: restore
     - name: Simulator, command-line tools and perf gate
       env:
         ONLY: ${{ needs.changes.outputs.simulator }}
@@ -419,8 +451,8 @@ jobs:
     # The one check main requires (decision 0062). It must run and fail when
     # another job fails, is cancelled or never runs: GitHub counts a skipped
     # required check as passing.
-    needs: [checks, changes, build, tests, simulator, vpn-model-plan, vpn-model-shard, vpn-model-detection,
-            vpn-model-override, vpn-model-reference, vpn-model-platform]
+    needs: [checks, changes, build, packaging, tests, simulator, vpn-model-plan, vpn-model-shard,
+            vpn-model-detection, vpn-model-override, vpn-model-reference, vpn-model-platform]
     if: always() && github.event_name != 'schedule'
     name: CI verdict
     runs-on: ubuntu-24.04

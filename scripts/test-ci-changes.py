@@ -45,12 +45,12 @@ CASES = [
     ('code merged to main since the branch started', NONE, main_moves_on),
     ('documentation and code', 'build tests simulator', lambda r: commit(r, 'README.md', 'Sources/Kit/Kit.swift')),
     ('Markdown inside a target', 'build tests simulator', lambda r: commit(r, 'Sources/Kit/AGENTS.md')),
-    ('a workflow', 'build tests simulator', lambda r: commit(r, '.github/workflows/swift.yml')),
-    ('a file the bundle ships', 'build', lambda r: commit(r, 'NOTICE')),
-    ('a file with no extension', 'build', lambda r: commit(r, 'VERSION')),
-    ('a directory that only starts like docs', 'build tests simulator', lambda r: commit(r, 'docs-tool/run.py')),
+    ('a workflow', 'build packaging tests simulator', lambda r: commit(r, '.github/workflows/swift.yml')),
+    ('a file the bundle ships', 'build packaging', lambda r: commit(r, 'NOTICE')),
+    ('a file with no extension', 'packaging', lambda r: commit(r, 'VERSION')),
+    ('a directory that only starts like docs', 'build packaging tests simulator', lambda r: commit(r, 'docs-tool/run.py')),
     ('code moved into docs/', 'build tests simulator', lambda r: (git(r, 'mv', 'Sources/Kit/Kit.swift', 'docs/Kit.swift'), commit(r))),
-    ('no changed file', 'build tests simulator', lambda r: commit(r)),
+    ('no changed file', 'build packaging tests simulator', lambda r: commit(r)),
 ]
 
 
@@ -61,7 +61,7 @@ def run(root, *args):
 def expect(label, result, jobs):
     planned = dict(line.split('=', 1) for line in result.stdout.splitlines())
     running = ' '.join(job for job, checks in planned.items() if checks != 'none')
-    assert result.returncode == 0 and list(planned) == ['build', 'tests', 'simulator'] and all(planned.values()) and running == jobs, (
+    assert result.returncode == 0 and list(planned) == ['build', 'packaging', 'tests', 'simulator'] and all(planned.values()) and running == jobs, (
         f'ci-changes.py, {label}: expected it to run {jobs or "no Mac job"}, got exit {result.returncode}\n'
         f'{result.stdout}{result.stderr}\nfix: correct `is_documentation` or `changed_files` here, or `plan` in check.py\n{WHY}')
 
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='ci-changes-') as scratch:
     root = Path(scratch)
     git(root, 'init', '-b', 'main')
     commit(root, *SEED)
-    expect('no base', run(root), 'build tests simulator')
+    expect('no base', run(root), 'build packaging tests simulator')
     for args in (('gone',), ('',)):
         result = run(root, *args)
         assert result.returncode != 0 and not result.stdout, (
