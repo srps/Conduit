@@ -129,9 +129,6 @@ struct ConfigurationFileFilter {
         }
         while true {
             cursor.skipWhitespace()
-            guard cursor.current == UInt8(ascii: "\"") else {
-                throw ConfigurationFileRefusal.malformed
-            }
             let keyStart = cursor.position
             let slot = try matchKey(schema)
             let keySpan = cursor.span(from: keyStart)
@@ -280,9 +277,6 @@ struct ConfigurationFileFilter {
                 output.append(UInt8(ascii: ","))
             }
             first = false
-            guard cursor.current == UInt8(ascii: "\"") else {
-                throw ConfigurationFileRefusal.malformed
-            }
             let start = cursor.position
             var text = DomainResourceStringBudget()
             try cursor.scanString { scalar in
@@ -329,9 +323,6 @@ struct ConfigurationFileFilter {
                 output.append(UInt8(ascii: ","))
             }
             first = false
-            guard cursor.current == UInt8(ascii: "{") else {
-                throw ConfigurationFileRefusal.malformed
-            }
             try retainObject(members, depth: depth + 2)
             cursor.skipWhitespace()
             if cursor.consumeIf(UInt8(ascii: ",")) {

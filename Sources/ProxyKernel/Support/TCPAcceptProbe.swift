@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
-import Foundation
 
 /// Whether something accepts on `host:port`, decided by a real connect.
 ///
