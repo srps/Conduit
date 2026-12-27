@@ -17,12 +17,13 @@ final class RuntimeServiceModelTests: XCTestCase {
     // MARK: - Wait: gate, ticket, scheduling and the parked registration
 
     @RuntimeActor func testWaitLifetimeAgreesWithTheReferenceExhaustivelyToTheDepth() async throws {
+        let limits = try RuntimeServiceFixtures.limits()
         var explored = 0
         for depth in 1...exhaustiveDepth {
             for sequence in allSequences(of: WaitAction.allCases, depth: depth) {
                 explored += 1
                 XCTAssertLessThanOrEqual(explored, sequenceBudget, "the wait model search ran out of its budget")
-                if let failure = try replayWait(sequence) {
+                if let failure = try replayWait(sequence, limits: limits) {
                     return XCTFail("shortest wait counterexample \(sequence): \(failure)")
                 }
             }
@@ -32,10 +33,11 @@ final class RuntimeServiceModelTests: XCTestCase {
     }
 
     @RuntimeActor func testWaitLifetimeAgreesWithTheReferenceOnSeededLongWalks() async throws {
+        let limits = try RuntimeServiceFixtures.limits()
         for seed in 1...150 {
-            var generator = SplitMix64(state: UInt64(seed))
+            var generator = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<40).map { _ in WaitAction.allCases[Int(generator.next() % UInt64(WaitAction.allCases.count))] }
-            if let failure = try replayWait(sequence) {
+            if let failure = try replayWait(sequence, limits: limits) {
                 return XCTFail("seed \(seed) produced a wait counterexample: \(failure)")
             }
         }
@@ -44,12 +46,13 @@ final class RuntimeServiceModelTests: XCTestCase {
     // MARK: - Work: admission, launches, supersession and quiescence
 
     @RuntimeActor func testWorkLifetimeAgreesWithTheReferenceExhaustivelyToTheDepth() async throws {
+        let limits = try RuntimeServiceFixtures.limits(ordinaryPending: 1)
         var explored = 0
         for depth in 1...exhaustiveDepth {
             for sequence in allSequences(of: WorkAction.alphabet, depth: depth) {
                 explored += 1
                 XCTAssertLessThanOrEqual(explored, sequenceBudget, "the work model search ran out of its budget")
-                if let failure = try replayWork(sequence) {
+                if let failure = try replayWork(sequence, limits: limits) {
                     return XCTFail("shortest work counterexample \(sequence): \(failure)")
                 }
             }
@@ -59,10 +62,11 @@ final class RuntimeServiceModelTests: XCTestCase {
     }
 
     @RuntimeActor func testWorkLifetimeAgreesWithTheReferenceOnSeededLongWalks() async throws {
+        let limits = try RuntimeServiceFixtures.limits(ordinaryPending: 1)
         for seed in 1...150 {
-            var generator = SplitMix64(state: UInt64(seed))
+            var generator = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<40).map { _ in WorkAction.alphabet[Int(generator.next() % UInt64(WorkAction.alphabet.count))] }
-            if let failure = try replayWork(sequence) {
+            if let failure = try replayWork(sequence, limits: limits) {
                 return XCTFail("seed \(seed) produced a work counterexample: \(failure)")
             }
         }
@@ -82,8 +86,8 @@ final class RuntimeServiceModelTests: XCTestCase {
     // MARK: - Replays
 
     /// Replays one wait sequence on fresh production objects. It returns the first mismatch, or nil when every step agreed.
-    @RuntimeActor private func replayWait(_ actions: [WaitAction]) throws -> String? {
-        let harness = try RuntimeServiceHarness()
+    @RuntimeActor private func replayWait(_ actions: [WaitAction], limits: RuntimeServiceLimits) throws -> String? {
+        let harness = try RuntimeServiceHarness(limits: limits)
         let lanes = RuntimeLaneCounter(limits: harness.limits)
         guard let ticket = lanes.reserve(.read, onQuiesced: nil) else { return "the lane refused its first reservation" }
         let scheduling = harness.scheduling
@@ -112,6 +116,15 @@ final class RuntimeServiceModelTests: XCTestCase {
             },
             abandoned: { _ in }
         )
+        defer {
+            gate.expire(.cancelled)
+            ticket.end(.timer)
+            harness.core.removeSubscriber(subscriber)
+            harness.finishOwnerHops()
+            if !ticket.isReleased {
+                XCTFail("The model still holds its read lane. End the timer, registration and queued rounds after each walk (#499).")
+            }
+        }
         var model = WaitReferenceModel()
 
         for (step, action) in actions.enumerated() {
@@ -171,8 +184,9 @@ final class RuntimeServiceModelTests: XCTestCase {
     }
 
     /// Replays one work sequence on a fresh service with one ordinary slot, so ordinary refusal is reachable.
-    @RuntimeActor private func replayWork(_ actions: [WorkAction]) throws -> String? {
-        let harness = try RuntimeServiceHarness(aliases: 8, ordinaryPending: 1)
+    @RuntimeActor private func replayWork(_ actions: [WorkAction], limits: RuntimeServiceLimits) throws -> String? {
+        let harness = try RuntimeServiceHarness(limits: limits)
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
         var model = WorkReferenceModel(ordinaryCapacity: 1)
         var observed: [ControlOperationID] = []
@@ -257,6 +271,9 @@ final class RuntimeServiceModelTests: XCTestCase {
         if harness.core.runningOperationCount != model.runningCount {
             return "step \(step) \(action): \(harness.core.runningOperationCount) running, expected \(model.runningCount)"
         }
+        if harness.owner.liveEffectCount != model.runningCount {
+            return "step \(step) \(action): fake owner holds \(harness.owner.liveEffectCount) effects, expected \(model.runningCount)"
+        }
         if harness.core.liveOperationCount != model.liveCount {
             return "step \(step) \(action): \(harness.core.liveOperationCount) live operations, expected \(model.liveCount)"
         }
@@ -335,19 +352,6 @@ private final class WaitModeBox: @unchecked Sendable {
 /// The registration token of the replay's latest park, so a wake can remove exactly that registration.
 private final class WaitTokenBox: @unchecked Sendable {
     var current = RuntimeWaiterToken()
-}
-
-/// A deterministic generator for seeded walks.
-private struct SplitMix64 {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state = state &+ 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
-    }
 }
 
 extension RuntimeGatePhase {
@@ -518,7 +522,6 @@ struct WorkReferenceModel {
         if let dropped = queued[module] {
             ops[dropped - 1].physical = .closed
             ops[dropped - 1].pending = false
-            queued[module] = nil
         }
         queued[module] = index
         candidate[module] = index

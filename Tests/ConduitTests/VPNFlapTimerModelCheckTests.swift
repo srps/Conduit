@@ -166,11 +166,6 @@ private enum Op: CaseIterable {
     }
 }
 
-private struct Delivery: Equatable {
-    let at: TimeInterval
-    let state: VPNObservedState
-}
-
 /// One reading a session took and could read.
 private struct Observation {
     let at: TimeInterval
@@ -271,8 +266,6 @@ private struct LevelSession {
 
     private(set) var timer = VPNFlapTimer()
     private(set) var detection: VPNDetection
-    /// State changes with the time they were concluded, oldest first.
-    private var deliveries: [Delivery]
     /// Every reading that succeeded, oldest first.
     private(set) var history: [Observation] = []
     /// The detection of the last reading that succeeded.
@@ -292,18 +285,14 @@ private struct LevelSession {
 
     init(_ store: StoreModel, now: TimeInterval, window: VPNFlapWindow = Windows.standard, readable: Bool = true) {
         detection = VPNDetection(phase: .down(.unknown), carrying: [], live: [], deadline: nil)
-        deliveries = []
         reconcile(store, now: now, window: window, readable: readable)
-        deliveries = [Delivery(at: now, state: detection.state)]
     }
 
     mutating func reconcile(
         _ store: StoreModel, now: TimeInterval, window: VPNFlapWindow = Windows.standard, readable: Bool = true
     ) {
-        let previous = detection.state
         let memory = timer
         detection = timer.reconcile(readable ? store.reading : .failed(Self.readFailure), now: now, window: window)
-        if detection.state != previous { deliveries.append(Delivery(at: now, state: detection.state)) }
         recoveredUnderANewWindow = false
 
         guard readable else {
@@ -391,11 +380,6 @@ private struct LevelSession {
         }
         return wakes
     }
-
-    mutating func takeDeliveries() -> [Delivery] {
-        defer { deliveries = [] }
-        return deliveries
-    }
 }
 
 /// Everything an ordering can change.
@@ -476,19 +460,6 @@ private struct World {
             }
         }
         return true
-    }
-}
-
-/// SplitMix64: the same orderings on every run and every machine.
-private struct SeededGenerator: RandomNumberGenerator {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9e37_79b9_7f4a_7c15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xbf58_476d_1ce4_e5b9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94d0_49bb_1331_11eb
-        return mixed ^ (mixed >> 31)
     }
 }
 
@@ -594,7 +565,7 @@ final class VPNFlapTimerModelCheckTests: XCTestCase {
     /// seed, with the same checks after every op.
     func testLongSeededOrderingsConverge() {
         var tally = Tally()
-        var generator = SeededGenerator(state: Self.randomSeed)
+        var generator = SplitMix64(seed: Self.randomSeed)
         let started = Date()
         for run in 0..<Self.randomOrderings {
             var world = World(run.isMultiple(of: 2) ? StoreModel() : StoreModel(a: .addressed))

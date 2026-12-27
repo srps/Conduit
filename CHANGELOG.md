@@ -7,32 +7,66 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+### Proxy reliability
+
+- Overlapping HTTP uploads could share the wrong request body. Each request
+  now keeps its own data, including while a large upload is being written to
+  disk. Failed writes and cleanup errors are reported separately (#428).
+- Conduit now checks the Kerberos identity proof an upstream proxy sends
+  when it accepts a connection. A wrong proof closes the connection before
+  a tunnel opens or a response reaches the client. A missing proof is still
+  accepted for compatibility (#422).
+
 ### Changed
 
-- A local build whose git history contains the `v<VERSION>` release tag now
-  has `VERSION` followed by the number of commits since the tag as its bundle
-  version, for example `0.8.0.3`, so the updater never offers it the release
-  it already contains. `VERSION` no longer has to move to the next version
-  after each release.
+- The proxy uses up to four event loops to reduce idle memory use. The app
+  also reduces the memory retained after each Kerberos handshake (#422).
+- The app and daemon check their memory use hourly. The first reading sets
+  a baseline. Later readings warn in Events when memory crosses another
+  50 MiB above that baseline (#424).
+- A local build that includes the `v<VERSION>` tag now appends the number of
+  commits since that tag to its bundle version, for example `0.8.0.3`. The
+  updater skips the release that build already contains (#409).
 
 ### Fixed
+
+- When a PAC proxy loses the reply to a POST, Conduit now reports the failure
+  without sending the POST again. A failed connection attempt before sending
+  tries the next proxy in the PAC list before any permitted DIRECT route (#430).
 
 - A Settings change saved just as the proxy, DNS or tunnels started or
   stopped could stay unsaved, with no error shown, until the next status
   change or edit. It is now saved again at once.
+- A temporary loss of access to the recovery journal could let Conduit
+  overwrite the previous network settings on disk. It now preserves the
+  journal and refuses to apply new settings if the first read fails (#431).
 - Turning DNS, the proxy or tunnels on right after turning them off could
   do nothing: the settings store was still saving the Stop, and the Start was
   refused. It now waits for the store, for up to five seconds (#419).
+- A refused split-DNS write could let Conduit delete someone else's resolver
+  when management was switched off. Conduit now records ownership before
+  writing, releases a refused first claim and leaves untouched files alone.
+  Tunnel cleanup also checks the full resolver file before removal (#443).
 - On macOS 27, Conduit could close a healthy new connection and answer 502
   with "A VPN transition closed the upstream connection", mostly on a busy
   Mac. macOS can report no local address while a connection is still being
   made, and Conduit took that as the address having gone with the VPN.
+- A failed resolver removal is now reported and retained for retry. An older
+  helper's reply is checked against the file on disk. Reinstall the helper
+  to get the corrected removal behavior in the helper itself (#444).
 - A system DNS repair that fails after a wake, a network change or a VPN
   transition now shows as the DNS error and is recorded as
   `platform.surface_not_applied`. Before, DNS still read as active while
   lookups went to the servers the VPN client had set, and with `networksetup`
   the log claimed the interface was re-pinned. The next repair that lands
   clears the error (#398).
+- Conduit could quit unexpectedly when upstream connections finished
+  connecting together or while the connection limit changed. The pool now
+  counts each connection once, including while it connects (#429).
+
+- An HTTP download without a declared length could appear complete when a
+  connection reset, VPN change, restart or stop cut it short. The client now
+  sees the interruption. Local closures spare the upstream breaker (#432).
 
 ## 0.8.0
 

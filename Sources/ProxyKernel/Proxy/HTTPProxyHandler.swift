@@ -313,7 +313,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             return status >= 500
         case .authenticationUnavailable, .authenticationRejected,
              .noUpstreamsConfigured, .poolExhausted, .authHandshakeLimitExceeded,
-             .bodyTooLargeForReplay, .clientClosedDuringResponse, .vpnTransitionDuringConnect,
+             .bodyTooLargeForReplay, .clientClosedDuringResponse, .vpnTransitionDuringConnect, .exchangeRetired,
              .connectionTrackingFull, .idleConnectionSilent, .malformedTunnelTarget, .tunnelCoordinatorReleased:
             return false
         case .invalidResponse, .streamingResponseInterrupted, .upstreamResponseTimedOut:
@@ -341,8 +341,21 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         !isDirectMode && !forceProxy
     }
 
-    package static func shouldFallbackToDirectAfterProxyExchangeFailure(hasDirectFallback: Bool, error: Error) -> Bool {
-        hasDirectFallback && !ConnectionPoolError.isStreamingResponseInterrupted(error) && !isLocalRefusal(error)
+    /// Replaying a body is possible even when replaying the operation is unsafe (#430). A failed dial
+    /// leaves the request unsent. After acquisition use the pool's conservative method allowlist, and
+    /// only for transport failures before a response reached the client.
+    static func canTryNextPACRoute(method: HTTPMethod, failedBeforeExchange: Bool, error: Error) -> Bool {
+        guard !(error is CancellationError), !(error is any CredentialFailureClassifying) else { return false }
+        if let poolError = error as? ConnectionPoolError {
+            switch poolError {
+            case .invalidResponse, .upstreamResponseTimedOut:
+                return ConnectionPool.isIdempotentMethod(method)
+            default:
+                return false
+            }
+        }
+        if failedBeforeExchange { return true }
+        return ConnectionPool.isIdempotentMethod(method) && ConnectionPool.isConnectionReset(error)
     }
 
     /// The routing plan for a PAC decision, shared with the SOCKS5 listener.
@@ -500,16 +513,31 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             return
         }
 
-        let hasDirectFallback = pacPlan.hasDirectFallback
-        let upstreamFailureLevel = Self.upstreamFailureLogLevel(for: directCause)
-        nonisolated(unsafe) let ctx = context
-        let clientEL = ctx.eventLoop
+        forwardHTTP(
+            head: head, body: body, infoID: infoID, target: target, context: context,
+            proxies: pacPlan.proxyChain[...], directFallback: pacPlan.hasDirectFallback,
+            failureLevel: Self.upstreamFailureLogLevel(for: directCause)
+        )
+    }
+
+    private func forwardHTTP(
+        head: HTTPRequestHead,
+        body: HTTPRequestBody?,
+        infoID: UUID,
+        target: HTTPRequestTarget,
+        context: ChannelHandlerContext,
+        proxies: ArraySlice<UpstreamProxy>,
+        directFallback: Bool,
+        failureLevel: LogLevel
+    ) {
+        let clientEL = context.eventLoop
+        let bound = NIOLoopBound(context, eventLoop: clientEL)
         let attempt = pool.startStreamingExchange(
             head: head,
             requestBody: body,
-            clientChannel: ctx.channel,
+            clientChannel: context.channel,
             authSource: authSource,
-            forcedProxy: pacPlan.proxyChain.first
+            forcedProxy: proxies.first
         )
         // The upstream this exchange dials, fixed at selection: the pool's
         // last selection may belong to a concurrent request by the time a
@@ -518,6 +546,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         attempt.result
             .hop(to: clientEL)
             .whenComplete { result in
+                let ctx = bound.value
                 switch result {
                 case .success(let exchangeResult):
                     if let authMethod = exchangeResult.authMethod {
@@ -546,21 +575,35 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     let observedTarget = SensitiveValueSanitizer.observableTarget(head.uri)
                     let failedUpstream = Self.attributedUpstream(exchangeUpstream, for: error)
                     let message = Self.exchangeFailureMessage(target: observedTarget, upstream: failedUpstream, error: error)
-                    if Self.shouldFallbackToDirectAfterProxyExchangeFailure(
-                        hasDirectFallback: hasDirectFallback,
-                        error: error
-                    ) {
-                        self.logger.log(.warning, "\(message); falling back to DIRECT.", category: .proxy)
-                        self.handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: ctx)
+                    let remaining = proxies.dropFirst()
+                    let beforeExchange = attempt.failedBeforeExchange
+                    if ctx.channel.isActive, let previous = exchangeUpstream,
+                       remaining.first != nil || (directFallback && self.directFallbackAllowedByCurrentMode()),
+                       Self.canTryNextPACRoute(method: head.method, failedBeforeExchange: beforeExchange, error: error) {
+                        let next = remaining.first.map { SensitiveValueSanitizer.observableTarget($0.endpoint) } ?? "DIRECT"
+                        let event = RuntimeEvent(
+                            kind: .routing, event: "routing.http_pac_retry",
+                            detail: "target=\(observedTarget) upstream=\(previous) next=\(next) beforeExchange=\(beforeExchange)"
+                        )
+                        self.eventSink?(event)
+                        self.logger.log(.warning, "\(message). Trying \(next) (\(event.event)).", category: .proxy)
+                        if remaining.isEmpty {
+                            self.handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: ctx)
+                        } else {
+                            self.forwardHTTP(
+                                head: head, body: body, infoID: infoID, target: target, context: ctx, proxies: remaining,
+                                directFallback: directFallback, failureLevel: failureLevel
+                            )
+                        }
                     } else {
-                        let report = Self.upstreamFailureReport("upstream.exchange_failed", level: upstreamFailureLevel, for: error)
+                        let report = Self.upstreamFailureReport("upstream.exchange_failed", level: failureLevel, for: error)
                         self.connectFailureLog.report(
                             report.event, level: report.level,
                             target: observedTarget, upstream: failedUpstream, error: error,
                             message: message
                         )
                         self.onRequestCompleted(.failed(Self.upstreamPathFailureClass(error)), nil)
-                        if ctx.channel.isActive {
+                        if ctx.channel.isActive, !ConnectionPoolError.isStreamingResponseInterrupted(error) {
                             self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
                         }
                         self.onConnectionClosed(infoID)
@@ -676,7 +719,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     }
                     let attached = upstream.pipeline.addHandler(building: {
                         DirectHTTPResponseForwarder(
-                            clientChannel: clientChannel,
+                            clientChannel: clientChannel, ticket: ticket,
                             onComplete: {
                                 onRequestCompleted(.succeeded, "DIRECT")
                                 onConnectionClosed(infoID)
@@ -696,10 +739,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         bodyFuture.flatMap {
                             upstream.writeAndFlush(HTTPClientRequestPart.end(nil))
                         }.whenFailure { error in
-                            // Closing the origin reports the failure once,
-                            // through the forwarder.
-                            logger.log(directFailureLevel, "Direct HTTP request write failed: \(error.displayDescription)", category: .proxy)
-                            upstream.close(mode: .all, promise: nil)
+                            // Deliver the failure before close can look like EOF.
+                            upstream.pipeline.fireErrorCaught(error)
                         }
                     }
                 case .failure(let error) where Self.isLocalRefusal(error):
@@ -967,6 +1008,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     /// origin failure, no fallback, no strict-mode hint.
     static func isLocalRefusal(_ error: Error) -> Bool {
         ConnectionPoolError.isVPNTransitionDuringConnect(error) || ConnectionPoolError.isConnectionTrackingFull(error)
+            || ConnectionPoolError.isExchangeRetired(error)
     }
 
     private func refuseLocally(_ error: Error, context: ChannelHandlerContext?, clientChannel: Channel? = nil, infoID: UUID) {
@@ -1137,7 +1179,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) { return (nil, .error) }
         // The VPN-transition sweep closed it on purpose and counted it in
         // `vpn.tunnels_migrated` (#148); the upstream did nothing wrong.
-        if ConnectionPoolError.isVPNTransitionDuringConnect(error) { return (nil, .info) }
+        if ConnectionPoolError.isVPNTransitionDuringConnect(error) || ConnectionPoolError.isExchangeRetired(error) { return (nil, .info) }
         // Refused and reported by the transition registry (#156).
         if ConnectionPoolError.isConnectionTrackingFull(error) { return (nil, .info) }
         return (event, level)
@@ -1515,6 +1557,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
     }
 
     private let clientChannel: Channel
+    private let ticket: TransitionTicket?
     private let onComplete: () -> Void
     private let onError: (Error) -> Void
     private var backpressure: HTTPResponseBackpressureController?
@@ -1523,8 +1566,12 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
     /// `.end` arrived, or the failure was reported: report nothing more.
     private var settled = false
 
-    package init(clientChannel: Channel, onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void) {
+    package init(
+        clientChannel: Channel, ticket: TransitionTicket? = nil,
+        onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void
+    ) {
         self.clientChannel = clientChannel
+        self.ticket = ticket
         self.onComplete = onComplete
         self.onError = onError
     }
@@ -1544,6 +1591,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
     }
 
     package func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !settled else { return }
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let head):
@@ -1562,6 +1610,10 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
                 clientChannel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(body)), promise: nil)
             }
         case .end(let trailers):
+            if !context.channel.isActive, ticket?.isRetired == true {
+                fail(ConnectionPoolError.vpnTransitionDuringConnect)
+                return
+            }
             settled = true
             let written = if let backpressure {
                 backpressure.write(.end(trailers), flush: true, upstreamContext: context)
@@ -1583,8 +1635,9 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
     }
 
     package func errorCaught(context: ChannelHandlerContext, error: Error) {
-        context.close(promise: nil)
+        // Closing can synchronously re-enter with a decoder-generated end.
         fail(error)
+        context.close(promise: nil)
     }
 
     /// The origin socket closed before `.end`: the origin hung up, or a VPN

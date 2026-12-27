@@ -441,8 +441,13 @@ final class AppState: ObservableObject {
         phase = .ready
         if FirstRunSetup.isNeeded(by: config), !setupWasClosed() {
             setup.open(.launch)
-        } else {
-            isShowingOnboarding = config.authMode == .ntlmv2 && !credentialManager.hasSavedCredentials(for: config)
+        } else if config.authMode == .ntlmv2 {
+            switch savedPasswordForSetup(config) {
+            case .missing: isShowingOnboarding = true
+            case .saved: break
+            case .unavailable:
+                lastErrorMessage = "Could not check the saved password. Check Keychain access and reopen Authentication settings."
+            }
         }
         updateCoordinator.onStatus = { [weak self] status in self?.updateStatus = status }
         updateCoordinator.start(automaticChecks: appPreferences.automaticUpdateChecks)
@@ -812,19 +817,38 @@ final class AppState: ObservableObject {
 
     // MARK: - Credentials
 
-    func savePassword(_ password: String) {
-        // After the quit's fence no app administration starts: the store is not written, and the host is not told.
-        guard !quitFence else { return }
-        let hash: SecretBytes
-        do {
-            // The only plaintext entry in the credential pipeline is the `SecureField` string, released when this returns.
-            hash = try NTLMAuth.ntHash(for: password)
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
-            return
+    func savedPasswordForSetup(_ config: ProxyConfig) -> SavedCredentialStatus {
+        let status = credentialManager.savedCredentialStatus(for: config)
+        if case .unavailable(let reason) = status {
+            record(RuntimeEvent(kind: .auth, event: "auth.credentials_unavailable",
+                                detail: "source=setup reason=\(reason)"), level: .warning)
         }
-        if saveCredentialHash(hash) { isShowingOnboarding = false }
+        return status
+    }
+
+    /// The password sheet owns its DNS draft until the required credential has been saved (#473).
+    func finishPasswordSetup(password: String, applyDNS: () -> Void) -> Bool {
+        guard phase == .ready, !quitFence else { return false }
+        if config.authMode != .systemNegotiated {
+            guard !password.isEmpty, savePassword(password) else { return false }
+        }
+        applyDNS()
+        saveConfig()
+        isShowingOnboarding = false
+        return true
+    }
+
+    @discardableResult
+    func savePassword(_ password: String) -> Bool {
+        guard !quitFence else { return false }
+        do {
+            return saveCredentialHash(try NTLMAuth.ntHash(for: password))
+        } catch {
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=save outcome=refused reason=hash_failed"), level: .error)
+            lastErrorMessage = "Could not prepare the password. Enter it again to retry."
+            return false
+        }
     }
 
     /// Saves an NTLM hash for the draft's identity and tells the host. False, with the banner, when it was not saved.
@@ -833,34 +857,56 @@ final class AppState: ObservableObject {
         do {
             try credentialManager.saveHash(hash, for: config)
         } catch {
-            lastErrorMessage = error.localizedDescription
-            logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=save outcome=refused reason=\(error.credentialReadFailureReason)"), level: .error)
+            lastErrorMessage = Self.credentialSaveError
             return false
         }
-        logStore.log(.notice, "Saved proxy credentials to Keychain.", category: .auth)
+        if lastErrorMessage == Self.credentialSaveError { lastErrorMessage = nil }
+        record(RuntimeEvent(kind: .auth, event: "auth.credential_store", detail: "operation=save outcome=saved"))
         notifyCredentialsChanged()
         return true
     }
+
+    private static let credentialSaveError = "Could not save the password. Check Keychain access, then try again."
 
     func clearCredentials() {
         guard !quitFence else { return }
         do {
             try credentialManager.clear(for: config)
             isShowingOnboarding = true
-            logStore.log(.notice, "Cleared saved credentials.", category: .auth)
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store", detail: "operation=clear outcome=cleared"))
             notifyCredentialsChanged()
         } catch {
-            lastErrorMessage = error.localizedDescription
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=clear outcome=refused reason=\(error.credentialReadFailureReason)"), level: .error)
+            lastErrorMessage = "Could not clear the password. Check Keychain access, then try again."
         }
     }
 
-    /// The host drops the credential it caches. A notice the host did not admit is owed and sent again on a later snapshot.
     private func notifyCredentialsChanged() {
-        guard !quitFence else { return }
+        owedNotices.credentialsChanged.changed()
+        sendCredentialNoticeIfDue()
+    }
+
+    private func sendCredentialNoticeIfDue() {
+        guard !quitFence, let attempt = owedNotices.credentialsChanged.reserve() else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let admitted = await self.submitNotice(.credentialsChanged)
-            self.owedNotices.credentialsChanged = admitted ? 0 : self.owedNotices.credentialsChanged + 1
+            guard let self, !self.quitFence else { return }
+            let outcome = await self.submitCredentialNotice()
+            let next = self.owedNotices.credentialsChanged.finished(outcome)
+            guard !self.quitFence else { return }
+            self.record(RuntimeEvent(kind: .auth, event: "auth.credential_notice",
+                                     detail: "attempt=\(attempt) outcome=\(outcome.rawValue) exhausted=\(next == .exhausted)"),
+                        level: outcome == .admitted ? .notice : .warning)
+            switch next {
+            case .sendLatest:
+                self.sendCredentialNoticeIfDue()
+            case .exhausted:
+                self.lastErrorMessage = "The running proxy could not refresh its credentials. Restart the proxy to load the change."
+            case .wait:
+                break
+            }
         }
     }
 
@@ -1220,21 +1266,19 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Submits a notice and says whether the host admitted it.
-    private func submitNotice(_ command: ControlRuntimeCommand) async -> Bool {
-        guard let control, let incarnation else { return false }
+    private func submitCredentialNotice() async -> CredentialNotice.Admission {
+        guard let control, let incarnation else { return .refused }
         do {
             let admission = try await control.submit(
-                command, requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
+                .credentialsChanged, requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
                 deadline: .after(RuntimeEditorSession.exchangeBudget, from: .now)
             )
-            if case .rejected = admission { return false }
-            return true
+            if case .rejected = admission { return .refused }
+            return .admitted
         } catch RuntimeClientError.admissionUnknown {
-            // It may have been admitted; a notice is not replayed blindly.
-            return true
+            return .unknown
         } catch {
-            return false
+            return .refused
         }
     }
 
@@ -1359,9 +1403,7 @@ final class AppState: ObservableObject {
         + "Check which modules are running, and start the one you need again."
 
     private func payOwedNotices() {
-        if owedNotices.credentialsChanged > 0, owedNotices.credentialsChanged <= OwedNotices.attempts {
-            notifyCredentialsChanged()
-        }
+        sendCredentialNoticeIfDue()
         if let helperReplaced = owedNotices.preflight, owedNotices.preflightAttempts <= OwedNotices.attempts {
             owedNotices.preflight = nil
             refreshPreflight(helperReplaced: helperReplaced)
@@ -2127,10 +2169,49 @@ private final class FirstSignal: @unchecked Sendable {
     }
 }
 
+/// One cache invalidation out and at most one newer change behind it (#473).
+/// Reserve synchronously so snapshots arriving before the task runs cannot spend the same retry twice.
+enum CredentialNotice {
+    enum Admission: String { case admitted, unknown, refused }
+    enum Next { case wait, sendLatest, exhausted }
+
+    case idle, due(Int), sending(Int), superseded
+
+    mutating func changed() {
+        switch self {
+        case .idle, .due: self = .due(1)
+        case .sending, .superseded: self = .superseded
+        }
+    }
+
+    mutating func reserve() -> Int? {
+        guard case .due(let attempt) = self else { return nil }
+        self = .sending(attempt)
+        return attempt
+    }
+
+    mutating func finished(_ admission: Admission) -> Next {
+        switch self {
+        case .superseded:
+            self = .due(1)
+            return .sendLatest
+        case .sending(let attempt):
+            self = .idle
+            // An unknown admission might have succeeded. Replay only a known refusal.
+            guard admission == .refused else { return .wait }
+            guard attempt <= OwedNotices.attempts else { return .exhausted }
+            self = .due(attempt + 1)
+            return .wait
+        case .idle, .due:
+            preconditionFailure("Finish a credential notice only after reserving it. Overlapping sends lose the latest save (#473).")
+        }
+    }
+}
+
 /// Notices the host did not admit, owed to it. Each is one flag or count, never a queue.
 private struct OwedNotices {
     static let attempts = 3
-    var credentialsChanged = 0
+    var credentialsChanged = CredentialNotice.idle
     var preflight: Bool?
     var preflightAttempts = 0
 }

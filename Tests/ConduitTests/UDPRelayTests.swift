@@ -234,7 +234,6 @@ final class UDPRelayTests: XCTestCase {
         relay.stop()
         close(echoFD)
 
-        XCTAssertNotNil(response, "Should receive a response through the relay")
         XCTAssertEqual(response, payload, "Response should match sent payload")
     }
 

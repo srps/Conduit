@@ -9,6 +9,7 @@ struct SetupWizardView: View {
 
     @State private var password = ""
     @State private var confirmPassword = ""
+    @State private var passwordSaveFailed = false
     @State private var dnsServers = ""
     @State private var detectedDNS: [DetectedDNSConfig] = []
     @State private var useDetectedDNS = true
@@ -49,6 +50,10 @@ struct SetupWizardView: View {
 
             Spacer()
 
+            if passwordSaveFailed {
+                Label("Password not saved. Check Keychain access and enter it again.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
             HStack {
                 Button("Skip for now") {
                     appState.isShowingOnboarding = false
@@ -56,13 +61,11 @@ struct SetupWizardView: View {
                 }
                 Spacer()
                 Button("Save and Continue") {
-                    saveDNS()
-                    if !isKerberosMode && passwordsMatch {
-                        appState.savePassword(password)
-                    }
-                    appState.saveConfig()
-                    appState.isShowingOnboarding = false
-                    dismiss()
+                    let saved = appState.finishPasswordSetup(password: password, applyDNS: saveDNS)
+                    password = ""
+                    confirmPassword = ""
+                    passwordSaveFailed = !saved
+                    if saved { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!isKerberosMode && !passwordsMatch)
@@ -108,7 +111,10 @@ struct SetupWizardView: View {
                 }
                 if passwordsMatch {
                     Button("Save NTLMv2 Credentials") {
-                        appState.savePassword(password)
+                        passwordSaveFailed = !appState.savePassword(password)
+                        password = ""
+                        confirmPassword = ""
+                        if !passwordSaveFailed { appState.isShowingOnboarding = false }
                     }
                     .buttonStyle(.bordered)
                 }

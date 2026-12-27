@@ -11,7 +11,6 @@ final class HelperSubprocessTests: XCTestCase {
         _ script: String,
         milliseconds: Int,
         maxOutputBytes: Int = HelperSubprocess.defaultMaxOutputBytes,
-        terminationGrace: Int = HelperSubprocess.terminationGraceMilliseconds,
         drainGrace: Int = HelperSubprocess.drainGraceMilliseconds
     ) throws -> HelperSubprocess.Result {
         try HelperSubprocess.run(
@@ -19,7 +18,6 @@ final class HelperSubprocessTests: XCTestCase {
             ["-c", script],
             deadline: HelperLineIO.deadline(afterMilliseconds: milliseconds),
             maxOutputBytes: maxOutputBytes,
-            terminationGrace: terminationGrace,
             drainGrace: drainGrace
         )
     }

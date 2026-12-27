@@ -62,8 +62,6 @@ final class ConnectTimeoutTests: XCTestCase {
         )
     }
 
-    // MARK: - CONNECTCoordinator has connectUpstreamTunnel
-
     @MainActor
     func testConnectUpstreamTunnelFailsWithNoUpstreams() async {
         let logger = DiscardingLogSink()
@@ -322,8 +320,6 @@ final class ConnectTimeoutTests: XCTestCase {
         pool.closeAll()
         try? await serverChannel.close().get()
     }
-
-    // MARK: - Health check via pool still works
 
     @MainActor
     func testHealthCheckWithUnreachableUpstream() async {

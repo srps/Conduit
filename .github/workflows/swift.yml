@@ -111,17 +111,12 @@ jobs:
         ONLY: ${{ needs.changes.outputs.packaging }}
       run: python3 scripts/check.py --job packaging --only "$ONLY"
 
-  tests:
-    # ConduitTests in three parts of about the same length, each on its own
-    # runner. On a pull request they start from the build main saved last; the
-    # first part saves it there.
+  build-tests:
+    # Build ConduitTests once and hand the compiled test bundle to the three
+    # test shards, instead of compiling ConduitTests three times (decision 0069).
+    # On pull requests this starts from main's saved build; on main it saves it.
     needs: changes
     if: needs.changes.outputs.tests != 'none'
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    name: tests (${{ matrix.part }})
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -130,14 +125,43 @@ jobs:
       uses: ./.github/actions/saved-build
       with:
         mode: restore
-    - name: Run tests
-      env:
-        PART: ${{ matrix.part }}
-      run: python3 scripts/check.py --job "tests-$PART"
-    - if: github.event_name == 'push' && matrix.part == 1
+    - name: Build and pack ConduitTests
+      run: python3 scripts/check.py --job build-tests
+    - name: Upload test bundle
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test-bundle
+        path: .build/test-bundle.tar
+        retention-days: 1
+    - if: github.event_name == 'push'
       uses: ./.github/actions/saved-build
       with:
         mode: save
+
+  tests:
+    # ConduitTests in three parts of about the same length, each on its own
+    # runner, running the bundle built once in build-tests (decision 0069).
+    needs: [changes, build-tests]
+    if: needs.changes.outputs.tests != 'none'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    name: tests (${{ matrix.part }})
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Download test bundle
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: test-bundle
+        path: .build
+    - name: Run tests
+      env:
+        PART: ${{ matrix.part }}
+        CONDUIT_TEST_BUNDLE: .build/test-bundle.tar
+      run: python3 scripts/check.py --job "tests-$PART"
 
   simulator:
     # The command-line tools end to end: every pm-sim scenario, the pm-proxy
@@ -451,7 +475,7 @@ jobs:
     # The one check main requires (decision 0062). It must run and fail when
     # another job fails, is cancelled or never runs: GitHub counts a skipped
     # required check as passing.
-    needs: [checks, changes, build, packaging, tests, simulator, vpn-model-plan, vpn-model-shard,
+    needs: [checks, changes, build, packaging, build-tests, tests, simulator, vpn-model-plan, vpn-model-shard,
             vpn-model-detection, vpn-model-override, vpn-model-reference, vpn-model-platform]
     if: always() && github.event_name != 'schedule'
     name: CI verdict

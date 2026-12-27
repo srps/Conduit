@@ -412,7 +412,6 @@ final class RuntimeServiceObservationTests: XCTestCase {
 
     // MARK: - Lanes
 
-    /// A full read lane, which carries the pulls and the reads, leaves every stop and the ordinary lane reservable.
     @RuntimeActor func testAFullReadLaneLeavesEveryStopAndTheOrdinaryLaneReservable() async throws {
         let harness = try RuntimeServiceHarness()
         let transport = harness.transport()

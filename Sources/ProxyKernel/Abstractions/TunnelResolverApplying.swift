@@ -30,6 +30,8 @@ package protocol TunnelResolverApplying: Sendable {
     func applyAll(hostnames: [String], listenIP: String) async -> (succeeded: [String], failed: [String])
 
     /// Remove `/etc/resolver/<host>` files for each hostname. Used on tunnel
-    /// shutdown and on hostname-set changes.
-    func removeAll(hostnames: [String]) async
+    /// shutdown and on hostname-set changes. Return only unresolved names
+    /// so the next cleanup can retry them.
+    @discardableResult
+    func removeAll(hostnames: [String]) async -> [String]
 }

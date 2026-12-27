@@ -5,6 +5,7 @@ import ProxyKernel
 import ConduitShared
 import HelperSupport
 import SystemConfiguration
+import Security
 
 package struct FakeUpdatePreflight: UpdatePreflighting {
     package let failure: String?
@@ -32,7 +33,8 @@ package struct FakeUpdatePreflight: UpdatePreflighting {
 package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendable {
     /// The refusal a scripted failure throws. Names the domain when the
     /// operation carried one, because the resolver tests match on it.
-    package struct Refused: Error, LocalizedError {
+    package struct Refused: PrivilegeOperationFailure, LocalizedError {
+        var refusedBeforeExecution: Bool { true }
         let operation: PrivilegedOperation
         let subject: String?
         package var errorDescription: String? { "helper refused \(subject ?? operation.rawValue)" }
@@ -587,8 +589,13 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
             }
             try content.write(to: resolverDirectory.appendingPathComponent(values[0]), atomically: true, encoding: .utf8)
         case .removeDNS:
-            guard let domain = values.first else { return }
-            try? FileManager.default.removeItem(at: resolverDirectory.appendingPathComponent(domain))
+            guard let domain = values.first, HelperInputValidator.validateDomain(domain) else {
+                throw PrivilegeClientError.executionFailed("removeDNS requires a valid domain")
+            }
+            if unlink(resolverDirectory.appendingPathComponent(domain).path) != 0 {
+                let code = errno
+                if code != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+            }
         case .startDNSRelay:
             let target = values.first.flatMap { Int($0) }
             if let target { _ = vpnDNSRelay.start(targetPort: target) }
@@ -1157,7 +1164,76 @@ package final class FakeDNSProbe: @unchecked Sendable {
     }
 }
 
-// MARK: - InMemorySecretStore
+// MARK: - Credential storage
+
+/// One synthetic generic password. Check the actual Security dictionaries
+/// at the storage boundary without retaining a query or logging a value.
+final class FakeKeychainItem: @unchecked Sendable {
+    private let lock = NSLock()
+    private let account: String
+    private var value: SecretBytes?
+    private var failure: OSStatus?
+    private var adds = 0
+    private var deletes = 0
+
+    init(account: String) { self.account = account }
+
+    var writeFailure: OSStatus? {
+        get { lock.withLock { failure } }
+        set { lock.withLock { failure = newValue } }
+    }
+
+    var addCount: Int { lock.withLock { adds } }
+    var deleteCount: Int { lock.withLock { deletes } }
+
+    private func matches(_ query: NSDictionary) -> Bool {
+        query[kSecClass] as? String == kSecClassGenericPassword as String
+            && query[kSecAttrService] as? String == "io.github.srps.Conduit"
+            && query[kSecAttrAccount] as? String == account
+    }
+
+    var items: KeychainStore.Items {
+        KeychainStore.Items(
+            update: { [self] query, attributes in
+                lock.withLock {
+                    guard matches(query), (query as NSDictionary).count == 3,
+                          (attributes as NSDictionary).count == 1,
+                          let bytes = (attributes as NSDictionary)[kSecValueData] as? Data else { return errSecParam }
+                    guard value != nil else { return errSecItemNotFound }
+                    if let failure { return failure }
+                    value = SecretBytes(bytes)
+                    return errSecSuccess
+                }
+            },
+            add: { [self] query, _ in
+                lock.withLock {
+                    adds += 1
+                    guard matches(query), (query as NSDictionary)[kSecAttrAccessible] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String,
+                          let bytes = (query as NSDictionary)[kSecValueData] as? Data else { return errSecParam }
+                    if let failure { return failure }
+                    guard value == nil else { return errSecDuplicateItem }
+                    value = SecretBytes(bytes)
+                    return errSecSuccess
+                }
+            },
+            copyMatching: { [self] query, result in
+                lock.withLock {
+                    guard matches(query), let value else { return errSecItemNotFound }
+                    result?.pointee = value.withUnsafeBytes { Data($0) as CFData }
+                    return errSecSuccess
+                }
+            },
+            delete: { [self] query in
+                lock.withLock {
+                    deletes += 1
+                    guard matches(query) else { return errSecParam }
+                    value = nil
+                    return errSecSuccess
+                }
+            }
+        )
+    }
+}
 
 /// A `SecretStore` that forgets on exit, for a host whose credential
 /// controls must not reach the login Keychain. Counts its reads, and can be
@@ -1168,6 +1244,8 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     private var secrets: [String: SecretBytes] = [:]
     private var _loads = 0
     private var _existsCalls = 0
+    private var _saveFailure: (any Error)?
+    private var _existenceFailure: (any Error)?
     private var _loadFailure: (any Error)?
     private var _loadDelay: TimeInterval = 0
 
@@ -1180,6 +1258,16 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
 
     /// How many times `exists(account:)` has been called.
     package var existsCalls: Int { lock.withLock { _existsCalls } }
+
+    package var saveFailure: (any Error)? {
+        get { lock.withLock { _saveFailure } }
+        set { lock.withLock { _saveFailure = newValue } }
+    }
+
+    package var existenceFailure: (any Error)? {
+        get { lock.withLock { _existenceFailure } }
+        set { lock.withLock { _existenceFailure = newValue } }
+    }
 
     /// Thrown by every `load(account:)` while set.
     package var loadFailure: (any Error)? {
@@ -1195,7 +1283,10 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     }
 
     package func save(secret: SecretBytes, account: String) throws {
-        lock.withLock { secrets[account] = secret }
+        try lock.withLock {
+            if let failure = _saveFailure { throw failure }
+            secrets[account] = secret
+        }
     }
 
     private let holdCondition = NSCondition()
@@ -1228,8 +1319,9 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     }
 
     package func exists(account: String) throws -> Bool {
-        lock.withLock {
+        try lock.withLock {
             _existsCalls += 1
+            if let failure = _existenceFailure { throw failure }
             return secrets[account] != nil
         }
     }
@@ -1295,10 +1387,20 @@ package final class FakeNetworkLocationStore: NetworkLocationStoring, @unchecked
     package func refuseWrites(toService serviceID: String, _ refuse: Bool) {
         lock.withLock { if refuse { refusedServices.insert(serviceID) } else { refusedServices.remove(serviceID) } }
     }
+    private var nextWrite: (@Sendable () -> Void)?
+    package func beforeNextWrite(_ action: @escaping @Sendable () -> Void) {
+        lock.withLock { nextWrite = action }
+    }
+
     private var _committedWrites = 0
     package var committedWrites: Int { lock.withLock { _committedWrites } }
     package func compareAndWrite(_ request: NetworkSettingsRequest) throws {
         try request.validate()
+        let action = lock.withLock {
+            defer { nextWrite = nil }
+            return nextWrite
+        }
+        action?()
         try lock.withLock {
             if let nextActiveLocation { state.activeLocationID = nextActiveLocation; self.nextActiveLocation = nil }
             guard !failWrites, !refusedServices.contains(request.serviceID) else { throw NetworkSettingsError.unavailable }

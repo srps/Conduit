@@ -85,8 +85,8 @@ class Listed(RuleTest):
 
 class Selection(RuleTest):
     fix = 'correct `paths` and `but_not` in CHECKS, or `select`, in scripts/check.py'
-    always = {'event-catalogue', 'decisions', 'model-drift', 'saved-build', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
-    here = {item.name for item in check.CHECKS if not item.ci_only and item.name != 'simulator-build'}
+    always = {'event-catalogue', 'decisions', 'model-drift', 'saved-build', 'xctest-shard', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
+    here = {item.name for item in check.CHECKS if not item.ci_only and item.name not in check.CI_ONLY_BUILDS}
 
     def expect(self, names, *files):
         self.assertEqual(selected(*files), names, f'{files}\nfix: correct `paths` in CHECKS, or `select`{WHY}')
@@ -138,6 +138,7 @@ class Selection(RuleTest):
     def test_a_check_runs_when_anything_it_links_changes(self):
         builds = {'kernel-imports': ['ProxyKernel'], 'handler-isolation': ['ProxyKernel'],
                   'updater': ['ConduitUpdater'], 'updater-signed': ['ConduitUpdater'],
+                  'build-tests': ['ConduitTests'],
                   'tests-1': ['ConduitTests'], 'tests-2': ['ConduitTests'], 'tests-3': ['ConduitTests'], 'perf-gate': ['pm-sim']}
         self.assertLessEqual({'ProxyKernel', 'PlatformMac', 'HelperSupport', 'ConduitShared', 'RuntimeEvents'}, self.linked('ConduitUpdater'))
         for item in check.CHECKS:
@@ -163,7 +164,7 @@ class Selection(RuleTest):
             return {job: names for job, names in check.plan(list(files), is_documentation).items() if names and job != 'checks'}
 
     def test_ci_plans_what_a_change_needs(self):
-        parts = {'tests-1', 'tests-2', 'tests-3'}
+        parts = {'build-tests', 'tests-1', 'tests-2', 'tests-3'}
         for path, jobs in {
             'Sources/ProxyKernel/Proxy/CONNECTHandler.swift': {'build', 'packaging', 'simulator', *parts},
             'Sources/Conduit/Views/SettingsView.swift': {'build', *parts},

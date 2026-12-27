@@ -98,12 +98,19 @@ struct RuntimeModuleStart: Equatable, Sendable {
     var displacesOwedSave = false
 }
 
+/// A session Stop normally owns its revision. After exhaustion every Stop still fences at Int.max,
+/// so those Stops need distinct identities without granting a new revision to any Start (#463).
+struct RuntimeDNSStop: Equatable, Sendable {
+    let revision: Int
+    var exhaustionID: UUID?
+}
+
 /// The one fixed pending slot of a module. A newer admission on the module replaces it, so the bound is the three modules.
 enum RuntimeModulePending: Equatable, Sendable {
     /// A member of group `start.group`'s one shared prepare.
     case start(RuntimeModuleStart)
-    /// DNS's Stop disable save, admitted at `revision`.
-    case stopSave(revision: Int)
+    /// A disable or, when restore failed, the enable that keeps DNS serving.
+    case stopSave(RuntimeDNSStop)
 }
 
 /// One module's intent. `enabled` is the session permission: what a companion activation, a repair or a reload may act on. `fenced` is a
@@ -126,10 +133,14 @@ struct RuntimeModuleIntent: Equatable, Sendable {
 struct RuntimeModuleIntents: Equatable, Sendable {
     private(set) var counter: Int
     private(set) var terminal = false
-    /// Whether the quit's reserved flush window is open (decision 0015): set in the latch's own turn when the quit reserves one, and
-    /// cleared once, when the window closes or its deadline passes. A flush's write claim holds only while it is set, so a flush admitted
-    /// but not yet at its replacement writes nothing after the window. A write already past its claim completes, and the quit joins it.
-    var quitFlushOpen = false
+    /// Cleared when the declared saves finish. A worker checks the cutoff itself even if the timer is still queued (0015).
+    var quitFlushDeadline: ContinuousClock.Instant?
+
+    func permitsSave(quitFlush: Bool, at instant: ContinuousClock.Instant) -> Bool {
+        if !quitFlush { return !terminal }
+        return terminal && quitFlushDeadline.map { instant < $0 } == true
+    }
+
     private(set) var modules: PrivateModuleSlots<RuntimeModuleIntent>
     /// DNS's configured `forwarderEnabled`, separate from its runtime permission: the store's adopted value, a session Stop's disable, or
     /// an explicit DNS Start's verified write. A companion activation reads it; it is never a permission by itself.
@@ -185,7 +196,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
     mutating func recordVerifiedDNSWrite(_ enabled: Bool, intentRevision: Int?, ownEnable: Bool) {
         guard let intentRevision, dnsIntentRevision == intentRevision else { return }
         switch modules.dns.pending {
-        case .stopSave(let revision) where revision == intentRevision:
+        case .stopSave(let stop) where stop.revision == intentRevision && stop.exhaustionID == nil:
             guard enabled == dnsConfigured || ownEnable else { return }
             modules.dns.pending = nil
         case .start(var start) where start.displacesOwedSave:
@@ -218,7 +229,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
             }
             // A configured Start is no DNS intent, so it may not displace the disable save a session Stop still owes from DNS's one slot,
             // held there itself or by an explicit DNS Start that displaced it.
-            if request.actions[module] == .configuredStart, modules[module].pending.owesStopSave {
+            if request.actions[module] == .configuredStart, owesDNSStopSave {
                 return .failure(.busy(module))
             }
         }
@@ -227,7 +238,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
         // Only an explicit Start changes a module's control. The companion is recorded in the ticket, and DNS's slot, save and revision stay.
         for module in actionable where request.actions[module] == .start || request.actions[module] == .configuredStart {
             // A DNS Start carries the disable save the slot still owes, never ends it (decision 0015).
-            let displacesOwedSave = module == .dns && modules.dns.pending.owesStopSave
+            let displacesOwedSave = module == .dns && owesDNSStopSave
             supersede(module, at: group)
             var intent = modules[module]
             // A Start that replaces an authorized one not yet settled inherits its prior and takes the module from it at once: the
@@ -295,7 +306,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
             if module == .dns, persistsDNSStop {
                 dnsConfigured = false
                 dnsIntentRevision = advanced ? revision : nil
-                intent.pending = .stopSave(revision: revision)
+                intent.pending = .stopSave(RuntimeDNSStop(revision: revision, exhaustionID: advanced ? nil : UUID()))
             }
             modules[module] = intent
         }
@@ -323,7 +334,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
                 guard let intentRevision = dnsIntentRevision else {
                     preconditionFailure("a DNS Start is admitted only under a DNS intent revision, and only a Stop at the maximum clears it")
                 }
-                vacated = .stopSave(revision: intentRevision)
+                vacated = .stopSave(RuntimeDNSStop(revision: intentRevision))
             }
             modules[module].pending = vacated
             if let revision { modules[module].revision = revision }
@@ -429,24 +440,38 @@ struct RuntimeModuleIntents: Equatable, Sendable {
         modules.dns.enabled = true
     }
 
-    /// A session Stop of DNS at `revision` whose teardown kept DNS serving, because a service still used the relay after the restore. While
+    /// A session Stop of DNS whose teardown kept DNS serving, because a service still used the relay after the restore. While
     /// it is still DNS's latest admission, its configured intent goes back to on and its save is owed again, so the save writes the enable
     /// and a relaunch serves DNS. The fence and the permission stay a Stop's. A newer Start or Stop of DNS keeps its own intent. Returns
     /// whether the intent was kept.
-    mutating func keepConfiguredAfterKeptStop(revision: Int) -> Bool {
-        guard !terminal, dnsIntentRevision == revision, modules.dns.revision == revision else { return false }
+    mutating func keepConfiguredAfterKeptStop(_ stop: RuntimeDNSStop) -> Bool {
+        guard !terminal, modules.dns.revision == stop.revision else { return false }
+        if stop.exhaustionID != nil {
+            guard pendingDNSStop == stop else { return false }
+        } else {
+            // A shared write may already have verified this Stop's provisional disable.
+            guard dnsIntentRevision == stop.revision else { return false }
+        }
         dnsConfigured = true
-        modules.dns.pending = .stopSave(revision: revision)
+        modules.dns.pending = .stopSave(stop)
         return true
     }
 
-    func stopSaveIsCurrent(revision: Int) -> Bool {
-        modules.dns.pending == .stopSave(revision: revision)
+    var owesDNSStopSave: Bool { modules.dns.pending.owesStopSave }
+
+    var pendingDNSStop: RuntimeDNSStop? {
+        guard case .stopSave(let stop) = modules.dns.pending else { return nil }
+        return stop
     }
 
-    /// Ends the Stop's disable save once its write verified. A failed or unverified write leaves it owed.
-    mutating func finishStopSave(revision: Int) {
-        if stopSaveIsCurrent(revision: revision) { modules.dns.pending = nil }
+    func owes(_ stop: RuntimeDNSStop, enabled: Bool) -> Bool {
+        pendingDNSStop == stop && dnsConfigured == enabled
+    }
+
+    mutating func finishStopSave(_ stop: RuntimeDNSStop, enabled: Bool) -> Bool {
+        guard owes(stop, enabled: enabled) else { return false }
+        modules.dns.pending = nil
+        return true
     }
 
     // MARK: - Observation

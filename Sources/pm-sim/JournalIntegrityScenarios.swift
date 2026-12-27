@@ -104,11 +104,34 @@ enum JournalIntegrityScenarios {
         }
         let versionOne = unread.isEmpty && names().isEmpty
 
+        // A temporary loss of directory traversal before the first read
+        // must not authorize an apply or erase the records once access returns (#431).
+        events.withLockedValue { $0.removeAll() }
+        let prior = locked.appendingPathComponent("platform-state.json")
+        let bytes = try Data(contentsOf: prior)
+        let uncertain = PlatformStateJournal(fileURL: prior, eventSink: sink)
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: locked.path)
+        let idle = uncertain.knowsSurfaceIsIdle(.systemDNS)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+        let applying = EnvironmentManager(journal: uncertain, homeDirectory: locked, commandRunner: machine.run, eventSink: sink)
+        var refused = false
+        do {
+            _ = try applying.apply(config: config, endpoints: .configured(config), logger: nil)
+        } catch NetworkSettingsError.unreadableJournal {
+            refused = true
+        }
+        uncertain.recordPrior(surface: .resolverFile, scope: "corp.example", value: nil)
+        let preserved = try Data(contentsOf: prior) == bytes
+        let protected = !idle && refused && preserved && machine.launchdEnvironment["HTTP_PROXY"] == nil
+            && details("platform.journal_unreadable").first?.contains("reason=read_failed") == true
+            && details("platform.journal_write_failed") == ["operation=record_prior surface=resolverFile reason=journal_unreadable"]
+
         return ScenarioResult(
             name: "journal-integrity", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0,
             clientsClosedEarly: 0, totalBytes: 0, durationSeconds: Date().timeIntervalSince(began),
             aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [
+                .init("a failed first read blocks apply and preserves prior records after access returns", protected),
                 .init("a newer journal fails closed with journal_unreadable, and the apply writes nothing", failedClosed),
                 .init("the newer journal is kept byte for byte", kept),
                 .init("three refused writes are one journal_write_failed", refusedOnce),

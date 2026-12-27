@@ -215,7 +215,7 @@ enum RuntimeHostEffectsScenario {
     /// gets its own wake fake; only the wake exercise keeps and fires its own.
     private static func effects(
         _ fakes: Fakes, home: URL, pac: (any PacEvaluator)? = nil, wake: FakeSystemWakeObserver = FakeSystemWakeObserver(),
-        hold: HeldSetenv? = nil, vpn: FakeVPNStatusObserver = FakeVPNStatusObserver(),
+        hold: HeldPlatformWrite? = nil, vpn: FakeVPNStatusObserver = FakeVPNStatusObserver(),
         path: FakeNetworkPathObserver = FakeNetworkPathObserver(),
         locations: FakeNetworkLocationStore? = nil,
         dnsProbe: (@Sendable (Int) -> LoopbackLiveness)? = nil,
@@ -232,7 +232,7 @@ enum RuntimeHostEffectsScenario {
             portHolderProbe: fakes.probe,
             loopbackPortProbe: fakes.loopback.liveness(port:),
             commandRunner: { launchPath, arguments in
-                hold?.pass(launchPath, arguments)
+                if launchPath == "/bin/launchctl", arguments.first == "setenv" { hold?.pass() }
                 return try machine.run(launchPath, arguments)
             },
             dnsProbe: dnsProbe ?? fakes.dns.liveness(onPort:),
@@ -270,6 +270,8 @@ enum RuntimeHostEffectsScenario {
         var notes: [String] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         let host: RuntimeHost
+        let memory = MemoryCheckSchedule.scripted(footprintsMB: [40, 95])
+        let samples = NIOLockedValueBox(0)
         let logger = HeldFileLogger(directory: home.appendingPathComponent("held-logger", isDirectory: true))
         do {
             host = try await RuntimeHost.open(
@@ -279,7 +281,10 @@ enum RuntimeHostEffectsScenario {
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
                 effects: effects(fakes, home: home),
-                memoryCheck: .scripted(footprintsMB: [40, 95])
+                memoryCheck: MemoryCheckSchedule(interval: memory.interval) {
+                    samples.withLockedValue { $0 += 1 }
+                    return try memory.read()
+                }
             )
         } catch {
             notes.append("workflow host did not open: \(error.localizedDescription)")
@@ -336,6 +341,9 @@ enum RuntimeHostEffectsScenario {
             check("the blocking-edit step completed", false)
         }
 
+        // A retained host must stop sampling even when repeated failures no longer emit events (#465).
+        await host.shutdown()
+        let atQuit = samples.withLockedValue { $0 }
         // Released only when the settlement and the physical flush both confirm; otherwise the host and root stay pinned.
         let settlement = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
         check("the workflow host settles before its root is released", settlement == .settled)
@@ -347,6 +355,7 @@ enum RuntimeHostEffectsScenario {
         logger.log(.notice, "held logger witness")
         check("the logger's file open is held", logger.joinHeld())
         let held = await host.flushEvents()
+        check("the retained host took no memory samples during the held drain after Quit", samples.withLockedValue { $0 } == atQuit)
         check("a held logger drain ends at its bounded wait", held.logger == .timedOut)
         check("the held logger leaves the artifact confirmation alone", held.allConfirmed)
         let capStarted = ContinuousClock.now
@@ -1434,6 +1443,7 @@ enum RuntimeHostEffectsScenario {
         config.upstreams = [fakes.upstream.proxy]
         let probe = FakeDNSProbe(answering: [53])
         let wake = FakeSystemWakeObserver()
+        let files = HeldStateFileWrite()
         let host: RuntimeHost
         let earlier: Int
         do {
@@ -1446,7 +1456,7 @@ enum RuntimeHostEffectsScenario {
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home, wake: wake, locations: locations, dnsProbe: probe.liveness(onPort:)),
+                effects: effects(fakes, home: home, wake: wake, locations: locations, dnsProbe: probe.liveness(onPort:), stateFiles: files),
                 dnsHealthProbeInterval: .milliseconds(20)
             )
         } catch {
@@ -1490,7 +1500,24 @@ enum RuntimeHostEffectsScenario {
             check("the next wake's repair clears the DNS error and lands",
                   try await dnsError(readBy: clients.control, becomes: false) && serviceDNS() == .list(["127.0.0.1"]))
             locations.refuseWrites(true)
-            let refused = await host.stopDNS()
+            // Two facade Stops join one physical restore. Only the newer admission may save the result (#463).
+            let writes = files.writes
+            let restore = HeldPlatformWrite()
+            defer { restore.release() }
+            restore.arm()
+            locations.beforeNextWrite { restore.pass() }
+            let first = Task { await host.stopDNS() }
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            while !restore.isHeld, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
+            let revision = host.moduleRevisions.dns
+            let second = Task { await host.stopDNS() }
+            while host.moduleRevisions.dns == revision, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
+            let overlapped = restore.isHeld && host.moduleRevisions.dns > revision
+            restore.release()
+            let older = await first.value
+            let refused = await second.value
+            check("overlapping Stops leave the relay enabled without a transient disable on disk",
+                  overlapped && !restore.timedOut && older.keptServing == [.dns] && older.dnsSave == .owed && files.writes == writes)
             check("a Stop whose restore is refused leaves DNS serving the service on 127.0.0.1",
                   refused.keptServing == [.dns] && !refused.stopped.contains(.dns) && serviceDNS() == .list(["127.0.0.1"]))
             check("the relay and the forwarder stay up together",
@@ -1868,7 +1895,7 @@ enum RuntimeHostEffectsScenario {
         var notes: [String] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         let machine = fakes.machine
-        let held = HeldSetenv()
+        let held = HeldPlatformWrite()
         let vpn = FakeVPNStatusObserver()
         // The tunnel is up at the start: entry files wait for a `.connected` report (decision 0048).
         vpn.primedState = .connected
@@ -1937,8 +1964,28 @@ enum RuntimeHostEffectsScenario {
             check("no entry file outlives the tunnel or the Stop", machine.resolverFile(for: "corp.example") == nil)
             check("the reload reports its pass not current", seen.reload == .adopted(.reconcileAttempted(currentAtEnd: false)))
 
-            // The process quit ends the composed service before the root is released.
-            await host.shutdown()
+            // The same declared editor save that succeeds in the module exercise must be refused at the cutoff (#464).
+            let deadline = RuntimeDeadline.after(.seconds(30), from: .now)
+            let incarnation = try await clients.control.readSnapshot(deadline: deadline).stamp.incarnation
+            let observation = try await clients.editor.read(
+                requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
+                budget: try ControlWireBudget(1_000), deadline: deadline
+            )
+            guard case .observation(let observed) = observation, let baseline = observed.components.preferences.baseline else {
+                throw RuntimeClientError.unexpectedReply
+            }
+            let before = try PrivateConfigurationBridge.makeValues(from: observed).preferences
+            var late = before
+            late.showMenuBarIcon.toggle()
+            let save = ControlRequestID(rawValue: UUID())
+            let request = try PrivateConfigurationBridge.makePreferencesRequest(
+                preferences: late, requestID: save, incarnation: incarnation,
+                budget: try ControlWireBudget(1_000), preferencesBaseline: baseline
+            )
+            await host.shutdown(reservingFlushUntil: .now, flushing: try ControlQuitFlush(configuration: nil, preferences: save))
+            let admission = try await clients.editor.submitPreferences(requestID: save, deadline: deadline) { request }
+            check("the declared preferences save is refused at the Quit deadline", admission == .rejected(.hostStopping))
+            check("the expired flush leaves preferences unchanged", try AppPreferencesPersistence.load(in: environment) == before)
             let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
             check("the flag host settles before its root is released", settled == .settled)
             let flush = await host.flushEvents()
@@ -2014,7 +2061,7 @@ enum RuntimeHostEffectsScenario {
     /// release and both settlements. Every wait is bounded, and the hold is released on every path.
     @RuntimeActor
     private static func reloadAndStopWhileHeld(
-        _ client: any RuntimeClient, host: RuntimeHost, held: HeldSetenv, vpn: FakeVPNStatusObserver, machine: FakeMachine
+        _ client: any RuntimeClient, host: RuntimeHost, held: HeldPlatformWrite, vpn: FakeVPNStatusObserver, machine: FakeMachine
     ) async throws -> HeldFlagWitness {
         defer { held.release() }
         var witness = HeldFlagWitness()
@@ -2645,33 +2692,30 @@ private final class HeldLoopbackListener {
     }
 }
 
-/// Parks the first `launchctl setenv` after `arm()` until `release()`, so the flag exercise can act while that write is out. A call on the
-/// main thread is never parked, as a host running the write inline would make it: it is recorded instead. The park is bounded, so a
-/// release the exercise never reaches fails its checks instead of hanging the run. Counts the writes it saw.
-private final class HeldSetenv: @unchecked Sendable {
+/// Parks one physical write with a timeout. Record a main-thread call without blocking the thread that must release it.
+private final class HeldPlatformWrite: @unchecked Sendable {
     private let lock = NSLock()
     private let gate = DispatchSemaphore(value: 0)
     private var armed = false
     private var reached = false
     private var onMainThread = false
     private var released = false
-    private var setenvCount = 0
+    private var writeCount = 0
     private var parkTimedOut = false
 
     var isHeld: Bool { lock.withLock { reached } }
     var reachedOnMainThread: Bool { lock.withLock { onMainThread } }
-    var writes: Int { lock.withLock { setenvCount } }
+    var writes: Int { lock.withLock { writeCount } }
     var timedOut: Bool { lock.withLock { parkTimedOut } }
 
     func arm() {
         lock.withLock { armed = true }
     }
 
-    func pass(_ launchPath: String, _ arguments: [String]) {
-        guard launchPath == "/bin/launchctl", arguments.first == "setenv" else { return }
+    func pass() {
         let isMain = Thread.isMainThread
         let park = lock.withLock { () -> Bool in
-            setenvCount += 1
+            writeCount += 1
             guard armed else { return false }
             armed = false
             reached = true
@@ -2699,6 +2743,8 @@ private final class HeldStateFileWrite: StateFileAccessing, @unchecked Sendable 
     private var armed = false
     private var held = false
 
+    private var replacements = 0
+    var writes: Int { condition.withLock { replacements } }
     var isHeld: Bool { condition.withLock { held } }
 
     func arm() { condition.withLock { armed = true } }
@@ -2717,6 +2763,7 @@ private final class HeldStateFileWrite: StateFileAccessing, @unchecked Sendable 
 
     func replaceConfigurationFile(_ file: StateRootFile, bytes: Data) -> Result<Void, ConfigurationFileWriteError> {
         condition.withLock {
+            replacements += 1
             guard armed else { return }
             armed = false
             held = true

@@ -105,6 +105,8 @@ On a four-core GitHub runner the nightly full-tier reference took TLC 111 s for 
 
 Synced at 7199264 (origin/main at 0.7.0): since 50808a30 the kept Stop (8395495, 8a29485, c9bfbd1, fa381f0) is modelled as `dns = "kept"`, `RuntimeHost.swift`, `RuntimeHostLifecycle.swift` and `SystemDNSManager.swift` joined `OVERRIDE_COVERED`, and the relay's recheck fixes (420d7ac to f914a10) were checked and left `RecheckOver` and `LosesOn` as they were. Before that, synced at 50808a30, the combined design with the #330 review follow-ups (pending cleanup, bounded verification, the probe through the relay; then the sticky real-query failure, the deferred relay stop owned by the publisher, and the age gate with its watchdog; then the failure per half, the arm that reads the relay's counts, and the watchdog bound to the loop's steps). Move it forward only after you confirm, function by function, that the model still describes the code at the new commit.
 
+In #435, `ProxyOrchestrator.applyConfigChange` rejects duplicate enabled tunnel IDs before it publishes a configuration or restarts DNS. A rejected edit leaves the forwarder and the override unchanged. Accepted DNS edits still take `AppRestartBegin` and `AppRestartEnd` and request the same pass after the rebind.
+
 | Model | Code |
 | --- | --- |
 | `vkey`, `svc`, `ver`, `ClientRewrite`, `ClientLoopback`, `ClientDelete`, `ClientPublishDNS`, `ClientPublishIPv4`, `ClientIPv4Flap`, `ClientIPv4Back` | the VPN client writing `State:/Network/Service/<id>/DNS` and `/IPv4` (another process) |

@@ -405,7 +405,6 @@ final class CFPACEvaluatorTests: XCTestCase {
     func testRejectedEntryTypeNeverCarriesHostOrURL() {
         let chain = CFPACEvaluator().routeChain(for: ["https://secret.example.com/path?token=x 1", "very-long-directive-keyword-here x"])
         XCTAssertEqual(chain.rejected.map(\.type), ["OTHER", "OTHER"])
-        XCTAssertTrue(chain.rejected.allSatisfy { $0.type.count <= 16 })
     }
 
     // MARK: - Resource lifetime

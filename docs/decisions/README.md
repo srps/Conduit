@@ -92,3 +92,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0066](0066-verify-the-proxys-kerberos-proof.md) | Verify the proxy's Kerberos proof, and turn off the key exchange that leaks | accepted | implemented | pending |
 | [0067](0067-ci-runs-what-a-change-needs.md) | CI runs what a change needs, and code cannot leave its model behind | accepted | implemented | none |
 | [0068](0068-pull-requests-start-from-mains-build.md) | Pull requests start from main's build | accepted | implemented | none |
+| [0069](0069-build-tests-once-per-run.md) | Build ConduitTests once and share the test bundle across CI shards | accepted | implemented | passed |

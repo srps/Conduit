@@ -266,9 +266,12 @@ package final class TunnelForwarder: @unchecked Sendable {
     package private(set) var activeDefinitions: [UUID: TunnelDefinition] = [:]
     package let sessionTracker: TunnelSessionTracker
     private let dnsResponder: TunnelDNSResponder
+    private let dnsResponderPort: Int
     private let resolverManager: (any TunnelResolverApplying)?
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
-    private var managedHostnames: [String] = []
+    /// Includes failed removals across stops. All writes reserve space for
+    /// their cleanup within the tunnel-definition limit (#444).
+    private var managedHostnames: Set<String> = []
     /// Last computed DNS override status. Cached so reconcile() can return an accurate value when
     /// the active proxied hostname set hasn't changed (and we skipped the DNS refresh) — without
     /// this, the early-return path would report `.notNeeded` even with live overrides in place.
@@ -287,6 +290,9 @@ package final class TunnelForwarder: @unchecked Sendable {
         connectionPool: ConnectionPool,
         logger: any LogSink,
         resolverManager: (any TunnelResolverApplying)? = nil,
+        // A simulated resolver directory needs no system port. Tests bind
+        // ephemeral UDP sockets so they cannot take the live app's traffic.
+        dnsResponderPort: Int = TunnelResolverPort.port,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil
     ) {
         self.eventSink = eventSink
@@ -295,6 +301,7 @@ package final class TunnelForwarder: @unchecked Sendable {
         self.connectionPool = connectionPool
         self.logger = logger
         self.resolverManager = resolverManager
+        self.dnsResponderPort = dnsResponderPort
         self.dnsResponder = TunnelDNSResponder(group: group, logger: logger)
         self.sessionTracker = TunnelSessionTracker(
             limits: .init(maxGlobal: 128, maxPerTunnel: 32)
@@ -424,31 +431,41 @@ package final class TunnelForwarder: @unchecked Sendable {
             .map { TunnelDefinition.hostNameForValidation($0.remoteHost).lowercased() })
     }
 
-    /// Bring the DNS responder and `/etc/resolver/*` files in line with `desiredProxiedHostnames()`.
-    /// Idempotent: if the set of hostnames we've *successfully* written resolver files for already
-    /// matches the desired set, this is a no-op so frequent reconciles don't thrash the UDP
-    /// listener or re-poke the privileged helper.
-    ///
-    /// The comparison intentionally uses `managedHostnames` (only populated after successful
-    /// resolver writes) rather than `dnsResponder.activeOverrides` (populated *before* writes are
-    /// attempted). Otherwise a prior partial failure would never be retried, because the in-memory
-    /// override map would falsely report the full desired set as already "current."
-    /// Updates `dnsOverrideStatus` as a side effect.
     private func reconcileDNSOverride() async {
         let desired = desiredProxiedHostnames()
-        let current = Set(managedHostnames)
-        guard desired != current else { return }
-
-        if desired.isEmpty {
-            await teardownDNSOverride()
-        } else {
-            dnsOverrideStatus = await setupDNSOverride(hostnames: Array(desired).sorted())
+        guard !desired.isEmpty else {
+            if !managedHostnames.isEmpty || dnsOverrideStatus != .notNeeded { await teardownDNSOverride() }
+            return
         }
+
+        await removeResolvers(except: desired)
+        // Retaining a file after a failed removal does not mean the DNS
+        // responder is running. Only a fully applied set can skip the bind.
+        if case .active(let names) = dnsOverrideStatus, Set(names) == desired { return }
+        dnsOverrideStatus = await setupDNSOverride(hostnames: desired.sorted())
+    }
+
+    /// Keep a slot for every unresolved removal. An existing name can be
+    /// rewritten at capacity. Excess new names wait for the next reconcile.
+    static func resolverWrites(_ desired: [String], holding managed: Set<String>) -> (write: [String], deferred: [String]) {
+        var free = DomainResourceLimits.tunnelDefinitions - managed.count
+        var write: [String] = [], deferred: [String] = []
+        for name in desired {
+            if managed.contains(name) {
+                write.append(name)
+            } else if free > 0 {
+                free -= 1
+                write.append(name)
+            } else {
+                deferred.append(name)
+            }
+        }
+        return (write, deferred)
     }
 
     private func setupDNSOverride(hostnames: [String]) async -> TunnelDNSOverrideStatus {
         do {
-            try await dnsResponder.start(host: "127.0.0.1", port: TunnelResolverPort.port)
+            try await dnsResponder.start(host: "127.0.0.1", port: dnsResponderPort)
         } catch {
             logger.log(.warning, "Tunnel DNS responder failed to start: \(error.displayDescription)", category: .tunnel)
             return .unavailable(reason: "DNS responder bind failed: \(error.displayDescription)")
@@ -463,26 +480,43 @@ package final class TunnelForwarder: @unchecked Sendable {
             return .unavailable(reason: "Privileged helper not available")
         }
 
-        await resolver.cleanupStale(activeHostnames: Set(hostnames))
-        let (succeeded, failed) = await resolver.applyAll(hostnames: hostnames, listenIP: loopback)
-        managedHostnames = succeeded
-
+        // A failed removal has already been attempted in this pass.
+        await resolver.cleanupStale(activeHostnames: managedHostnames.union(hostnames))
+        let plan = Self.resolverWrites(hostnames, holding: managedHostnames)
+        let (succeeded, writeFailures) = await resolver.applyAll(hostnames: plan.write, listenIP: loopback)
+        managedHostnames.formUnion(succeeded)
+        if !plan.deferred.isEmpty {
+            let event = RuntimeEvent(kind: .config, event: "tunnel.resolver_capacity",
+                                     detail: "held=\(managedHostnames.count) deferred=\(plan.deferred.count)")
+            eventSink?(event)
+            logger.log(.warning, "Tunnel DNS: resolver writes deferred until cleanup succeeds. \(event.detail ?? "")", category: .tunnel)
+        }
+        let failed = writeFailures + plan.deferred
         if failed.isEmpty {
             return .active(hostnames: succeeded)
         } else if !succeeded.isEmpty {
             return .partial(succeeded: succeeded, failed: failed)
         } else {
-            return .unavailable(reason: "All resolver file writes failed")
+            return .unavailable(reason: plan.write.isEmpty ? "Waiting for resolver cleanup" : "All resolver file writes failed")
         }
     }
 
+    private func removeResolvers(except desired: Set<String>) async {
+        let retired = managedHostnames.subtracting(desired)
+        guard let resolver = resolverManager, !retired.isEmpty else { return }
+        let failed = await resolver.removeAll(hostnames: retired.sorted())
+        managedHostnames.subtract(retired)
+        managedHostnames.formUnion(failed)
+        let event = RuntimeEvent(kind: .config, event: "tunnel.resolver_cleanup",
+                                 detail: "removed=\(retired.count - failed.count) failed=\(failed.count)")
+        eventSink?(event)
+        logger.log(failed.isEmpty ? .info : .warning, "Tunnel DNS cleanup: \(event.detail ?? "")", category: .tunnel)
+    }
+
     private func teardownDNSOverride() async {
-        if let resolver = resolverManager, !managedHostnames.isEmpty {
-            await resolver.removeAll(hostnames: managedHostnames)
-        }
-        managedHostnames.removeAll()
+        await removeResolvers(except: [])
         await dnsResponder.stop()
-        dnsOverrideStatus = .notNeeded
+        dnsOverrideStatus = managedHostnames.isEmpty ? .notNeeded : .unavailable(reason: "Resolver removal pending")
     }
 
     /// Reconcile running tunnels with a new set of definitions.

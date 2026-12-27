@@ -115,17 +115,24 @@ final class ConfigurationStore {
     private let session: StateRootSession
     private let access: any StateFileAccessing
     private let work: PlatformWork
+    let timing: RuntimeServiceTiming
     private var records = ConfigurationSlots(runtime: Record(), platform: Record(), preferences: Record())
     private(set) var values: ConfigurationValues?
-    /// Whether one operation holds the store's single slot. It is set before the first suspension and cleared when the call returns.
-    private(set) var isBusy = false
+    /// Nil while held. A saved Start waking late needs to distinguish an on-time release from one after its cutoff (0065).
+    private(set) var availableSince: ContinuousClock.Instant?
+    private(set) var isBusy: Bool {
+        get { availableSince == nil }
+        set { availableSince = newValue ? nil : timing.now() }
+    }
 
     /// Built over the root's session. The bootstrap is the one writer-owned capability, and it pairs a plan with the lease it was resolved
     /// under, so a foreign plan cannot be paired with this lease. Other roots can validly own their own sessions and stores.
-    init(session: StateRootSession, access: any StateFileAccessing, work: PlatformWork) {
+    init(session: StateRootSession, access: any StateFileAccessing, work: PlatformWork, timing: RuntimeServiceTiming = .system) {
         self.session = session
         self.access = access
         self.work = work
+        self.timing = timing
+        availableSince = timing.now()
     }
 
     /// What the store holds for a component, in this turn, with no I/O (decisions 0032 and 0034). Only after an observation was made:

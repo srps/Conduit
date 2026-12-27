@@ -1,44 +1,48 @@
-# Getting Started from source
+# Getting started from source
 
-This guide is for contributors: it builds Conduit from source and runs it headless or as an app. To install a release and set it up, see the [quick start](quick-start.md). Agents and scripts that configure an installed Conduit should use [agent setup](agent-setup.md).
+To install a release, follow the [quick start](quick-start.md). The steps below let you try Conduit from a checkout while the installed app keeps serving your Mac.
 
-## Prerequisites
+## Build from source
 
-- **macOS 26** (Tahoe) or later
-- The **Xcode 27.2+ toolchain**, the version CI builds with — its Command Line Tools are enough to build; running the test suite needs **Xcode 27.2+** itself (XCTest ships with Xcode)
-- An upstream proxy to authenticate against (or just use it as a local forwarding proxy)
+Use an Apple Silicon Mac with macOS 26 or later and full Xcode. The package uses Swift tools 6.4 and CI runs Xcode 27.2. Point `DEVELOPER_DIR` at your Xcode installation in each Terminal window. The standalone Command Line Tools lack XCTest.
 
-## Build from Source
-
-```bash
+```sh
 git clone https://github.com/srps/Conduit.git
 cd Conduit
-swift build
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcrun swift build --product pm-proxy
+xcrun swift build --product pmctl
+bin="$(xcrun swift build --show-bin-path)"
 ```
 
-The first build fetches SwiftNIO and takes ~60–90 seconds. Subsequent builds are incremental.
+## Run a headless proxy
 
-## Option A: Headless Proxy (CLI)
+This starts a direct-only proxy and DNS forwarder on free loopback ports. It leaves the Mac's proxy settings, DNS settings, resolver files and login items alone. Use a fresh, short path so the control socket fits.
 
-Run the proxy as a standalone daemon — no GUI, no system side effects:
-
-```bash
-swift run pm-proxy --port 3128 --state-dir /tmp/pm-proxy
+```sh
+state="$(mktemp -d /tmp/pm-XXXXXX)"
+printf 'State directory %s\n' "$state"
+"$bin/pm-proxy" --minimal --state-dir "$state" --port 0 --dns-port 0 --status-interval 2
 ```
 
-This starts:
-- HTTP/SOCKS5 proxy on `localhost:3128`
-- NDJSON status stream to stderr (every 2 seconds by default)
+Leave the process running. Standard output contains newline-delimited JSON, starting with a `ready` record. With `--status-interval 2`, changed status is reported at most once every two seconds. Logs go to standard error. Add `--socks-port 0` if you also want a SOCKS5 listener.
 
-Test it works:
+In another Terminal window in the same checkout, substitute the printed directory below. The ready file records which ports the operating system assigned. `pmctl status` asks the running instance for its current state.
 
-```bash
-curl -x http://localhost:3128 https://httpbin.org/ip
+```sh
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+state='/tmp/pm-XXXXXX'
+bin="$(xcrun swift build --show-bin-path)"
+"$bin/pmctl" status --state-dir "$state"
+port="$(plutil -extract proxyPort raw -o - "$state/ready.json")"
+curl --noproxy '' -I -x "http://127.0.0.1:$port" https://example.com/
 ```
 
-### Configure an Upstream Proxy
+The last command makes an external request. Skip it on an isolated network. Press **Control-C** in the first window to stop the test process. For a startup check that exits on its own, see [agent setup](agent-setup.md#headless-check-without-the-app).
 
-Create a config file at `/tmp/pm-proxy/config.json`:
+### Configure an upstream proxy
+
+After stopping the test process, save the following as `config.json` in the same temporary directory. Replace the example host and port with your proxy's address.
 
 ```json
 {
@@ -58,116 +62,42 @@ Create a config file at `/tmp/pm-proxy/config.json`:
 }
 ```
 
-[Agent setup](agent-setup.md#3-write-the-configuration) explains each field.
+Start it again in the first window, omitting `--minimal` so Conduit reads the file. The command-line ports override the configured listener ports for this run. Read the new `ready.json` before trying another request.
 
-Then run with that state dir:
-
-```bash
-swift run pm-proxy --state-dir /tmp/pm-proxy
+```sh
+"$bin/pm-proxy" --state-dir "$state" --port 0 --dns-port 0 --status-interval 2
 ```
 
-### Auth Modes
+`systemNegotiated` can use your macOS Kerberos ticket. Check it with `klist`. The headless tool starts with an empty in-memory credential store and cannot use the app's saved NTLM credentials. To try NTLMv2 or password fallback, use the [installed app](quick-start.md#3-follow-the-setup). Mode `none` sends no credentials and returns a proxy's `407` challenge to the client. See [configuration fields](agent-setup.md#3-write-the-configuration).
 
-| Mode | What it does |
-|------|-------------|
-| `systemNegotiated` | Kerberos from your ticket, with NTLM fallback. Conduit answers only when the proxy asks, so it also suits a proxy that asks for nothing |
-| `ntlmv2` | NTLMv2 only; requires a password saved in the app |
+## Try the menu bar app
 
-For Kerberos, ensure you have a valid ticket:
+Build a separate dev bundle and launch a new instance.
 
-```bash
-klist  # check existing tickets
-kinit your.username@YOUR.REALM  # if none exist
+```sh
+./bundle-app.sh --dev
+open -n -a "$PWD/Conduit Dev.app" --args --section dns
 ```
 
-## Option B: GUI App
+**Conduit Dev** uses scratch state and fake machine services for proxy settings, the helper and Keychain. Notifications, network-path monitoring and wake observation still use macOS. Use synthetic settings. See [trying a change in the app](../CONTRIBUTING.md#try-a-change-in-the-app) for more options.
 
-Build and install the app bundle:
+## Run the DNS forwarder on its own
 
-```bash
-./bundle-app.sh --install
+```sh
+xcrun swift run pm-dns --minimal --port 0 --verbose
 ```
 
-This installs `Conduit.app` to `/Applications`. Launch it from Spotlight or Launchpad.
+Read the port in the `pm-dns running on` message. In a second window, substitute that number for `<port>` below. Only this query goes to the test listener. Keep your system DNS settings unchanged.
 
-On first launch, macOS may show a Gatekeeper warning because the app is ad-hoc signed. Right-click → **Open** → click **Open** in the dialog. This is only needed once.
-
-### First-Time Setup
-
-When no upstream and no PAC URL are configured, the app opens **Set Up Conduit**: the upstream, sign-in, local port, a test through the proxy, and the login and system options. The [quick start](quick-start.md#3-follow-the-setup) describes each screen. **Set Up Conduit…** in the menu bar popover opens it again.
-
-### Privileged Helper (Optional)
-
-System proxy changes, DNS management, and the port 53 relay require admin. By default the app prompts each time. To eliminate repeated prompts:
-
-```bash
-sudo ./install-helper.sh
+```sh
+port='<port>'
+dig @127.0.0.1 -p "$port" example.com
 ```
 
-This installs a LaunchDaemon that handles privileged operations.
+Stop the forwarder with **Control-C**.
 
-To have the helper admit only Conduit itself, not any program running as you, sign the app with a local identity before installing the helper. Once, as yourself:
+## Next steps
 
-```bash
-scripts/create-signing-identity.sh
-```
-
-It asks you for a one-time transfer passphrase, then macOS asks for it once more when importing the key into your login keychain.
-
-Then rebuild and reinstall the app (`./bundle-app.sh --install` signs with that identity and the hardened runtime) and rerun `sudo ./install-helper.sh`: it pins the app's signing certificate. App updates signed with the same identity keep working without reinstalling the helper. An ad-hoc signed app leaves the helper unenforced and the install says so.
-
-Remove it with:
-
-```bash
-sudo ./uninstall-helper.sh
-```
-
-## Option C: Standalone DNS Forwarder
-
-Run just the DNS-over-HTTPS forwarder:
-
-```bash
-swift run pm-dns --minimal --port 5353 --verbose
-```
-
-Point your system DNS at `127.0.0.1:5353`. Internal domains go through corporate DNS; external domains resolve via DoH (Cloudflare, Quad9, Google).
-
-## Verify Everything Works
-
-```bash
-# HTTP request through proxy
-curl -x http://localhost:3128 https://httpbin.org/ip
-
-# HTTPS CONNECT tunnel
-curl -x http://localhost:3128 https://www.google.com -I
-
-# Check proxy status (if running pm-proxy with --status-interval)
-# The NDJSON stream shows connection counts, upstream health, etc.
-```
-
-## Architecture
-
-```
-Conduit/
-├── Sources/
-│   ├── ProxyKernel/       — portable core (Foundation + NIO only)
-│   ├── ProxyAuth/         — Kerberos/NTLM (GSS + CommonCrypto)
-│   ├── ProxyPAC/          — PAC evaluator (CFNetwork)
-│   ├── PlatformMac/       — macOS glue (Security, SystemConfiguration…)
-│   ├── Conduit/      — SwiftUI GUI app
-│   ├── pm-proxy/          — headless CLI daemon
-│   ├── pm-dns/            — standalone DoH forwarder
-│   ├── pm-sim/            — fault-injection simulator
-│   └── pmctl/             — control CLI for the daemon
-└── Tests/
-    └── ConduitTests/ — 1,100+ tests
-```
-
-See [`docs/architecture.md`](architecture.md) for the full module graph and design rationale.
-
-## Next Steps
-
-- [`docs/architecture.md`](architecture.md) — module graph, dependency invariants
-- [`docs/STYLE.md`](STYLE.md) — engineering discipline
-- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — how to contribute
-- [`ROADMAP.md`](../ROADMAP.md) — what's planned next
+- [Build the app and run tests](../CONTRIBUTING.md) with the same toolchain as CI.
+- [Explore the architecture](architecture.md) and [engineering guidelines](STYLE.md).
+- [Review the roadmap](../ROADMAP.md) before planning a change.

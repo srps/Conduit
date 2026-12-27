@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import XCTest
 import PlatformMac
 import ProxyKernel
@@ -12,7 +11,6 @@ import ProxyKernel
 /// Each lifetime reports to a callback of its own, set after the stop that ended the one before. A report the first lifetime's
 /// callback had already claimed when it was stopped can only land in the first log, so the second log hears from the restart alone.
 final class NetworkMonitorTests: XCTestCase {
-    /// Waits, bounded, until `reports` holds an entry.
     private func waitForReport(in reports: LockedLog<NetworkPathState>) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(5)
         while reports.values.isEmpty, ContinuousClock.now < deadline {

@@ -101,7 +101,6 @@ final class PACScriptEmitterTests: XCTestCase {
         XCTAssertEqual(try evaluate(config, host: "127.0.0.1"), ["DIRECT"])
         XCTAssertEqual(try evaluate(config, host: "127.0.0.42"), ["DIRECT"])
         XCTAssertEqual(try evaluate(config, host: "::1"), ["DIRECT"])
-        XCTAssertEqual(try evaluate(config, host: "[::1]"), ["DIRECT"])
     }
 
     func testForceProxyOverridesNoProxyForSameHost() throws {

@@ -56,7 +56,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
             intents.retire(held)
             XCTAssertEqual(intents.modules.dns.enabled, before.enabled, "held: \(dnsEnabled) \(stopFirst)")
             XCTAssertEqual(intents.modules.dns.fenced, before.fenced, "held: \(dnsEnabled) \(stopFirst)")
-            XCTAssertEqual(intents.modules.dns.pending, stopFirst ? .stopSave(revision: held.dnsIntentRevision) : nil,
+            XCTAssertEqual(intents.modules.dns.pending, stopFirst ? .stopSave(RuntimeDNSStop(revision: held.dnsIntentRevision)) : nil,
                            "held: a disable save the Start displaced is owed again")
 
             let failed = try admitted(&intents, request(dns: .start))
@@ -84,7 +84,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
             group: start.group, priorEnabled: false, priorFenced: true, displacesOwedSave: true
         )))
         held.retire(start)
-        XCTAssertTrue(held.stopSaveIsCurrent(revision: start.dnsIntentRevision), "the displaced disable save is owed again")
+        XCTAssertEqual(held.pendingDNSStop, RuntimeDNSStop(revision: start.dnsIntentRevision), "the displaced disable save is owed again")
         held.observeDurableDNS(true)
         XCTAssertFalse(held.dnsConfigured, "a reload adopts no stale enable while it is owed")
         XCTAssertEqual(held.admit(request(proxy: .start, dns: .configuredStart, tunnels: .start)), .failure(.busy(.dns)))
@@ -121,7 +121,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
             late.stop([.dns], reason: .session)
             let staged = try captured(&late, admitted(&late, request(dns: .start)))
             late.stop(Set(ControlModule.allCases), reason: reason)
-            XCTAssertTrue(late.stopSaveIsCurrent(revision: staged.dnsIntentRevision), "\(reason): the Stop gave the save back")
+            XCTAssertEqual(late.pendingDNSStop, RuntimeDNSStop(revision: staged.dnsIntentRevision), "\(reason): the Stop gave the save back")
             late.recordVerifiedDNSWrite(true, for: staged)
             XCTAssertNil(late.modules.dns.pending, "\(reason): its own late enable ends the obligation")
             XCTAssertTrue(late.dnsConfigured, "\(reason)")
@@ -132,7 +132,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let staged = try captured(&overtaken, admitted(&overtaken, request(dns: .start)))
         let newer = overtaken.stop([.dns], reason: .session)
         overtaken.recordVerifiedDNSWrite(true, for: staged)
-        XCTAssertTrue(overtaken.stopSaveIsCurrent(revision: newer))
+        XCTAssertEqual(overtaken.pendingDNSStop, RuntimeDNSStop(revision: newer))
         XCTAssertFalse(overtaken.dnsConfigured)
 
         let endings: [(String, (inout RuntimeModuleIntents, RuntimeLifecycleTicket) throws -> Int)] = [
@@ -155,7 +155,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
             intents.stop([.dns], reason: .session)
             let grouped = try admitted(&intents, request(proxy: .start, dns: .start))
             let keyed = try end(&intents, grouped)
-            XCTAssertTrue(intents.stopSaveIsCurrent(revision: keyed), "\(label): the disable save is still owed")
+            XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: keyed), "\(label): the disable save is still owed")
             XCTAssertFalse(intents.dnsConfigured, label)
         }
     }
@@ -315,7 +315,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let revision = stopped.modules.dns.revision
         let observed = PrivateModuleSlots<Int?>(proxy: stopped.modules.proxy.revision, dns: revision, tunnels: nil)
         _ = try stopped.admit(request(proxy: .start, dns: .conditionalActivation, expected: observed)).get()
-        XCTAssertTrue(stopped.stopSaveIsCurrent(revision: save), "the companion keeps the Stop's disable save")
+        XCTAssertEqual(stopped.pendingDNSStop, RuntimeDNSStop(revision: save), "the companion keeps the Stop's disable save")
         XCTAssertEqual(stopped.modules.dns.revision, revision, "the companion does not advance DNS's revision")
         XCTAssertTrue(stopped.modules.dns.fenced)
 
@@ -436,27 +436,27 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let stop = kept.stop([.dns], reason: .session)
         kept.recordVerifiedDNSWrite(false, intentRevision: stop, ownEnable: false)
         XCTAssertNil(kept.modules.dns.pending, "a shared write of the disable ended the obligation")
-        XCTAssertTrue(kept.keepConfiguredAfterKeptStop(revision: stop))
+        XCTAssertTrue(kept.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: stop)))
         XCTAssertTrue(kept.dnsConfigured)
-        XCTAssertTrue(kept.stopSaveIsCurrent(revision: stop), "the enable is owed again")
+        XCTAssertEqual(kept.pendingDNSStop, RuntimeDNSStop(revision: stop), "the enable is owed again")
         XCTAssertTrue(kept.modules.dns.fenced, "the fence stays a Stop's")
         XCTAssertFalse(kept.modules.dns.enabled)
 
         var newerStop = RuntimeModuleIntents(dnsEnabled: true)
         let older = newerStop.stop([.dns], reason: .session)
         newerStop.stop([.dns], reason: .session)
-        XCTAssertFalse(newerStop.keepConfiguredAfterKeptStop(revision: older))
+        XCTAssertFalse(newerStop.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: older)))
         XCTAssertFalse(newerStop.dnsConfigured)
 
         var newerStart = RuntimeModuleIntents(dnsEnabled: true)
         let stopped = newerStart.stop([.dns], reason: .session)
         _ = try admitted(&newerStart, request(dns: .start))
-        XCTAssertFalse(newerStart.keepConfiguredAfterKeptStop(revision: stopped))
+        XCTAssertFalse(newerStart.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: stopped)))
 
         var quit = RuntimeModuleIntents(dnsEnabled: true)
         let beforeQuit = quit.stop([.dns], reason: .session)
         quit.stop(Set(ControlModule.allCases), reason: .processQuit)
-        XCTAssertFalse(quit.keepConfiguredAfterKeptStop(revision: beforeQuit))
+        XCTAssertFalse(quit.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: beforeQuit)))
     }
 
     /// A save that staged the Stop's disable before the teardown kept DNS serving verifies late: the kept enable stands and stays owed,
@@ -466,11 +466,11 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let stop = intents.stop([.dns], reason: .session)
         let staged = intents.stagedDNSForwarderEnabled(for: nil)
         XCTAssertFalse(staged)
-        XCTAssertTrue(intents.keepConfiguredAfterKeptStop(revision: stop))
+        XCTAssertTrue(intents.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: stop)))
 
         intents.recordVerifiedDNSWrite(staged, intentRevision: stop, ownEnable: false)
         XCTAssertTrue(intents.dnsConfigured, "the kept enable stands")
-        XCTAssertTrue(intents.stopSaveIsCurrent(revision: stop), "and is still owed")
+        XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: stop), "and is still owed")
         XCTAssertTrue(intents.stagedDNSForwarderEnabled(for: nil), "the next write stages it")
     }
 
@@ -478,7 +478,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
     func testAnyVerifiedWriteOfTheKeptEnableEndsTheObligation() {
         var intents = RuntimeModuleIntents(dnsEnabled: true)
         let stop = intents.stop([.dns], reason: .session)
-        XCTAssertTrue(intents.keepConfiguredAfterKeptStop(revision: stop))
+        XCTAssertTrue(intents.keepConfiguredAfterKeptStop(RuntimeDNSStop(revision: stop)))
 
         intents.recordVerifiedDNSWrite(intents.stagedDNSForwarderEnabled(for: nil), intentRevision: stop, ownEnable: false)
         XCTAssertNil(intents.modules.dns.pending, "nothing is owed")
@@ -491,7 +491,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         var intents = RuntimeModuleIntents(dnsEnabled: true)
         let saved = intents.stop([.dns], reason: .session)
         intents.stop(Set(ControlModule.allCases), reason: .processQuit)
-        XCTAssertTrue(intents.stopSaveIsCurrent(revision: saved))
+        XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: saved))
         XCTAssertEqual(intents.admit(request(proxy: .start)), .failure(.terminated))
 
         var quit = RuntimeModuleIntents(dnsEnabled: true)
@@ -514,7 +514,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let saved = owed.stop([.dns], reason: .session)
         owed.stop(Set(ControlModule.allCases), reason: .processQuit)
         owed.stop([.dns], reason: .session)
-        XCTAssertTrue(owed.stopSaveIsCurrent(revision: saved), "the save owed before Quit is kept")
+        XCTAssertEqual(owed.pendingDNSStop, RuntimeDNSStop(revision: saved), "the save owed before Quit is kept")
         XCTAssertFalse(owed.dnsConfigured, "and still stages its disable")
         XCTAssertTrue(owed.modules.dns.fenced)
     }
@@ -565,14 +565,14 @@ final class RuntimeModuleIntentTests: XCTestCase {
         var intents = RuntimeModuleIntents(dnsEnabled: true)
         let saved = intents.stop([.dns], reason: .session)
         intents.stop(Set(ControlModule.allCases), reason: .facade)
-        XCTAssertTrue(intents.stopSaveIsCurrent(revision: saved), "the facade Stop keeps the owed save")
+        XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: saved), "the facade Stop keeps the owed save")
         let before = intents
         XCTAssertEqual(intents.admit(request(proxy: .start, dns: .configuredStart, tunnels: .start)), .failure(.busy(.dns)))
         XCTAssertEqual(intents, before, "the busy refusal changes no record and no counter")
         _ = try admitted(&intents, request(proxy: .start, dns: .conditionalActivation))
-        XCTAssertTrue(intents.stopSaveIsCurrent(revision: saved), "a companion has no DNS slot and keeps the save")
+        XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: saved), "a companion has no DNS slot and keeps the save")
 
-        intents.finishStopSave(revision: saved)
+        XCTAssertTrue(intents.finishStopSave(RuntimeDNSStop(revision: saved), enabled: false))
         let start = try captured(&intents, facade(&intents))
         XCTAssertEqual(start.dnsStaged, false, "the facade stages the saved disable")
         XCTAssertEqual(intents.authorize(start), [.proxy, .dns, .tunnels])
@@ -648,9 +648,9 @@ final class RuntimeModuleIntentTests: XCTestCase {
         let saved = owed.stop([.dns], reason: .session)
         owed.observeDurableDNS(true)
         XCTAssertFalse(owed.dnsConfigured, "an owed disable save keeps its false")
-        XCTAssertTrue(owed.stopSaveIsCurrent(revision: saved))
+        XCTAssertEqual(owed.pendingDNSStop, RuntimeDNSStop(revision: saved))
 
-        owed.finishStopSave(revision: saved)
+        XCTAssertTrue(owed.finishStopSave(RuntimeDNSStop(revision: saved), enabled: false))
         owed.observeDurableDNS(true)
         XCTAssertTrue(owed.dnsConfigured, "after the save verified, a later edit and reload is a new fact")
         XCTAssertTrue(owed.modules.dns.fenced, "while DNS stays fenced")
@@ -665,11 +665,26 @@ final class RuntimeModuleIntentTests: XCTestCase {
         XCTAssertFalse(intents.modules.dns.enabled, "but it is not an activation permission")
         intents.observeDurableDNS(false)
         XCTAssertFalse(intents.dnsConfigured)
+    }
 
-        var fenced = RuntimeModuleIntents(dnsEnabled: true)
-        fenced.stop([.dns], reason: .session)
-        fenced.observeDurableDNS(true)
-        XCTAssertFalse(fenced.dnsConfigured, "a fenced DNS keeps the disable its Stop set")
+    func testKeptStopsRemainDistinctAtAnExhaustedCounter() throws {
+        var intents = RuntimeModuleIntents(counter: Int.max - 1, dnsEnabled: true)
+        for _ in 0..<3 {
+            let previous = intents.pendingDNSStop
+            XCTAssertEqual(intents.stop([.dns], reason: .session), Int.max)
+            let current = try XCTUnwrap(intents.pendingDNSStop)
+            if let previous {
+                XCTAssertNotEqual(previous, current)
+                XCTAssertFalse(intents.keepConfiguredAfterKeptStop(previous))
+                XCTAssertFalse(intents.finishStopSave(previous, enabled: false))
+                XCTAssertFalse(intents.dnsConfigured)
+            }
+            XCTAssertTrue(intents.keepConfiguredAfterKeptStop(current))
+            XCTAssertTrue(intents.stagedDNSForwarderEnabled(for: nil), "Keep serving on a failed restore even at the counter limit (#463).")
+            XCTAssertFalse(intents.finishStopSave(current, enabled: false))
+            XCTAssertTrue(intents.modules.dns.fenced)
+            XCTAssertEqual(intents.admit(request(dns: .start)), .failure(.exhausted))
+        }
     }
 
     /// At the maximum a Start is refused unchanged, and a Stop fences without advancing.

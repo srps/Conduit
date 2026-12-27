@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import ConduitShared
 import NIOCore
 import NIOPosix
 import XCTest
@@ -211,6 +212,14 @@ final class TunnelDNSResponderTests: XCTestCase {
         try tunnelFile.write(to: directory.appendingPathComponent("stale.example"), atomically: true, encoding: .utf8)
         try tunnelFile.write(to: directory.appendingPathComponent("active.example"), atomically: true, encoding: .utf8)
         try "nameserver 10.0.0.53\n".write(to: directory.appendingPathComponent("corporate.example"), atomically: true, encoding: .utf8)
+        for (domain, content) in [
+            ("same-port.example", "nameserver 192.0.2.53\nport 15053"),
+            ("comment.example", "nameserver 127.0.0.1\n# port 15053"),
+            ("extra.example", tunnelFile + "search home.example"),
+            ("prefix.example", "nameserver 127.0.0.1\nport 150530"),
+        ] {
+            try content.write(to: directory.appendingPathComponent(domain), atomically: true, encoding: .utf8)
+        }
         let recording = TestPrivilegeClient()
         let manager = TunnelResolverManager(privilegeClient: recording, logger: DiscardingLogSink(), resolverDirectory: directory.path, work: Self.work)
 
@@ -339,6 +348,67 @@ final class TunnelDNSResponderTests: XCTestCase {
         XCTAssertEqual(removes.count, 2)
         let removedDomains = Set(removes.map { $0.1[0] })
         XCTAssertEqual(removedDomains, Set(hostnames))
+    }
+
+    func testUnresolvedNamesKeepTheirCleanupSlotsAtCapacity() {
+        let held = Set((0..<DomainResourceLimits.tunnelDefinitions).map { "held-\($0).example" })
+        let names = ["a.example", "held-0.example", "z.example"]
+        let full = TunnelForwarder.resolverWrites(names, holding: held)
+        XCTAssertEqual(full.write, ["held-0.example"], "rewrites cannot displace unresolved names (#444)")
+        XCTAssertEqual(full.deferred, ["a.example", "z.example"])
+        let freed = TunnelForwarder.resolverWrites(names, holding: held.subtracting(["held-1.example"]))
+        XCTAssertEqual(freed.write, ["a.example", "held-0.example"])
+        XCTAssertEqual(freed.deferred, ["z.example"])
+    }
+
+    func testOnlyUnresolvedTunnelNamesAreRetriedAndARestartRebindsDNS() async throws {
+        let logger = DiscardingLogSink()
+        let events = RuntimeEventLog()
+        let recorder = RecordingPrivilegeClient()
+        let resolver = TunnelResolverManager(privilegeClient: recorder, logger: logger,
+                                             resolverDirectory: unscannedTunnelResolverDirectory(), work: Self.work)
+        let pool = ConnectionPool(group: group, logger: logger, configProvider: { ProxyConfig.testFixture() },
+                                  authenticatorProvider: { _ in throw ConnectionPoolError.authenticationUnavailable })
+        defer { pool.closeAll() }
+        let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in throw ConnectionPoolError.authenticationUnavailable },
+                                             logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger,
+                                        resolverManager: resolver, dnsResponderPort: 0, eventSink: { events.append($0) })
+        let names = ["a.example", "b.example"]
+        let rows = names.map { TunnelDefinition(localPort: 0, remoteHost: $0, remotePort: 443, proxied: true) }
+        let result = await forwarder.start(tunnels: rows, listenHost: "127.0.0.1")
+        XCTAssertEqual(result.dnsOverrideStatus, .active(hostnames: names))
+        recorder.failingDomains = ["b.example"]
+        await forwarder.stop()
+        recorder.failingDomains = []
+        await forwarder.stop()
+        await forwarder.stop()
+        XCTAssertEqual(recorder.commands(matching: .removeDNS), [["a.example"], ["b.example"], ["b.example"]])
+        XCTAssertEqual(events.events.filter { $0.event == "tunnel.resolver_cleanup" }.compactMap(\.detail),
+                       ["removed=1 failed=1", "removed=1 failed=0"])
+
+        let onlyB = [rows[1]]
+        await forwarder.start(tunnels: onlyB, listenHost: "127.0.0.1")
+        recorder.failingDomains = ["b.example"]
+        await forwarder.stop()
+        recorder.failingDomains = []
+        let restart = await forwarder.start(tunnels: onlyB, listenHost: "127.0.0.1")
+        await forwarder.stop()
+        XCTAssertEqual(restart.dnsOverrideStatus, .active(hostnames: ["b.example"]))
+        XCTAssertEqual(recorder.commands(matching: .applyDNS).compactMap(\.first), names + ["b.example", "b.example"],
+                       "an unresolved file is not proof that the responder is running (#444)")
+    }
+
+    func testResolverRemovalPreservesDirectoriesAndAcceptsMissingFiles() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("remove-dns-\(UUID())")
+        let machine = FakeMachine(resolverDirectory: directory)
+        defer { removeScratch([directory]) }
+        let name = "blocked.example"
+        let blocker = directory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try machine.execute(.removeDNS, values: [name]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blocker.path))
+        XCTAssertNoThrow(try machine.execute(.removeDNS, values: ["absent.example"]))
     }
 
     // MARK: - Helpers

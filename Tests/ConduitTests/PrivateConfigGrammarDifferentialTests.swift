@@ -159,7 +159,7 @@ final class PrivateConfigGrammarDifferentialTests: XCTestCase {
         let canonical = try canonicalBody()
         var changed = 0
         for seed in UInt64(1)...24 {
-            var generator = SplitMix64(state: seed)
+            var generator = SplitMix64(seed: seed)
             let reordered = shuffled(canonical[...], &generator)
             if reordered != canonical {
                 changed += 1
@@ -383,18 +383,5 @@ final class PrivateConfigGrammarDifferentialTests: XCTestCase {
         }
         parts.append(value[start..<value.endIndex])
         return parts
-    }
-}
-
-/// A fixed, seeded generator, so the reordered bodies are the same on every run.
-private struct SplitMix64 {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
     }
 }

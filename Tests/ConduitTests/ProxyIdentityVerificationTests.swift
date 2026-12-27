@@ -205,7 +205,6 @@ private final class ScriptedGSS: GSSTokenProvider {
 /// Answers the first request with `response`, then sends `more` while the proof is still being checked.
 private final class CannedProxy: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
-    typealias OutboundOut = ByteBuffer
     private let response: String
     private let more: String?
     private let closes: Bool

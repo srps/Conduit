@@ -17,7 +17,7 @@ Example values in this page: the organization's proxy is `proxy.example.com:8080
 brew install --cask srps/tap/conduit
 ```
 
-Without Homebrew, download `Conduit-<version>-arm64.dmg` and its `.sha256` from the [latest release](https://github.com/srps/Conduit/releases/latest), check the checksum with `shasum -a 256 -c`, and copy `Conduit.app` into `/Applications`. Requirements: Apple Silicon, macOS 26 or later.
+For a manual install, download `Conduit-<version>-macOS26-arm64.dmg` and `Conduit-<version>-macOS26-arm64.sha256` from the [latest release](https://github.com/srps/Conduit/releases/latest). [Verify the disk image](quick-start.md#verify-a-download) and copy `Conduit.app` into `/Applications`. The app requires Apple Silicon and macOS 26 or later.
 
 The first launch may need the user to click **Open Anyway** in **System Settings > Privacy & Security**. An agent cannot do this step.
 
@@ -37,7 +37,7 @@ To find a free port, repeat the check for `3129`, `3130` and so on.
 
 ## 3. Write the configuration
 
-Conduit reads its configuration from `~/Library/Application Support/Conduit/config.json` at launch. Write it only while Conduit is not running; a running Conduit replaces the file on its next save. Fields that you leave out take their defaults.
+Conduit reads `~/Library/Application Support/Conduit/config.json` at launch. Only write the file while the app is closed. For an existing installation, keep a backup and preserve settings outside the requested change. For a new installation, create the parent directory and adapt this example. Omitted fields take their defaults.
 
 ```json
 {
@@ -66,14 +66,14 @@ Conduit reads its configuration from `~/Library/Application Support/Conduit/conf
 | `upstreams[].name` | A label for the UI. May be empty. |
 | `upstreams[].host`, `port` | The proxy's host name or IP address, and its port. |
 | `upstreams[].enabled` | `false` keeps the entry but sends no traffic to it. |
-| `authMode` | `systemNegotiated` sends a Kerberos token from the user's ticket with each HTTPS request, falling back to NTLM with a saved password; with neither, requests fail. `ntlmv2` uses `username` and `domain` and a password saved in the app. `none` sends no credentials, for a proxy that asks for none; a `407` then reaches the client, and Conduit 0.7.0 and earlier refuse to load the file. |
+| `authMode` | `systemNegotiated` uses a Kerberos ticket, with NTLM fallback when eligible and saved credentials are available. `ntlmv2` requires a user name, domain and credentials saved in the app. `none` sends no credentials and passes a proxy's `407` challenge back to the client. Releases through 0.7.0 cannot read `none`. |
 | `localHost`, `localPort` | Where Conduit listens. Keep `127.0.0.1` unless the user asks for gateway mode. |
 
 For a PAC file instead of a fixed proxy, leave `upstreams` empty and add `"pacURL": "http://pac.example.com/proxy.pac"` and `"pacRoutingEnabled": true`.
 
 A file a user exported from Conduit (**Settings > General > Export**) has the same format.
 
-Then validate the JSON:
+Check the JSON syntax. Conduit checks the schema and field values when it loads the file.
 
 ```sh
 python3 -m json.tool "$HOME/Library/Application Support/Conduit/config.json" > /dev/null && echo valid
@@ -85,32 +85,32 @@ python3 -m json.tool "$HOME/Library/Application Support/Conduit/config.json" > /
 open -a Conduit
 ```
 
-With an upstream or a PAC URL in the configuration, Conduit does not open its setup window. Ask the user to start the proxy from the menu bar icon, or to turn on **Launch at login** in **Settings > General** so it starts with them.
+With an enabled upstream or a PAC URL in the configuration, Conduit does not open its setup window. Ask the user to start the proxy from the menu bar. **Launch at login** in **Settings > General** opens the app when the user signs in.
 
-macOS proxy settings, shell variables and the login item are in `platform.json`, beside `config.json`. Change them through the app; **Point macOS at Conduit** also needs the privileged helper, which needs an administrator.
+Preferences for macOS proxy settings, shell variables and the login item live in `platform.json` beside `config.json`. Change them through the app. **Point macOS at Conduit** requires the privileged helper.
 
 ## The privileged helper
 
-Skip it for the drop-in case: apps that already use `127.0.0.1:3128` need no helper. Check whether it is installed:
+Apps that already use `127.0.0.1:3128` need no helper. To check for the installed binary, run the following command.
 
 ```sh
 test -x /Library/PrivilegedHelperTools/io.github.srps.Conduit.Helper && echo installed || echo absent
 ```
 
-It is needed only for these Settings features:
+Check helper status in **Settings > General** for the following features.
 
 - **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
 - **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
 - **Manage /etc/resolver split DNS**.
 - **DNS Intercept + Transparent Proxy**, and names for tunnels.
 
-Installing needs an administrator, so ask the user. Either **Settings > General > Install Helper**, or:
+Installation requires an administrator. Ask the user to choose **Install Helper** in Settings or run the bundled installer.
 
 ```sh
 sudo /Applications/Conduit.app/Contents/Resources/install-helper.sh --source installed
 ```
 
-To remove it: **Settings > General > Uninstall Helper**, or:
+For removal, choose **Uninstall Helper** in Settings or run the bundled uninstaller.
 
 ```sh
 sudo /Applications/Conduit.app/Contents/Resources/uninstall-helper.sh
@@ -126,15 +126,15 @@ curl --noproxy '' -sS -o /dev/null -w 'CONNECT=%{http_connect} HTTP=%{http_code}
 
 Use the `localPort` you chose. `--noproxy ''` stops a `NO_PROXY` variable from sending the request around Conduit.
 
-Expected output: `CONNECT=200 HTTP=200`. `CONNECT=407` means the organization's proxy refused the credentials, and `CONNECT=502` that Conduit could not reach it. `curl: (7)` means nothing listens on the port, so the proxy is not running.
+A successful request prints `CONNECT=200 HTTP=200`. A `407` means the proxy asked for sign-in. Check the authentication mode and the [events](#6-read-the-events). A `502` can have several causes, including a failed connection or a rejected identity proof. If curl cannot connect to the local port, check the listener and port in step 2.
 
-The runtime's state:
+To check the last saved runtime snapshot, run the following command after the proxy starts.
 
 ```sh
 python3 -c 'import json,os; s=json.load(open(os.path.expanduser("~/Library/Application Support/Conduit/snapshot.json"))); print(s["runtimeStatus"]["state"], s["bindings"]["proxyHost"], s["bindings"]["proxyPort"])'
 ```
 
-Expected output: `running 127.0.0.1 3128`.
+For the example above, expect `running 127.0.0.1 3128`.
 
 ## 6. Read the events
 
@@ -144,12 +144,14 @@ Conduit writes one JSON event per line to `~/Library/Application Support/Conduit
 tail -n 50 "$HOME/Library/Application Support/Conduit/events.ndjson" | grep -E '"event": ?"(auth|upstream|lifecycle)\.'
 ```
 
-Events that explain a failed check:
+These events can explain a failed check.
 
 | Event | Meaning |
 | --- | --- |
-| `auth.kerberos_failed` | No usable Kerberos ticket. The user runs `kinit` or connects to the organization's network. |
-| `auth.credentials_unavailable` | NTLM mode without a saved password. |
+| `auth.kerberos_failed` | Read the reason and check the user's ticket and network connection. |
+| `auth.proxy_identity_rejected` | Conduit closed the connection after an invalid proxy proof. Check the configured proxy name with the network administrator. |
+| `auth.credentials_unavailable` | The saved NTLM credentials were absent or could not be read. Check the reason and the app's Authentication settings. |
+| `auth.sign_in_required` | The proxy asked for credentials while the sign-in mode was **None**. |
 | `upstream.tunnel_failed`, `upstream.exchange_failed` | The organization's proxy refused or did not answer. Check `host` and `port`. |
 | `lifecycle.module_settled` with `module=proxy` and an outcome other than `started` | The proxy did not start, for example because another program holds `localPort`. Repeat step 2. |
 
@@ -157,22 +159,19 @@ The human-readable log is `~/Library/Logs/Conduit/proxy.log`. The setup window's
 
 ## Headless check without the app
 
-From a source checkout, `pm-proxy` runs the same proxy with its own state and touches nothing on the Mac: no system proxy, no shell files, no DNS settings. `pmctl` drives it.
+From a source checkout, this checks startup with fresh state, ephemeral ports and no upstream. It exits after readiness and leaves the Mac's proxy settings, DNS settings and shell files alone.
 
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-xcrun swift build --product pm-proxy && xcrun swift build --product pmctl
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcrun swift build --product pm-proxy
 bin="$(xcrun swift build --show-bin-path)"
-dir="$(mktemp -d /tmp/pm-XXXX)"
-cp config.json "$dir/"
-"$bin/pm-proxy" --state-dir "$dir" --port 0 --dns-port 0 --status-interval 2 > "$dir/status.ndjson" 2>&1 &
-for _ in $(seq 50); do [ -f "$dir/ready.json" ] && break; sleep 0.2; done
-"$bin/pmctl" --state-dir "$dir" status
+dir="$(mktemp -d /tmp/pm-XXXXXX)"
+"$bin/pm-proxy" --minimal --state-dir "$dir" --port 0 --dns-port 0 \
+  --exit-after-ready >"$dir/status.ndjson" 2>"$dir/proxy.log"
+cat "$dir/ready.json"
 ```
 
-`--port 0` picks a free port; `pmctl status` names it.
-
-Keep the state directory path short; it holds a control socket. The installed app does not serve `pmctl`.
+Keep the directory path short for the control socket. `ready.json` reports the ports that were bound during startup. This check does not exercise the user's upstream. For a running listener, follow the [headless guide](getting-started.md#run-a-headless-proxy). Point `pmctl` at the temporary directory used by `pm-proxy`. The installed app does not expose that control socket.
 
 ## Roll back
 

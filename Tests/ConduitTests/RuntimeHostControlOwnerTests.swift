@@ -763,8 +763,9 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
     @RuntimeActor func testAQuitWhoseDeadlinePassedAdmitsNoFlush() async throws {
         let composed = try await compose(dnsForwarderEnabled: false)
         let observed = try await observation(composed)
-        await composed.host.shutdown(reservingFlushUntil: ContinuousClock.now.advanced(by: .seconds(-1)))
         let flush = try update(composed, from: observed) { $0.profileName = "Never" }
+        let reserved = try ControlQuitFlush(configuration: flush.requestID, preferences: nil)
+        await composed.host.shutdown(reservingFlushUntil: .now, flushing: reserved)
         let refused = try await editor(composed).submit(flush, deadline: deadline())
         XCTAssertEqual(refused, .rejected(.hostStopping))
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName,

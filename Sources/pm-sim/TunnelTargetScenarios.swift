@@ -68,6 +68,49 @@ enum TunnelTargetScenarios {
         )
     }
 
+    /// Tunnel health is joined to a binding by ID. Reject a duplicate
+    /// before touching the listener table, including on a hot reload (#435).
+    @RuntimeActor
+    static func duplicateTunnelIDs() async throws -> ScenarioResult {
+        let began = Date()
+        let first = TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: 5432, label: "first")
+        var second = TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: 6379, label: "second")
+        var disabled = first
+        disabled.enabled = false
+        var valid = ProxyConfig()
+        valid.upstreams = []
+        valid.tunnels.definitions = [first, disabled, second]
+        second.id = first.id
+        var duplicate = valid
+        duplicate.tunnels.definitions[2] = second
+        let config = try CanonicalJSON.decoder().decode(ProxyConfig.self, from: ProxyConfigPersistence.stagedFileData(for: duplicate))
+        let orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
+        ScenarioCleanup.register { await orchestrator.stopTunnels() }
+        await orchestrator.startTunnels()
+        let rejected = orchestrator.snapshot.tunnelsRunState == .failed && orchestrator.snapshot.bindings.tunnels.isEmpty
+        let reason = orchestrator.snapshot.tunnelsError ?? ""
+        await orchestrator.stopTunnels()
+        await orchestrator.applyConfigChange(valid)
+        await orchestrator.startTunnels()
+        let bindings = orchestrator.snapshot.bindings.tunnels
+        let ports = Set(bindings.map(\.localPort))
+        await orchestrator.applyConfigChange(config)
+        let retained = orchestrator.config.tunnels == valid.tunnels && orchestrator.snapshot.bindings.tunnels == bindings
+        let reported = orchestrator.eventLog.events.contains { $0.event == "config.tunnels_reconcile_rejected" }
+        await orchestrator.stopTunnels()
+        return ScenarioResult(
+            name: "tunnel-duplicate-id", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0, clientsClosedEarly: 0,
+            totalBytes: 0, durationSeconds: Date().timeIntervalSince(began), aggregateMBps: 0,
+            minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: [
+                .init("a duplicate enabled ID blocks apply after a file round trip", !config.startBlockingProblems.isEmpty),
+                .init("start refuses the batch before binding and identifies both rows", rejected && reason.contains("1 and 3")),
+                .init("a disabled duplicate leaves two distinct ephemeral listeners", bindings.count == 2 && ports.count == 2 && !ports.contains(0)),
+                .init("rejected reload preserves the applied configuration and both listeners", retained && reported),
+            ], notes: [reason]
+        )
+    }
+
     /// A proxied port tunnel writes its remote host into the CONNECT it sends. Validation flags one that is not a host name
     /// or IP literal without holding back the proxy, and the tunnel start refuses that tunnel alone, with one
     /// `tunnel.start_refused` that leaves the host out, and says "refused", not "failed to bind".

@@ -32,9 +32,9 @@ accepted = [
     ('no reference planned', run(tests='success', vpn_model_reference='skipped', vpn_model_platform='skipped')),
     ('detection not planned', run(outputs={'detection': 'false'}, vpn_model_shard='skipped')),
     ('Mac jobs a documentation change skips',
-     mac(outputs={'build': 'none', 'tests': 'none', 'simulator': 'none'}, build='skipped', tests='skipped', simulator='skipped')),
+     mac(outputs={'build': 'none', 'tests': 'none', 'simulator': 'none'}, build='skipped', **{'build-tests': 'skipped'}, tests='skipped', simulator='skipped')),
     ('one Mac job the change does not need',
-     mac(outputs={'build': 'build', 'tests': 'none', 'simulator': 'none'}, build='success', tests='skipped', simulator='skipped')),
+     mac(outputs={'build': 'build', 'tests': 'none', 'simulator': 'none'}, build='success', **{'build-tests': 'skipped'}, tests='skipped', simulator='skipped')),
 ]
 rejected = [
     ('a failed job', run(tests='failure'), 'tests: failure'),

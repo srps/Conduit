@@ -45,7 +45,8 @@ package final class TunnelResolverManager: TunnelResolverApplying, @unchecked Se
         await work.run { [self] in applyAllNow(hostnames: hostnames, listenIP: listenIP) }
     }
 
-    package func removeAll(hostnames: [String]) async {
+    @discardableResult
+    package func removeAll(hostnames: [String]) async -> [String] {
         await work.run { [self] in removeAllNow(hostnames: hostnames) }
     }
 
@@ -68,25 +69,49 @@ package final class TunnelResolverManager: TunnelResolverApplying, @unchecked Se
         return (succeeded, failed)
     }
 
-    private func removeAllNow(hostnames: [String]) {
+    private func removeAllNow(hostnames: [String]) -> [String] {
+        var failed: [String] = []
         for hostname in hostnames {
             do {
                 try remove(hostname: hostname)
             } catch {
+                failed.append(hostname)
                 logger.log(.warning, "Tunnel DNS: failed to remove resolver for \(hostname): \(error.localizedDescription)", category: .tunnel)
             }
         }
+        return failed
     }
 
     private func cleanupStaleNow(activeHostnames: Set<String>) {
-        let resolverDir = resolverDirectory
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: resolverDir) else { return }
+        let directory = URL(fileURLWithPath: resolverDirectory, isDirectory: true)
+        let entries: [String]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(atPath: resolverDirectory)
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            logger.log(.warning, "Tunnel DNS: cannot inspect resolver directory: \(error.localizedDescription)", category: .tunnel)
+            return
+        }
 
+        // Match the complete file the helper writes, including the optional
+        // final newline from the AppleScript fallback. A port alone proves
+        // nothing about its owner (#443).
+        let expected = "nameserver 127.0.0.1\nport \(Self.resolverPort)"
         for entry in entries {
             guard !activeHostnames.contains(entry) else { continue }
-            let path = "\(resolverDir)/\(entry)"
-            guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
-            guard content.contains("port \(Self.resolverPort)") else { continue }
+            let url = directory.appendingPathComponent(entry)
+            do {
+                let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard info.isRegularFile == true, let size = info.fileSize, size <= expected.utf8.count + 1 else { continue }
+                let bytes = try Data(contentsOf: url)
+                guard bytes.elementsEqual(expected.utf8) || bytes.elementsEqual((expected + "\n").utf8) else { continue }
+            } catch CocoaError.fileReadNoSuchFile {
+                continue
+            } catch {
+                logger.log(.warning, "Tunnel DNS: cannot inspect resolver for \(entry): \(error.localizedDescription)", category: .tunnel)
+                continue
+            }
             do {
                 try remove(hostname: entry)
                 logger.log(.notice, "Tunnel DNS: cleaned up stale resolver file for \(entry).", category: .tunnel)

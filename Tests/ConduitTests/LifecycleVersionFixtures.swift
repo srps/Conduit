@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import RuntimeEvents
 
 /// The version tokens the typed `version_changed` boundary is pinned on. The domain, wire and
 /// producer tests share them, so each side of the boundary is checked on the same values.

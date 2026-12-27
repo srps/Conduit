@@ -69,10 +69,11 @@ struct TunnelsSettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 12)
                 } else {
-                    ForEach(Array(appState.config.tunnelDefinitions.enumerated()), id: \.element.id) { index, def in
-                        if let binding = tunnelBinding(id: def.id) {
-                            tunnelEditor(binding, index: index, problems: problems)
-                        }
+                    // An imported ID can occur on more than one row. Each
+                    // must stay independently editable until the user fixes it.
+                    ForEach(Array(appState.config.tunnelDefinitions.enumerated()), id: \.offset) { index, row in
+                        tunnelEditor(tunnelBinding(at: index, row: row), index: index, problems: problems)
+                            .id(row.id)
                     }
                 }
 
@@ -171,7 +172,8 @@ struct TunnelsSettingsView: View {
                     .font(.caption)
 
                 Button(role: .destructive) {
-                    appState.config.tunnelDefinitions.removeAll { $0.id == binding.wrappedValue.id }
+                    guard appState.config.tunnelDefinitions.indices.contains(index) else { return }
+                    appState.config.tunnelDefinitions.remove(at: index)
                 } label: {
                     Image(systemName: "trash")
                         .foregroundStyle(.secondary)
@@ -280,10 +282,18 @@ struct TunnelsSettingsView: View {
         }
     }
 
-    private func tunnelBinding(id: UUID) -> Binding<TunnelDefinition>? {
-        guard let index = appState.config.tunnelDefinitions.firstIndex(where: { $0.id == id }) else {
-            return nil
-        }
-        return $appState.config.tunnelDefinitions[index]
+    private func tunnelBinding(at index: Int, row: TunnelDefinition) -> Binding<TunnelDefinition> {
+        // SwiftUI can read a binding again while its deleted row disappears.
+        let rows = $appState.config.tunnelDefinitions
+        return Binding(
+            get: {
+                guard rows.wrappedValue.indices.contains(index), rows.wrappedValue[index].id == row.id else { return row }
+                return rows.wrappedValue[index]
+            },
+            set: { edited in
+                guard rows.wrappedValue.indices.contains(index), rows.wrappedValue[index].id == row.id else { return }
+                rows.wrappedValue[index] = edited
+            }
+        )
     }
 }

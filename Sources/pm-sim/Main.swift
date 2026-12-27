@@ -44,6 +44,7 @@ enum PMSim {
               prewarm-selection       Startup prewarm of every upstream leaves the first one active
               flood-slow-drain        AE5F6815 repro: fast origin flood + slow client, verify no truncation
               forced-proxy-precedence Routing: force rules override PAC DIRECT across proxy protocols
+              pac-http-retry          PAC proxy failover before sending a POST and after a lost reply (#430)
               pac-unsupported-only    Routing: a PAC with no usable answer goes via the upstream, never direct
               strict-direct-reachable Routing: strict mode never goes direct to a reachable origin; hint on 502
               strict-hint-vpn-settle  Routing: no strict-mode hint during a VPN transition or flap; hint after the settle window
@@ -51,6 +52,7 @@ enum PMSim {
               client-hangup-after-response Routing: a client hang-up after the upstream answered is no upstream failure, hint or DIRECT retry
               connect-abandoned-before-tunnel Tunnels: a client that leaves before its CONNECT tunnel is attached leaves no upstream connection open
               memory-growth           Memory: repeated tunnels, requests and DNS lookups leave no live heap blocks behind; not in all, needs its own process
+              http-response-interruption   Distinguish a clean EOF from a response cut by a VPN change, restart or stop (#432)
               upstream-exchange-failure    Routing: a failed upstream exchange is one line naming its target and the upstream it dialed
               gateway-probe-blocklist Routing: gateway mode never probes or connects to a blocked target
               request-body-spool      Bodies: spooled bodies arrive whole; an unavailable spool closes the client with a structured cause (#81)
@@ -101,6 +103,7 @@ enum PMSim {
               audit-hop-response      Audit: proxied HTTP response hop-by-hop header leak
               audit-socks5-rsv        Audit: SOCKS5 CONNECT non-zero RSV handling
               tunnel-target-crlf      Security: a SOCKS5 name that is not a host is refused before any log line or upstream
+              tunnel-duplicate-id     Reject duplicate enabled tunnel IDs before start or reconcile (#435)
               tunnel-remote-host-refused  Tunnels: a proxied tunnel whose remote host is not a host is refused alone, blocking nothing else
               audit-expect-trailers   Audit: Expect: 100-continue answered, trailers passed through
               dns-doh-blocked         DNS: internal server dead + DoH answering 404 still answers the client
@@ -167,6 +170,7 @@ enum PMSim {
               config-file-conditional-replacement  Conditional config replacement: conflict before write on every observed change, pre-read failure, exact sidecar budget, after-check race not excluded (0021, 0026, 0027)
               config-session-replacement  Session-held config replacement: component map, stale baseline kept, each file persists alone, journal untouched, root busy while held (0015, 0021, 0027, 0031)
               runtime-service-wire    v2 representations of the service's answers: changed-incarnation and conflict rejections, subscriber limit, observation loss, revision-free unavailable page (0014)
+              tunnel-resolver-cleanup Retry only a failed tunnel resolver removal through a scratch directory (#444)
               split-dns-helper-retry  A refused split-DNS entry-file removal is retried once the helper is available, against the VPN state then (#165)
               lifecycle-stop-overtakes-start  A stop issued during a start's platform work lands last; repeats join it
               settings-retry-request  A refused settings action is retried from its own save, not a later edit (#176)
@@ -290,12 +294,14 @@ enum PMSim {
         "prewarm-selection",
         "flood-slow-drain",
         "forced-proxy-precedence",
+        "pac-http-retry",
         "pac-unsupported-only",
         "strict-direct-reachable",
         "strict-hint-vpn-settle",
         "strict-hint-upstream-refusal",
         "client-hangup-after-response",
         "connect-abandoned-before-tunnel",
+        "http-response-interruption",
         "upstream-exchange-failure",
         "gateway-probe-blocklist",
         "request-body-spool",
@@ -346,6 +352,7 @@ enum PMSim {
         "audit-hop-response",
         "audit-socks5-rsv",
         "tunnel-target-crlf",
+        "tunnel-duplicate-id",
         "tunnel-remote-host-refused",
         "audit-expect-trailers",
         "dns-doh-blocked",
@@ -417,6 +424,7 @@ enum PMSim {
         "config-file-conditional-replacement",
         "config-session-replacement",
         "runtime-service-wire",
+        "tunnel-resolver-cleanup",
         "split-dns-helper-retry",
         "lifecycle-stop-overtakes-start",
         "settings-retry-request",
@@ -481,6 +489,8 @@ enum PMSim {
             return [try await Scenarios.floodSlowDrain(verbose: verbose)]
         case "forced-proxy-precedence":
             return [try await ForcedRoutingScenarios.forcedProxyPrecedence(verbose: verbose)]
+        case "pac-http-retry":
+            return [try await PACHTTPRetryScenarios.run(verbose: verbose)]
         case "pac-unsupported-only":
             return [try await PACRoutingScenarios.unsupportedOnly(verbose: verbose)]
         case "strict-direct-reachable":
@@ -495,6 +505,8 @@ enum PMSim {
             return [try await MemoryGrowthScenarios.run(verbose: verbose)]
         case "connect-abandoned-before-tunnel":
             return [try await AbandonedConnectScenarios.run(verbose: verbose)]
+        case "http-response-interruption":
+            return [try await ExchangeFailureScenarios.interruptedHTTP()]
         case "upstream-exchange-failure":
             return [try await ExchangeFailureScenarios.run(verbose: verbose)]
         case "request-body-spool":
@@ -595,6 +607,8 @@ enum PMSim {
             return [try await AuditScenarios.socks5NonZeroRSV(verbose: verbose)]
         case "tunnel-target-crlf":
             return [try await TunnelTargetScenarios.crlfTargetRefused(verbose: verbose)]
+        case "tunnel-duplicate-id":
+            return [try await TunnelTargetScenarios.duplicateTunnelIDs()]
         case "tunnel-remote-host-refused":
             return [try await TunnelTargetScenarios.proxiedRemoteHostRefused(verbose: verbose)]
         case "audit-expect-trailers":
@@ -735,6 +749,8 @@ enum PMSim {
             return [try ConfigSessionReplacementScenario.run()]
         case "runtime-service-wire":
             return [try await RuntimeServiceWireScenario.run()]
+        case "tunnel-resolver-cleanup":
+            return [try await TunnelResolverCleanupScenario.run()]
         case "split-dns-helper-retry":
             return [try SplitDNSRepairScenarios.run()]
         case "lifecycle-stop-overtakes-start":

@@ -35,26 +35,18 @@ brew install --cask srps/tap/conduit
 
 **Disk image.** Download the arm64 `.dmg` from [Releases](https://github.com/srps/Conduit/releases/latest), open it, and drag **Conduit** into **Applications**. No Xcode or Swift install is needed.
 
-**From source.** You need Xcode 27.2 or later, the version CI builds and releases with. `bundle-app.sh` uses Xcode by default; a bare `swift build` also works with the Command Line Tools.
-
-```bash
-git clone https://github.com/srps/Conduit.git && cd Conduit
-./bundle-app.sh --release --install   # builds, then installs to /Applications
-```
-
-`bundle-app.sh --install` quits and replaces a running Conduit. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers source builds in full.
+**From source.** Use Xcode 27.2 or later with Swift 6.4. Follow the [source guide](docs/getting-started.md) for a headless run or a development app that runs alongside your installed copy. To replace the installed app, see [build and install](CONTRIBUTING.md#build-and-install-the-app-from-source).
 
 ### First launch
 
 > [!NOTE]
 > Releases are signed with Conduit's self-signed release certificate ([release signing](docs/release-signing.md)) and are not notarized. If macOS blocks the first launch, open **System Settings > Privacy & Security** and click **Open Anyway**.
 
-- **Updates.** Conduit updates itself from GitHub Releases through Sparkle. Use **Check for Updates…** in the Conduit menu or the menu bar popover, or turn on **Check for updates automatically** in **General > Updates**. Nothing installs until you choose to.
-- **Privileged helper (optional).** **Manage macOS proxy settings** and **Manage system DNS** need the privileged helper, version 5. Dragging the app does not install it. Install it from Conduit's Settings. Everything else runs without it.
+- **Setup.** If you have no enabled upstream proxy or PAC URL configured, **Set Up Conduit** walks you through sign-in, the local port and a test request. The [quick start](docs/quick-start.md) also covers switching from another proxy on port 3128.
+- **Privileged helper.** Apps that already use Conduit's local port can connect without it. To manage macOS proxy settings, DNS or resolver files, check [which features need the helper](docs/quick-start.md#do-you-need-the-privileged-helper) and install it from **Settings > General**.
+- **Updates.** Choose **Check for Updates…** in the Conduit menu or the menu bar popover. To check automatically, open **General > Updates**. You decide when to install.
 
-- **Setup.** On first launch Conduit opens **Set Up Conduit**, which asks for your organization's proxy and sign-in, checks the local port, and tests the proxy before you finish. The [quick start](docs/quick-start.md) walks through it, including switching from another local proxy on port 3128.
-
-[Quick start](docs/quick-start.md) is the step-by-step install for people. [Agent setup](docs/agent-setup.md) is the command-first version for agents and scripts. [Release installation](docs/release-installation.md) covers the helper's signing pin, rollback, and the update checks in detail. [Getting started](docs/getting-started.md) builds and runs Conduit from source.
+See [release installation](docs/release-installation.md) for checksums, helper compatibility and rollback. [Agent setup](docs/agent-setup.md) gives commands for scripted setup.
 
 ## Features
 
@@ -81,7 +73,8 @@ Every routing, auth, failover, health, and config decision is a typed event. The
 
 - Local HTTP proxy listener with configurable bind host and port
 - NTLMv2 upstream authentication, compatible with corporate proxy infrastructure
-- Kerberos (Negotiate) upstream authentication through the system GSS framework
+- Kerberos (Negotiate) through the system GSS framework, with [proxy identity checks](docs/auth-architecture.md#kerberosauthenticator)
+- **None** for upstream proxies that require no sign-in
 - HTTPS tunneling via `CONNECT`
 - Plain HTTP forwarding
 - Bundled presets for generic setups, corporate proxy fleets, and self-hosted Squid
@@ -139,6 +132,7 @@ Every routing, auth, failover, health, and config decision is a typed event. The
 - Health checking and auto-recovery when upstream mode is active
 - A slow origin behind a healthy upstream does not trip that upstream's circuit breaker on its own
 - Stalled connection cleanup
+- Hourly memory readings and warnings in Events when the app's memory footprint grows
 - VPN and network change detection
 - Port-retry logic on restart, so the proxy recovers cleanly after quick restarts
 - NIO event loop safety. All cross-channel operations use `.hop(to:)` or Channel-level thread-safe APIs.
@@ -150,12 +144,12 @@ Every routing, auth, failover, health, and config decision is a typed event. The
 - Per-module error tracking. Proxy, DNS, and tunnel errors appear on their Overview rows. Other errors show in a dismissible banner.
 - Inline validation on Configure sections, using the same validators as the config boundary
 - Filterable event list with category chips (General, Proxy, PAC, Auth, Network, System, Tunnel), a level picker, text search, and copy buttons for LLM analysis
-- First-run setup sheet at launch when NTLM credentials are missing, re-runnable from Authentication
+- **Set Up Conduit…** in the menu bar popover to import settings or edit and test a connection
 - Keep-window-on-top option for demos and screen sharing
 - Optional global shortcut (⌃⌥⌘P) to toggle the proxy from any app
 - Notifications when run as an app bundle
 - Config import and export
-- Config files carry a `schemaVersion`. Older unversioned configs are normalized and rewritten on load.
+- Configuration files use [schema 2](docs/architecture.md#configuration). Conduit can migrate unversioned files and refuses newer schemas.
 
 ### Advanced
 

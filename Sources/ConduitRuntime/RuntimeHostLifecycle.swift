@@ -24,14 +24,13 @@ package struct RuntimeModuleStartOutcome: Equatable, Sendable {
     package var conditionalDNS: RuntimeConditionalDNSResult?
 }
 
-/// What a session DNS Stop's disable save came to (decision 0015).
+/// Persistence of the session Stop's disable or the enable a failed restore kept (decisions 0015 and 0053).
 package enum RuntimeDNSStopSave: Equatable, Sendable {
-    /// The disable verified, and the obligation ended.
+    /// The intended value verified and ended the obligation.
     case saved
-    /// The store's slot was taken, the write did not verify, or a pending explicit DNS Start carries the obligation, so the disable stays
-    /// owed. Nothing retries it.
+    /// This attempt left a save outstanding. A newer admission can own it. Nothing retries it automatically.
     case owed
-    /// Nothing is owed any more: a newer DNS Start replaced the obligation, or another save already verified it.
+    /// A newer Start replaced the obligation or another save already verified it.
     case notOwed
 }
 
@@ -82,6 +81,7 @@ struct RuntimeAdmittedStop: Sendable {
     let reason: RuntimeStopReason
     /// The counter value the Stop's fence took. Its teardown acts only on a module still at it.
     let revision: Int
+    let dnsStop: RuntimeDNSStop?
     let requestID: ControlRequestID?
     /// Where the run leaves its disable save's write facts, for the request's completion.
     let facts = RuntimeStopFacts()
@@ -982,7 +982,8 @@ extension RuntimeHost {
         pendingAdmissions += 1
         let revision = workflow.admitStop(modules, reason: reason)
         stoppedEffectsJoin?.finish(.superseded)
-        return RuntimeAdmittedStop(modules: modules, reason: reason, revision: revision, requestID: requestID)
+        let dnsStop = reason == .session && modules.contains(.dns) && !workflow.isTerminal ? workflow.pendingDNSStop : nil
+        return RuntimeAdmittedStop(modules: modules, reason: reason, revision: revision, dnsStop: dnsStop, requestID: requestID)
     }
 
     /// Releases a Stop admission that will never run, because a newer Stop of the same module replaced it before it launched. Its fence
@@ -1018,24 +1019,19 @@ extension RuntimeHost {
                 endLanes(stop)
             }
         }
-        guard reason == .session, modules.contains(.dns) else {
+        guard let dnsStop = admitted.dnsStop else {
             return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: nil, keptServing: keptServing)
         }
-        let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(revision: revision)
-        let save = await workflow.saveOwedDNSStopWrite(requestID: admitted.requestID)
+        let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(dnsStop)
+        let save = await workflow.saveOwedDNSStop(for: dnsStop, requestID: admitted.requestID)
         emitConfigurationEvents(save.events)
-        let result: RuntimeDNSStopSave = switch save.save {
-        case .saved: .saved
-        case .owed: .owed
-        case .notOwed: .notOwed
-        }
         if keptServing.contains(.dns) {
-            let outcome = keptEnabled ? (result == .saved ? "saved" : "owed") : "superseded"
+            let outcome = keptEnabled ? (save.save == .saved ? "saved" : "owed") : "superseded"
             recordLifecycle(RuntimeEvent(kind: .config, event: "config.dns_stop_kept_enabled", detail: "save=\(outcome)"),
-                            level: keptEnabled && result == .saved ? .notice : .warning)
+                            level: keptEnabled && save.save == .saved ? .notice : .warning)
         }
         admitted.facts.dnsWrite = save.write
-        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: result, keptServing: keptServing)
+        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: save.save, keptServing: keptServing)
     }
 
     /// The lifecycle operation a Stop of `scope` names in its events.
@@ -1078,8 +1074,8 @@ extension RuntimeHost {
         precondition(quit == nil, "the host runs a single quit")
         pendingAdmissions += 1
         workflow.admitStop(terminal: true)
-        // Wake is observed for the host's life, not a module's, so the latch's turn is where it ends.
         stopWakeObserver()
+        stopHostChecks()
         // In the latch's own turn, so no client sees the latch without the window.
         let flush = deadline.map { RuntimeQuitFlush(until: $0, admitting: parts, workflow: workflow) }
         quitFlush = flush

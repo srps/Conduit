@@ -236,9 +236,19 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
     // MARK: - A streamed probe
 
     func testAStreamedProbeIsAnsweredAtItsResponseHead() async throws {
+        try await checkStreamedProbe(localStop: false)
+    }
+
+    func testALocalStopCutsTheStreamWithoutReopeningTheBreaker() async throws {
+        try await checkStreamedProbe(localStop: true)
+    }
+
+    private func checkStreamedProbe(localStop: Bool) async throws {
+        let streamingPeer = NIOLockedValueBox<Channel?>(nil)
         let first = try await startUpstream { _, line in
             if line.hasPrefix("CONNECT ") { return .status(502) }
-            return line.contains("stream.test") ? .openStream : .ok
+            guard line.contains("stream.test") else { return .ok }
+            return .openStream { channel in streamingPeer.withLockedValue { $0 = channel } }
         }
         let second = try await startAnsweringUpstream()
         let pool = makePool([("first", first.port), ("second", second.port)])
@@ -262,16 +272,27 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         XCTAssertEqual(halfOpened("second"), 0, "the other upstream was never needed")
         XCTAssertEqual(released(), [])
 
-        XCTAssertEqual(pool.closeAll(), 2, "the open stream and the idle connection")
+        if localStop {
+            XCTAssertEqual(pool.closeAll(), 2, "the open stream and the idle connection")
+        } else {
+            let peer = try XCTUnwrap(streamingPeer.withLockedValue { $0 })
+            try await peer.close().get()
+        }
         do {
             _ = try await stream.get()
             XCTFail("the stream was cut after its head")
         } catch {
             XCTAssertTrue(ConnectionPoolError.isStreamingResponseInterrupted(error), "\(error)")
+            XCTAssertEqual(ConnectionPoolError.isLocalNonUpstreamFailure(error), localStop, "\(error)")
         }
         while try await clientChannel.readOutbound(as: HTTPServerResponsePart.self) != nil {}
         let opened = events.withLockedValue { $0 }.filter { $0.event == "upstream.circuit_opened" }.compactMap(\.detail)
             .filter { $0.hasPrefix("upstream=first ") }
+        if localStop {
+            XCTAssertEqual(opened.count, 1, "only the original trip counts when Conduit closed the pool (#432)")
+            XCTAssertEqual(state(pool, "first"), .closed)
+            return
+        }
         XCTAssertEqual(opened.count, 2, "the trip, then the cut stream: \(opened)")
         XCTAssertTrue(opened.last?.contains("reason=threshold") == true,
                       "a stream cut after the probe was answered fails a closed upstream, not the probe: \(opened)")

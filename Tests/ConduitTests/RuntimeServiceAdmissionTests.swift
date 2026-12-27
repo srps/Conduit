@@ -11,6 +11,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testRecoveredRequestRecoversItsAdmissionWithoutAFreshFence() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
 
         let first = harness.core.submit(try RuntimeServiceFixtures.request(1, .stop(.dns)))
         guard case .accepted = first else { return XCTFail("expected an accepted stop, got \(first)") }
@@ -20,6 +21,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testSamePayloadConflictIsRefusedAndTheEarlierAdmissionIsNotReused() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
 
         _ = harness.core.submit(try RuntimeServiceFixtures.request(1, .stop(.dns)))
         XCTAssertEqual(harness.core.submit(try RuntimeServiceFixtures.request(1, .stop(.proxy))), .rejected(.requestConflict))
@@ -40,6 +42,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testEveryStopReachesTheOwnerIncludingACoalescingOne() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
 
         guard case .accepted(let first) = harness.core.submit(try RuntimeServiceFixtures.request(1, .stop(.dns))) else {
             return XCTFail("the first stop must be accepted")
@@ -50,6 +53,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testAFreshStopSupersedesACandidateTheOwnerReplaces() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
 
         guard case .accepted(let first) = harness.core.submit(try RuntimeServiceFixtures.request(1, .stop(.dns))),
@@ -63,6 +67,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testAStopFloodStaysInsideItsPartitionAndAnotherModuleStillAdmits() async throws {
         let harness = try RuntimeServiceHarness(aliases: 8)
+        defer { harness.finishOwnerHops() }
 
         for id in 1...40 {
             _ = harness.core.submit(try RuntimeServiceFixtures.request(id, .stop(.dns)))
@@ -75,6 +80,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
 
     @RuntimeActor func testOrdinaryQueueFullIsNotRecordedSoARetryIsAdmittedLater() async throws {
         let harness = try RuntimeServiceHarness(ordinaryPending: 1)
+        defer { harness.finishOwnerHops() }
 
         guard case .accepted(let first) = harness.core.submit(try RuntimeServiceFixtures.request(1, .restart(.proxy, ifLifecycleRevision: lifecycle))) else {
             return XCTFail("the first restart must be accepted")
@@ -99,6 +105,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
     @RuntimeActor func testARejectedStopIsRecordedAndRecoversItsRejectionWithoutAFreshFence() async throws {
         for module in [ControlModule.dns, .proxy] {
             let harness = try RuntimeServiceHarness()
+            defer { harness.finishOwnerHops() }
             harness.owner.answer = { _, _ in .rejected(.hostStopping) }
             let request = try RuntimeServiceFixtures.request(1, .stop(module))
 
@@ -126,6 +133,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
         harness.scheduling.drainAll()
         XCTAssertEqual(RuntimeServiceFixtures.lookup(harness.core, operation), .finished(.failed(.effectFailed)))
         XCTAssertEqual(harness.core.pendingOperationCount, 0)
+        XCTAssertEqual(harness.owner.liveEffectCount, 0, "synchronous completion releases the fake owner as well as the service (#511)")
         XCTAssertEqual(harness.core.liveOperationCount, 0, "a synchronously quiesced operation holds nothing")
     }
 

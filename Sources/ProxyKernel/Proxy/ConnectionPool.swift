@@ -38,6 +38,9 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     case bodyTooLargeForReplay
     case authHandshakeLimitExceeded
     case streamingResponseInterrupted
+    /// The pool or the VPN sweep closed the connection. Once a response
+    /// has started, even a local failure must cut the downstream stream.
+    case exchangeRetired(responseStarted: Bool)
     /// The upstream delivered the whole response, but the client had closed
     /// before its end could be written. A client hang-up, not an upstream
     /// failure.
@@ -82,6 +85,8 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
             return "Too many proxy authentication handshakes are already pending."
         case .streamingResponseInterrupted:
             return "The upstream response stream ended after client response forwarding began."
+        case .exchangeRetired:
+            return "Conduit retired the connection during the HTTP exchange."
         case .clientClosedDuringResponse:
             return "The client closed its connection before the response was complete."
         case .upstreamResponseTimedOut:
@@ -116,7 +121,7 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     }
 
     package static func isLocalNonUpstreamFailure(_ error: Error) -> Bool {
-        isAuthHandshakeLimitExceeded(error) || isPoolExhausted(error) || isVPNTransitionDuringConnect(error)
+        isAuthHandshakeLimitExceeded(error) || isPoolExhausted(error) || isVPNTransitionDuringConnect(error) || isExchangeRetired(error)
             || isConnectionTrackingFull(error) || isIdleConnectionSilent(error) || error as? ConnectionPoolError == .malformedTunnelTarget
             || error as? ConnectionPoolError == .tunnelCoordinatorReleased
     }
@@ -170,11 +175,16 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
         return false
     }
 
-    package static func isStreamingResponseInterrupted(_ error: Error) -> Bool {
-        if case ConnectionPoolError.streamingResponseInterrupted = error {
-            return true
-        }
+    static func isExchangeRetired(_ error: Error) -> Bool {
+        if case ConnectionPoolError.exchangeRetired = error { return true }
         return false
+    }
+
+    package static func isStreamingResponseInterrupted(_ error: Error) -> Bool {
+        switch error as? ConnectionPoolError {
+        case .streamingResponseInterrupted, .exchangeRetired(responseStarted: true): return true
+        default: return false
+        }
     }
 }
 
@@ -214,6 +224,11 @@ package struct StreamingExchangeResult {
 package struct StreamingExchangeAttempt {
     package let upstream: UpstreamProxy?
     package let result: EventLoopFuture<StreamingExchangeResult>
+    // An idle connection can belong to another loop. Once acquired, even a failed first write may
+    // have sent bytes. Only a failed acquisition proves a PAC alternative cannot duplicate a request.
+    fileprivate let acquired: NIOLockedValueBox<Bool>?
+
+    var failedBeforeExchange: Bool { acquired?.withLockedValue { !$0 } ?? false }
 }
 
 /// An upstream connection and the pool's bookkeeping for it.
@@ -239,6 +254,7 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
         var lastUsedAt = Date()
         var isDedicatedTunnel = false
         var hasIdled = false
+        var retiredByPool = false
     }
 
     package let id = UUID()
@@ -276,6 +292,12 @@ package final class PooledUpstreamConnection: @unchecked Sendable {
 
     /// Whether a VPN-transition sweep closed it.
     package var wasRetiredByVPNTransition: Bool { transitionTicket?.isRetired ?? false }
+
+    /// A shutdown or restart need not retire the VPN ticket (#432).
+    fileprivate var retirement: ConnectionPoolError? {
+        if wasRetiredByVPNTransition { return .vpnTransitionDuringConnect }
+        return metadata.withLockedValue { $0.retiredByPool } ? .exchangeRetired(responseStarted: false) : nil
+    }
 
     package init(proxy: UpstreamProxy, channel: Channel) {
         self.proxy = proxy
@@ -470,14 +492,18 @@ package final class ConnectionPool: @unchecked Sendable {
         authSource: String? = nil,
         forcedProxy: UpstreamProxy? = nil
     ) -> StreamingExchangeAttempt {
+        let acquired = forcedProxy.map { _ in NIOLockedValueBox(false) }
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: ExchangeOrigin(head), { attempt in
-            streamingExchange(head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource, attempt: attempt)
+            streamingExchange(
+                head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource,
+                attempt: attempt, acquired: acquired
+            )
         }) else {
             return StreamingExchangeAttempt(
-                upstream: nil, result: group.next().makeFailedFuture(ConnectionPoolError.noUpstreamsConfigured)
+                upstream: nil, result: group.next().makeFailedFuture(ConnectionPoolError.noUpstreamsConfigured), acquired: nil
             )
         }
-        return StreamingExchangeAttempt(upstream: attempt.upstream, result: attempt.result)
+        return StreamingExchangeAttempt(upstream: attempt.upstream, result: attempt.result, acquired: acquired)
     }
 
     private func streamingExchange(
@@ -485,11 +511,12 @@ package final class ConnectionPool: @unchecked Sendable {
         requestBody: HTTPRequestBody?,
         clientChannel: Channel,
         authSource: String?,
-        attempt: UpstreamAttempt
+        attempt: UpstreamAttempt,
+        acquired: NIOLockedValueBox<Bool>?
     ) -> EventLoopFuture<StreamingExchangeResult> {
         let proxy = attempt.proxy
         let start = Date()
-        let exchange: EventLoopFuture<StreamingExchangeResult> = acquireConnection(
+        let exchange: EventLoopFuture<StreamingExchangeResult> = acquireHTTPConnection(
             for: proxy,
             target: head.uri,
             preferFreshConnection: false,
@@ -498,6 +525,7 @@ package final class ConnectionPool: @unchecked Sendable {
             guard let self else {
                 return connection.channel.eventLoop.makeFailedFuture(ConnectionPoolError.invalidResponse)
             }
+            acquired?.withLockedValue { $0 = true }
             return self.attributingRetirement(self.performStreamingExchange(
                 head: head,
                 requestBody: requestBody,
@@ -540,8 +568,9 @@ package final class ConnectionPool: @unchecked Sendable {
         let origin = ExchangeOrigin.connect(target)
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: origin, { attempt in
             let start = Date()
-            return acquireDedicatedTunnelConnection(for: attempt.proxy, target: target, config: configProvider(), on: clientLoop)
-                .flatMap(handshake)
+            return acquireConnection(for: attempt.proxy, target: target, mode: .dedicatedTunnel) {
+                connectToUpstreamProxy(attempt.proxy, on: clientLoop)
+            }.flatMap(handshake)
                 .map { [weak self] (tunnel: Tunnel) -> Tunnel in
                     self?.recordSuccess(for: attempt.proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
                     return tunnel
@@ -753,7 +782,7 @@ package final class ConnectionPool: @unchecked Sendable {
                 // Through acquisition, so a prewarm dial holds a pool slot and is tracked for VPN migration. Not a
                 // selection: every upstream is prewarmed at once, and the last dial to land would otherwise become
                 // the active upstream (#164).
-                return acquireConnection(for: proxy, target: "prewarm", preferFreshConnection: true, selects: false, preferredLoop: loop)
+                return acquireHTTPConnection(for: proxy, target: "prewarm", preferFreshConnection: true, selects: false, preferredLoop: loop)
                     .map { [weak self] connection in
                         self?.release(connection, keepAlive: true)
                         self?.logger.log(.debug, "Prewarmed upstream connection for \(proxy.endpoint).", category: .proxy)
@@ -880,6 +909,8 @@ package final class ConnectionPool: @unchecked Sendable {
             retireConnectionsLocked(ids: Self.connectionIDsToClose(from: allConnections.values, scope: scope))
         }
         for connection in closing {
+            // Closing can immediately run the response decoder's EOF path.
+            connection.update { $0.retiredByPool = true }
             connection.channel.close(mode: .all, promise: nil)
         }
         return closing.count
@@ -922,7 +953,7 @@ package final class ConnectionPool: @unchecked Sendable {
     /// `preferredLoop`: the loop of the client channel the exchange writes to, when it has one. An idle connection
     /// on that loop is taken first, then any idle connection, and only then is one dialed, on that loop. Reusing a
     /// connection on another loop costs hops; dialing instead would cost the upstream an authentication handshake.
-    private func acquireConnection(
+    private func acquireHTTPConnection(
         for proxy: UpstreamProxy,
         target: String,
         preferFreshConnection: Bool,
@@ -930,13 +961,38 @@ package final class ConnectionPool: @unchecked Sendable {
         selects: Bool = true,
         preferredLoop: EventLoop? = nil
     ) -> EventLoopFuture<PooledUpstreamConnection> {
-        let config = configProvider()
-        let maxConns = config.maxConnections
+        acquireConnection(for: proxy, target: target, mode: preferFreshConnection ? .freshHTTP : .http,
+                          selects: selects, preferredLoop: preferredLoop) {
+            connectToUpstreamProxy(proxy, on: preferredLoop, connectTimeout: connectTimeout) { channel in
+                do {
+                    try channel.pipeline.syncOperations.addHandler(HTTPRequestEncoder(), name: ProxyPipelineNames.upstreamEncoder)
+                    try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil), name: ProxyPipelineNames.upstreamDecoder)
+                    return channel.eventLoop.makeSucceededVoidFuture()
+                } catch {
+                    return channel.eventLoop.makeFailedFuture(error)
+                }
+            }
+        }
+    }
+
+    enum AcquisitionMode {
+        case http, freshHTTP, dedicatedTunnel
+    }
+
+    /// Reuse, reserve or refuse under the same lock. Only admission can grow
+    /// the total. A lower live limit stops new dials without revoking slots
+    /// already held by connections or in-flight dials (#429).
+    func acquireConnection(
+        for proxy: UpstreamProxy, target: String, mode: AcquisitionMode,
+        selects: Bool = true, preferredLoop: EventLoop? = nil,
+        dial: () -> EventLoopFuture<Channel>
+    ) -> EventLoopFuture<PooledUpstreamConnection> {
         var retired: [PooledUpstreamConnection] = []
         let result: AcquireResult = lock.withLock {
+            let config = configProvider()
             syncUpstreamStatesLocked(with: config.enabledUpstreams)
             retired = pruneExpiredIdleConnectionsLocked(now: .now)
-            if !preferFreshConnection {
+            if mode == .http {
                 while let existing = idleConnections[proxy.id]?.popLast(preferring: preferredLoop) {
                     guard allConnections[existing.id] != nil else { continue }
                     if isConnectionExpired(existing, now: .now) || !existing.channel.isActive || existing.wasRetiredByVPNTransition
@@ -952,12 +1008,12 @@ package final class ConnectionPool: @unchecked Sendable {
                     return .idle(existing)
                 }
             }
-            if allConnections.count + pendingConnectionCount >= maxConns {
+            if allConnections.count + pendingConnectionCount >= config.maxConnections {
                 return .exhausted
             }
             pendingConnectionCount += 1
             if selects { lastSelectedUpstreamID = proxy.id }
-            preconditionCapacityLocked(maxConnections: maxConns)
+            preconditionCapacityLocked(maxConnections: config.maxConnections)
             return .needsNew
         }
         for connection in retired {
@@ -970,49 +1026,22 @@ package final class ConnectionPool: @unchecked Sendable {
         case .exhausted:
             return group.next().makeFailedFuture(ConnectionPoolError.poolExhausted)
         case .needsNew:
-            return makeConnection(to: proxy, target: target, connectTimeout: connectTimeout, selects: selects, on: preferredLoop).always { [weak self] _ in
-                self?.lock.withLockVoid {
-                    self?.pendingConnectionCount -= 1
-                    self?.preconditionCapacityLocked(maxConnections: maxConns)
+            return dial().flatMapThrowing { [weak self] channel in
+                // A restart can release the pool while the dial is in flight.
+                // No one else would track or close the orphaned socket (#159).
+                guard let self else {
+                    channel.close(mode: .all, promise: nil)
+                    throw ChannelError.ioOnClosedChannel
                 }
-            }
-        }
-    }
-
-    private func acquireDedicatedTunnelConnection(
-        for proxy: UpstreamProxy,
-        target: String,
-        config: ProxyConfig,
-        on clientLoop: EventLoop?
-    ) -> EventLoopFuture<PooledUpstreamConnection> {
-        let maxConns = config.maxConnections
-        var retired: [PooledUpstreamConnection] = []
-        let result: AcquireResult = lock.withLock {
-            syncUpstreamStatesLocked(with: config.enabledUpstreams)
-            retired = pruneExpiredIdleConnectionsLocked(now: .now)
-            guard allConnections.count + pendingConnectionCount < maxConns else {
-                return .exhausted
-            }
-            pendingConnectionCount += 1
-            lastSelectedUpstreamID = proxy.id
-            preconditionCapacityLocked(maxConnections: maxConns)
-            return .needsNew
-        }
-        for connection in retired {
-            connection.channel.close(mode: .all, promise: nil)
-        }
-
-        switch result {
-        case .idle:
-            preconditionFailure("Dedicated tunnels never reuse pooled idle connections")
-        case .exhausted:
-            return group.next().makeFailedFuture(ConnectionPoolError.poolExhausted)
-        case .needsNew:
-            return makeRawConnection(to: proxy, target: target, on: clientLoop).always { [weak self] _ in
-                self?.lock.withLockVoid {
-                    self?.pendingConnectionCount -= 1
-                    self?.preconditionCapacityLocked(maxConnections: maxConns)
-                }
+                let connection = PooledUpstreamConnection(proxy: proxy, channel: channel)
+                connection.isDedicatedTunnel = mode == .dedicatedTunnel
+                try self.insertDialedConnection(connection, target: target, selects: selects)
+                let suffix = mode == .dedicatedTunnel ? " (raw)" : ""
+                self.logger.log(.info, "Connected to upstream proxy \(proxy.endpoint)\(suffix).", category: .proxy)
+                return connection
+            }.flatMapErrorThrowing { [weak self] error in
+                if let self { self.lock.withLockVoid { self.releaseReservationLocked() } }
+                throw error
             }
         }
     }
@@ -1049,54 +1078,19 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
-    private func makeRawConnection(
-        to proxy: UpstreamProxy, target: String, on loop: EventLoop?
-    ) -> EventLoopFuture<PooledUpstreamConnection> {
-        return connectToUpstreamProxy(proxy, on: loop)
-            .flatMapThrowing { [weak self] channel in
-                // Only dedicated CONNECT tunnels dial raw; classified before
-                // the pool publishes it, so no `closeAll(scope:
-                // .allButDedicated)` can take it for a pooled connection.
-                let connection = try Self.insert(channel, proxy: proxy, target: target, into: self, dedicatedTunnel: true)
-                self?.logger.log(.info, "Connected to upstream proxy \(proxy.endpoint) (raw).", category: .proxy)
-                return connection
-            }
-    }
-
-    /// Hand a freshly dialed channel to `pool`. A pool released while the
-    /// dial was in flight (shutdown, a config restart) closes the channel
-    /// and fails the dial: nothing else would ever track or close it (#159).
-    static func insert(
-        _ channel: Channel, proxy: UpstreamProxy, target: String, into pool: ConnectionPool?, selects: Bool = true,
-        dedicatedTunnel: Bool = false
-    ) throws -> PooledUpstreamConnection {
-        guard let pool else {
-            channel.close(mode: .all, promise: nil)
-            throw ChannelError.ioOnClosedChannel
-        }
-        let connection = PooledUpstreamConnection(proxy: proxy, channel: channel)
-        if dedicatedTunnel {
-            connection.isDedicatedTunnel = true
-        }
-        try pool.insertDialedConnection(connection, target: target, selects: selects)
-        return connection
-    }
-
     /// An exchange on a connection a VPN-transition sweep closed failed
-    /// because of the sweep: report it as `vpnTransitionDuringConnect`, a
-    /// local failure, so it is neither retried on a fresh upstream
-    /// connection (routing may have gone DIRECT) nor fed to the breaker
-    /// (#148). A client hang-up and a stream interrupted after the response
-    /// began keep their own meaning.
+    /// because of the sweep: report it as a local failure, like a pool
+    /// shutdown, so it is neither retried nor fed to the breaker (#148).
+    /// A started stream still forbids a second status and a client hang-up
+    /// after a complete answer remains its own case (#432).
     private func attributingRetirement<T>(_ exchange: EventLoopFuture<T>, connection: PooledUpstreamConnection) -> EventLoopFuture<T> {
-        exchange.flatMapErrorThrowing { [weak self] error in
-            guard let self,
-                  !ConnectionPoolError.isClientClosedDuringResponse(error),
-                  !ConnectionPoolError.isStreamingResponseInterrupted(error),
-                  connection.wasRetiredByVPNTransition
-            else { throw error }
-            self.logger.log(.info, "Upstream exchange via \(connection.proxy.endpoint) ended by a VPN-transition sweep: \(error.displayDescription)", category: .proxy)
-            throw ConnectionPoolError.vpnTransitionDuringConnect
+        exchange.flatMapErrorThrowing { error in
+            guard !ConnectionPoolError.isClientClosedDuringResponse(error),
+                  let reason = connection.retirement else { throw error }
+            if ConnectionPoolError.isStreamingResponseInterrupted(error) {
+                throw ConnectionPoolError.exchangeRetired(responseStarted: true)
+            }
+            throw reason
         }
     }
 
@@ -1106,14 +1100,17 @@ package final class ConnectionPool: @unchecked Sendable {
     /// acquisition locally (#156). `target` is what the request asked for,
     /// sanitized here. A dedicated tunnel arrives already marked: once the
     /// lock below is released, any caller can see it.
-    func insertDialedConnection(_ connection: PooledUpstreamConnection, target: String, selects: Bool = true) throws {
+    private func insertDialedConnection(_ connection: PooledUpstreamConnection, target: String, selects: Bool) throws {
         connection.transitionTicket = try sockets.register(
             connection.channel, route: .upstream,
             target: SensitiveValueSanitizer.observableTarget(target), upstream: connection.proxy.endpoint
         )
         lock.withLockVoid {
+            let admitted = allConnections.count + pendingConnectionCount
+            releaseReservationLocked()
             connection.inUse = true
             insertConnectionLocked(connection)
+            preconditionCapacityLocked(maxConnections: admitted)
             if selects { lastSelectedUpstreamID = connection.proxy.id }
         }
         // A connection that closes (a sweep, the upstream, a timeout) leaves
@@ -1123,25 +1120,6 @@ package final class ConnectionPool: @unchecked Sendable {
             guard let self else { return }
             self.lock.withLockVoid { self.removeConnectionLocked(id: id) }
         }
-    }
-
-    private func makeConnection(
-        to proxy: UpstreamProxy, target: String, connectTimeout: TimeAmount? = nil, selects: Bool = true, on loop: EventLoop?
-    ) -> EventLoopFuture<PooledUpstreamConnection> {
-        return connectToUpstreamProxy(proxy, on: loop, connectTimeout: connectTimeout) { channel in
-            do {
-                try channel.pipeline.syncOperations.addHandler(HTTPRequestEncoder(), name: ProxyPipelineNames.upstreamEncoder)
-                try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil), name: ProxyPipelineNames.upstreamDecoder)
-                return channel.eventLoop.makeSucceededVoidFuture()
-            } catch {
-                return channel.eventLoop.makeFailedFuture(error)
-            }
-        }
-            .flatMapThrowing { [weak self] channel in
-                let connection = try Self.insert(channel, proxy: proxy, target: target, into: self, selects: selects)
-                self?.logger.log(.info, "Connected to upstream proxy \(proxy.endpoint).", category: .proxy)
-                return connection
-            }
     }
 
     /// The data-path connect budget.
@@ -1290,7 +1268,7 @@ package final class ConnectionPool: @unchecked Sendable {
     ) -> EventLoopFuture<UpstreamExchangeResponse> {
         let proxy = attempt.proxy
         let start = Date()
-        let exchange: EventLoopFuture<UpstreamExchangeResponse> = acquireConnection(
+        let exchange: EventLoopFuture<UpstreamExchangeResponse> = acquireHTTPConnection(
             for: proxy,
             target: head.uri,
             preferFreshConnection: preferFreshConnection,
@@ -1805,11 +1783,16 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
+    private func releaseReservationLocked() {
+        precondition(pendingConnectionCount > 0,
+                     "ConnectionPool completed an unreserved dial. Release each slot once, on insertion or failure (#429).")
+        pendingConnectionCount -= 1
+    }
+
     private func preconditionCapacityLocked(maxConnections: Int) {
-        precondition(pendingConnectionCount >= 0, "ConnectionPool pending count must never go negative")
         precondition(
             allConnections.count + pendingConnectionCount <= maxConnections,
-            "ConnectionPool invariant violated: active + idle + pending must stay <= maxConnections"
+            "ConnectionPool exceeded its admitted capacity. Reserve under the live limit and transfer the slot on insertion (#429)."
         )
     }
 
@@ -1837,7 +1820,7 @@ package final class ConnectionPool: @unchecked Sendable {
         )
     }
 
-    private static func isIdempotentMethod(_ method: HTTPMethod) -> Bool {
+    static func isIdempotentMethod(_ method: HTTPMethod) -> Bool {
         switch method {
         case .GET, .HEAD, .OPTIONS, .TRACE:
             return true
@@ -1851,28 +1834,22 @@ package final class ConnectionPool: @unchecked Sendable {
         // pool refused it locally; the message fallback below would
         // otherwise match a "closed".
         if ConnectionPoolError.isLocalNonUpstreamFailure(error) { return false }
-        if let channelError = error as? ChannelError {
-            switch channelError {
-            case .eof, .ioOnClosedChannel, .alreadyClosed:
-                return true
-            default:
-                break
-            }
-        }
-
-        if let ioError = error as? IOError {
-            switch ioError.errnoCode {
-            case ECONNRESET, EPIPE, ETIMEDOUT:
-                return true
-            default:
-                break
-            }
-        }
-
+        if isConnectionReset(error) { return true }
         let message = error.localizedDescription.lowercased()
         return message.contains("connection reset")
             || message.contains("broken pipe")
             || message.contains("closed")
+    }
+
+    /// PAC fallback must not turn a credential or policy refusal into a retry by matching its error text.
+    static func isConnectionReset(_ error: Error) -> Bool {
+        if let error = error as? IOError {
+            return [ECONNRESET, EPIPE, ETIMEDOUT].contains(error.errnoCode)
+        }
+        switch error as? ChannelError {
+        case .eof, .ioOnClosedChannel, .alreadyClosed: return true
+        default: return false
+        }
     }
 }
 
@@ -2061,7 +2038,15 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !completed, !streamedResponseEnded, closedWhileHeld == nil else { return }
         let part = unwrapInboundIn(data)
+        // The decoder finishes a close-delimited response from inside
+        // channelInactive. Admit a genuine EOF, never a local close (#432).
+        // Check before queueing parts for proxy identity verification.
+        if case .end = part, !context.channel.isActive, let reason = connection.retirement {
+            interrupt(reason)
+            return
+        }
         if heldParts != nil {
             heldParts?.append(part)
             return
@@ -2229,7 +2214,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             eventSink?(ConnectionPool.streamingResponseInterruptedEvent(
                 uri: originalHead.uri,
                 upstream: connection.proxy.endpoint,
-                cause: error
+                cause: connection.retirement ?? error
             ))
             clientChannel?.close(mode: .all, promise: nil)
             failPromises(ConnectionPoolError.streamingResponseInterrupted)
@@ -2377,7 +2362,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         let endRequest: @Sendable () -> Void = {
             self.resetResponseTimeout(context: ctx)
             ctx.writeAndFlush(self.wrapOutboundOut(.end(nil))).whenFailure { error in
-                self.failPromises(error)
+                self.interrupt(error)
                 ctx.close(promise: nil)
             }
         }
@@ -2390,7 +2375,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             case .success:
                 endRequest()
             case .failure(let error):
-                self.failPromises(error)
+                self.interrupt(error)
                 ctx.close(promise: nil)
             }
         }

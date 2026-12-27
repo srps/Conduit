@@ -15,7 +15,7 @@ If you discover a security vulnerability, **please do not open a public issue.**
 
 Instead, report it privately via one of:
 
-1. **GitHub Security Advisories** - use the "Report a vulnerability" button on the [Security tab](../../security/advisories/new) of this repository.
+1. **GitHub Security Advisories** - use the [private reporting form](https://github.com/srps/Conduit/security/advisories/new).
 2. **Email** - send details to sergio.pds@outlook.pt with subject line `[Conduit Security]`.
 
 ### What to include

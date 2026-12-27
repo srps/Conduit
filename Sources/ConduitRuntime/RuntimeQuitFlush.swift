@@ -25,8 +25,9 @@ final class RuntimeQuitFlush {
     /// deadline has not passed.
     private var awaiting: [Part: ControlRequestID]
     private var admitted: Set<Part> = []
-    private var open: Bool
-    private var deadlinePassed = false
+    private let deadline: ContinuousClock.Instant
+    private var inTime: Bool { workflow.timing.now() < deadline }
+    private var open: Bool { !awaiting.isEmpty && inTime }
     /// Set once the quit's work ended: whether that was before the deadline.
     private var endedInTime: Bool?
     private var flushWaiter: CheckedContinuation<Void, Never>?
@@ -36,20 +37,17 @@ final class RuntimeQuitFlush {
     /// Opens the window for `flush` until `deadline`, in the latch's own turn. A deadline already past opens nothing and has passed.
     init(until deadline: ContinuousClock.Instant, admitting flush: ControlQuitFlush, workflow: RuntimeConfigurationWorkflow) {
         self.workflow = workflow
+        self.deadline = deadline
         var parts: [Part: ControlRequestID] = [:]
         parts[.configuration] = flush.configuration
         parts[.preferences] = flush.preferences
         awaiting = parts
-        guard deadline > ContinuousClock.now else {
-            open = false
-            deadlinePassed = true
-            return
-        }
-        open = !parts.isEmpty
-        workflow.setQuitFlush(open: open)
+        guard inTime else { return }
+        if !parts.isEmpty { workflow.setQuitFlush(until: deadline) }
+        let timing = workflow.timing
         timer = Task { [weak self] in
             do {
-                try await Task.sleep(until: deadline, clock: .continuous)
+                try await timing.sleep(deadline)
             } catch {
                 return
             }
@@ -86,23 +84,23 @@ final class RuntimeQuitFlush {
     func settled() async -> Bool {
         guard settleWaiter == nil else { preconditionFailure("one operation reports the quit") }
         if let endedInTime { return endedInTime }
-        if deadlinePassed { return false }
+        guard inTime else { return false }
         return await withCheckedContinuation { settleWaiter = $0 }
     }
 
     /// The quit's work has ended: its teardown, the flush, the store join and the diagnostic flush.
     func quitDidEnd() {
-        endedInTime = !deadlinePassed
+        let completed = inTime
+        endedInTime = completed
         timer?.cancel()
         timer = nil
-        settleWaiter?.resume(returning: !deadlinePassed)
+        settleWaiter?.resume(returning: completed)
         settleWaiter = nil
     }
 
     /// The deadline: an open window closes, so nothing more is admitted and an admitted flush's unstarted write is revoked. The quit stops
     /// waiting for the flush here, and its join of store work covers a write already started.
     private func expire() {
-        deadlinePassed = true
         timer = nil
         close()
         guard endedInTime == nil else { return }
@@ -111,9 +109,8 @@ final class RuntimeQuitFlush {
     }
 
     private func close() {
-        guard open else { return }
-        open = false
-        workflow.setQuitFlush(open: false)
+        awaiting.removeAll()
+        workflow.setQuitFlush(until: nil)
         flushWaiter?.resume()
         flushWaiter = nil
     }

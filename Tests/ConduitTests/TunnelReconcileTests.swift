@@ -5,6 +5,57 @@ import XCTest
 
 final class TunnelReconcileTests: XCTestCase {
 
+    func testDuplicateEnabledIDsSurviveImportAndBlockApplyAtTheirOriginalRows() throws {
+        let first = TunnelDefinition(localPort: 10001, remoteHost: "one.example", remotePort: 5432)
+        var disabled = first
+        disabled.enabled = false
+        let last = TunnelDefinition(id: first.id, localPort: 10002, remoteHost: "two.example", remotePort: 6379)
+        var config = ProxyConfig.testFixture()
+        config.tunnels.definitions = [first, disabled, last]
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try ProxyConfigPersistence.stagedFileData(for: config).write(to: file)
+        addTeardownBlock { try FileManager.default.removeItem(at: file) }
+        var imported = try ProxyConfigPersistence.load(from: file, allowMissing: false)
+        XCTAssertEqual(imported.tunnels.definitions, [first, disabled, last], "the editor must be able to repair both rows")
+        let errors = imported.startBlockingProblems
+        XCTAssertEqual(errors.count, 1)
+        let message = try XCTUnwrap(errors.first?.errorDescription)
+        XCTAssertTrue(message.contains("1 and 3"), message)
+        XCTAssertFalse(message.contains(first.id.uuidString))
+        XCTAssertFalse(message.contains("example"))
+        imported.tunnels.definitions[0].enabled = false
+        XCTAssertTrue(imported.startBlockingProblems.isEmpty, "only active tunnel IDs need to be unique (#435)")
+    }
+
+    @RuntimeActor
+    func testDuplicateIDReloadLeavesConfigurationListenersAndHealthAlone() async throws {
+        let first = TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: 5432)
+        let second = TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: 6379)
+        var config = ProxyConfig.testFixture()
+        config.tunnels.definitions = [first, second]
+        let orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
+        addTeardownBlock { @RuntimeActor in await orchestrator.stopTunnels() }
+        await orchestrator.startTunnels()
+        let listeners = orchestrator.tunnelForwarder.listenersByID
+        guard listeners.count == 2, orchestrator.snapshot.bindings.tunnels.count == 2 else {
+            return XCTFail("port 0 asks for two independent ephemeral listeners and two binding records (#435)")
+        }
+        orchestrator.mutateSnapshotForTesting { $0.bindings.tunnels[1].healthy = false }
+        let bindings = orchestrator.snapshot.bindings.tunnels
+        var conflicting = config
+        conflicting.tunnels.definitions[1].id = first.id
+        conflicting.tunnels.definitions[0].remotePort += 1
+        conflicting.maxTunnelSessions += 1
+        await orchestrator.applyConfigChange(conflicting)
+        XCTAssertEqual(orchestrator.config.tunnels, config.tunnels)
+        XCTAssertEqual(orchestrator.snapshot.bindings.tunnels, bindings)
+        XCTAssertTrue(orchestrator.snapshot.tunnelsError?.contains("1 and 2") == true)
+        XCTAssertTrue(orchestrator.eventLog.events.contains { $0.event == "config.tunnels_reconcile_rejected" })
+        for (id, listener) in listeners {
+            XCTAssertTrue(listener.isActive && orchestrator.tunnelForwarder.listenersByID[id] === listener)
+        }
+    }
+
     @RuntimeActor
     func testReconcileAddsNewTunnel() async throws {
         var config = GenericDefaults.shared.makeConfig()
@@ -156,7 +207,6 @@ final class TunnelReconcileTests: XCTestCase {
         XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.first?.id, boundIDBefore,
                        "Same binding (no rebind) — invalid edit must not disturb the running listener")
         XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.first?.localPort, boundPortBefore)
-        XCTAssertNotNil(orchestrator.snapshot.tunnelsError)
         XCTAssertTrue(orchestrator.snapshot.tunnelsError?.hasPrefix("Tunnel reload rejected:") == true,
                       "tunnelsError must mark the rejection so the UI can distinguish it from a bind failure")
 

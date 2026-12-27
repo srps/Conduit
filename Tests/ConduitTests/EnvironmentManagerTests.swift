@@ -209,7 +209,6 @@ final class EnvironmentManagerTests: XCTestCase {
         }
         XCTAssertEqual(reached.wait(timeout: .now() + 5), .success)
 
-        clearPending = true
         DispatchQueue.global().async {
             let outcome = Result<Void, any Error> { _ = try blocking.clear(logger: nil) }
             clearOutcome.withLockedValue { $0 = outcome }

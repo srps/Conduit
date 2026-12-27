@@ -64,7 +64,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
 
         let result = await forwarder.start(
             tunnels: [TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: targetPort, enabled: true, proxied: false, label: "direct-e2e")],
@@ -114,7 +114,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
         let forwarder = TunnelForwarder(
-            group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger,
+            group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0,
             eventSink: { event in events.withLockedValue { $0.append(event) } }
         )
 
@@ -155,7 +155,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
         let forwarder = TunnelForwarder(
-            group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, resolverManager: resolver
+            group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, resolverManager: resolver, dnsResponderPort: 0
         )
 
         let result = await forwarder.start(
@@ -206,7 +206,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
 
         let result = await forwarder.start(
             tunnels: [TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: targetPort, enabled: true, proxied: true, label: "proxied-e2e")],
@@ -287,7 +287,7 @@ final class TunnelForwarderTests: XCTestCase {
             )
             pool = tunnelPool
             let coordinator = CONNECTCoordinator(pool: tunnelPool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
-            let tunnelForwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: tunnelPool, logger: logger)
+            let tunnelForwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: tunnelPool, logger: logger, dnsResponderPort: 0)
             forwarder = tunnelForwarder
             let targetPort = try XCTUnwrap(targetServer.localAddress?.port)
             let result = await tunnelForwarder.start(
@@ -487,7 +487,7 @@ final class TunnelForwarderTests: XCTestCase {
             pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger,
             eventSink: { event in events.withLockedValue { $0.append(event.event) } }
         )
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
         let result = await forwarder.start(
             tunnels: [TunnelDefinition(localPort: 0, remoteHost: "origin.test", remotePort: 22, enabled: true, proxied: true, label: "server-first")],
             listenHost: "127.0.0.1"
@@ -531,7 +531,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
 
         let blocker = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -571,7 +571,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
 
         let blocker = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -616,7 +616,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
 
         let blocker = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -678,7 +678,8 @@ final class TunnelForwarderTests: XCTestCase {
             connectCoordinator: coordinator,
             connectionPool: pool,
             logger: logger,
-            resolverManager: resolverManager
+            resolverManager: resolverManager,
+            dnsResponderPort: 0
         )
 
         let proxied = TunnelDefinition(
@@ -734,7 +735,8 @@ final class TunnelForwarderTests: XCTestCase {
             connectCoordinator: coordinator,
             connectionPool: pool,
             logger: logger,
-            resolverManager: resolverManager
+            resolverManager: resolverManager,
+            dnsResponderPort: 0
         )
 
         let existing = TunnelDefinition(
@@ -828,7 +830,7 @@ final class TunnelForwarderTests: XCTestCase {
         defer { pool.closeAll() }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
         forwarder.updateLimits(maxGlobal: 1, maxPerTunnel: 1)
 
         let startResult = await forwarder.start(
@@ -1223,9 +1225,6 @@ private final class StubAuthenticator: ProxyAuthenticator, @unchecked Sendable {
     func reset() {}
 }
 
-/// Records helper-command invocations without touching `/etc/resolver`. Used by the DNS
-/// override reconciliation regression tests to verify which hostnames were applied / removed.
-
 /// Answers any CONNECT with a `200` and the first greeting in one write, then
 /// the remaining greetings; it never needs the client to speak.
 private final class GreetingConnectProxy: ChannelInboundHandler, @unchecked Sendable {
@@ -1287,5 +1286,5 @@ private final class RecordingTunnelResolver: TunnelResolverApplying {
         return (hostnames, [])
     }
 
-    func removeAll(hostnames: [String]) async {}
+    func removeAll(hostnames: [String]) async -> [String] { [] }
 }

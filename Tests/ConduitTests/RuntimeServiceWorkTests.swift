@@ -38,8 +38,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
         XCTAssertEqual(RuntimeServiceFixtures.lookup(harness.core, stopB), .finished(.superseded(by: stopC)))
         harness.scheduling.drainAll()
 
-        XCTAssertEqual(harness.owner.startedOperations, [stopA, restart], "only the running stop and the restart have launched")
-        XCTAssertFalse(harness.owner.startedOperations.contains(stopB), "a superseded queued stop never launches")
+        XCTAssertEqual(harness.owner.startedOperations, [stopA, restart], "only the running stop and the restart launch, never the superseded queued stop")
         XCTAssertEqual(harness.core.stopSlotState(.dns).active, true, "the old effect still holds the module's active slot")
         XCTAssertEqual(harness.core.stopSlotState(.dns).queued, true, "only the newest stop waits behind it")
         XCTAssertEqual(harness.core.runningOperationCount, 2, "the old stop and the restart are still physically running")
@@ -83,6 +82,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
 
     @RuntimeActor func testOrdinaryCapacityIsReleasedOnlyByActualQuiescence() async throws {
         let harness = try RuntimeServiceHarness(ordinaryPending: 1)
+        defer { harness.finishOwnerHops() }
 
         let first = try admitted(harness, 1, .restart(.proxy, ifLifecycleRevision: lifecycle))
         harness.scheduling.drainAll()
@@ -103,6 +103,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
 
     @RuntimeActor func testAStopIsFencedBeforeItsAckEvenWhileOrdinaryCapacityIsFull() async throws {
         let harness = try RuntimeServiceHarness(ordinaryPending: 2)
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
 
         _ = try admitted(harness, 1, .restart(.proxy, ifLifecycleRevision: lifecycle))
@@ -150,6 +151,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
 
     @RuntimeActor func testALateSettlementAfterSupersessionChangesNothing() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
         let first = try admitted(harness, 1, .stop(.dns))
         harness.scheduling.drainAll()
@@ -164,6 +166,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
 
     @RuntimeActor func testAliasFloodNeverBlocksAFreshStopOrAnotherModuleAndNeverPinsTheOperation() async throws {
         let harness = try RuntimeServiceHarness(aliases: 8)
+        defer { harness.finishOwnerHops() }
         let restartA = try admitted(harness, 90, .restart(.proxy, ifLifecycleRevision: lifecycle))
         let restartB = try admitted(harness, 91, .restart(.tunnels, ifLifecycleRevision: lifecycle))
         harness.scheduling.drainAll()
@@ -204,6 +207,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
     /// candidate. A fresh stop must still be fenced and admitted: aliases never block admission.
     @RuntimeActor func testMinimalAliasPartitionsStillFenceAFreshStopWithOrdinaryFullAndEveryModulePending() async throws {
         let harness = try RuntimeServiceHarness(aliases: 1, ordinaryPending: 2)
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
 
         _ = try admitted(harness, 90, .restart(.proxy, ifLifecycleRevision: lifecycle))
@@ -272,6 +276,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
             if case .superseded = outcome { throw RuntimeServiceTestError.refusedEncoding }
             return try RuntimeServiceCore.measureRetained(outcome, operation)
         })
+        defer { harness.finishOwnerHops() }
         harness.owner.answer = { _, _ in .admitted }
         let first = try admitted(harness, 1, .stop(.dns))
         let core = harness.core
@@ -339,6 +344,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
     /// is the selected contract: no exactly-once promise survives eviction, and no retry is replayed blindly.
     @RuntimeActor func testAnEvictedAcceptedAliasAnswersNotRecordedAndAFreshRetryIsFencedAgain() async throws {
         let harness = try RuntimeServiceHarness(aliases: 2)
+        defer { harness.finishOwnerHops() }
         let first = try admitted(harness, 1, .restart(.proxy, ifLifecycleRevision: lifecycle))
         harness.owner.answer = { _, _ in .rejected(.hostStopping) }
         for id in 2...3 {

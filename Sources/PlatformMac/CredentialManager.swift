@@ -7,10 +7,16 @@
 // The identity provider reads the active configuration snapshot. The cache holds
 // one SecretBytes-backed credential by account (#98): saves, clears, warmCache
 // and rejecting 407s invalidate it; identity changes miss; concurrent callers
-// share one read. saveHash, clear and hasSavedCredentials serve the profile UX.
+// share one read. saveHash, clear and savedCredentialStatus serve the profile UX.
 
 import Foundation
 import ProxyKernel
+
+package enum SavedCredentialStatus: Equatable, Sendable {
+    case saved
+    case missing
+    case unavailable(reason: String)
+}
 
 package final class CredentialManager: CredentialProvider, @unchecked Sendable {
     /// `(domain, username, profileName)` triple. The protocol-required
@@ -328,8 +334,12 @@ package final class CredentialManager: CredentialProvider, @unchecked Sendable {
         return credentials
     }
 
-    package func hasSavedCredentials(for config: ProxyConfig) -> Bool {
-        (try? keychain.exists(account: accountKey(for: config))) ?? false
+    package func savedCredentialStatus(for config: ProxyConfig) -> SavedCredentialStatus {
+        do {
+            return try keychain.exists(account: accountKey(for: config)) ? .saved : .missing
+        } catch {
+            return .unavailable(reason: error.credentialReadFailureReason)
+        }
     }
 
     package func clear(for config: ProxyConfig) throws {

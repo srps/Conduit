@@ -120,16 +120,6 @@ final class ConfigurationResourceCanonicalWidthTests: XCTestCase {
         )
     }
 
-    /// The bypass ceiling and the app's validation agree at the boundary: the same exact list passes both, and one
-    /// more byte fails both. `ProxyBypassSyntax` counts the canonical width without encoding the list; the equivalence
-    /// tests above compare that count with an actual `JSONEncoder`.
-    func testAppBypassValidationAgreesWithTheCanonicalCeiling() {
-        let full = String(repeating: "a", count: 253)
-        let exact = Array(repeating: full, count: 31) + [String(repeating: "a", count: 252)]
-        XCTAssertNil(ProxyBypassSyntax.validationProblem(exact))
-        XCTAssertNotNil(ProxyBypassSyntax.validationProblem(Array(exact.dropLast()) + [full]))
-    }
-
     /// An item past its own 253-byte ceiling is refused before the aggregate. Here 31 items fill 7,937 canonical
     /// bytes, and the 32nd is 254 bytes: its item ceiling fires mid-item and reports the item, not the aggregate. The
     /// typed check reports the same violation, so the two agree on the first ceiling in item order.

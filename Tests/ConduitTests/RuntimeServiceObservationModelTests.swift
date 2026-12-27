@@ -133,23 +133,6 @@ enum ObservationAction: Equatable, CustomStringConvertible {
     }
 }
 
-/// A small deterministic generator for the seeded walks. The same seed always gives the same walk.
-struct ObservationSplitMix64 {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-        return mixed ^ (mixed >> 31)
-    }
-}
-
 /// The observation model against the production core. It drives each sequence in a fresh harness and compares after every action.
 final class RuntimeServiceObservationModelTests: XCTestCase {
     private static let alphabet: [ObservationAction] = [
@@ -249,7 +232,7 @@ final class RuntimeServiceObservationModelTests: XCTestCase {
 
     @RuntimeActor func testTheObservationRulesAgreeWithTheModelOnSeededLongWalks() async throws {
         for seed in UInt64(1)...100 {
-            var generator = ObservationSplitMix64(seed: seed)
+            var generator = SplitMix64(seed: seed)
             let walk = (0..<25).map { _ in
                 Self.alphabet[Int(generator.next() % UInt64(Self.alphabet.count))]
             }
