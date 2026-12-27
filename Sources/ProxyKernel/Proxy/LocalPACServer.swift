@@ -59,7 +59,7 @@ package final class LocalPACServer: @unchecked Sendable {
                 // non-Sendable handlers through futures.
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandlers([
-                        ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+                        ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil),
                         HTTPResponseEncoder(),
                         LocalPACHTTPHandler(scriptBox: self.scriptBox),
                     ])

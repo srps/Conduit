@@ -5,7 +5,7 @@ This guide is for contributors: it builds Conduit from source and runs it headle
 ## Prerequisites
 
 - **macOS 26** (Tahoe) or later
-- The **Xcode 26.6+ toolchain**, the version CI builds with — its Command Line Tools are enough to build; running the test suite needs **Xcode 26.6+** itself (XCTest ships with Xcode)
+- The **Xcode 27.2+ toolchain**, the version CI builds with — its Command Line Tools are enough to build; running the test suite needs **Xcode 27.2+** itself (XCTest ships with Xcode)
 - An upstream proxy to authenticate against (or just use it as a local forwarding proxy)
 
 ## Build from Source

@@ -23,12 +23,12 @@ permissions:
 
 env:
   # The oldest Xcode the README supports; raise it on purpose.
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   build:
     # Apple Silicon only: Conduit no longer ships Intel builds.
-    runs-on: macos-26
+    runs-on: xcode-27
     # Tag builds sign with "Conduit Release Signing" (docs/release-signing.md).
     # Its secrets live in the "release" environment, which only v* tags may
     # deploy from, so pull requests and manual runs never see them and
