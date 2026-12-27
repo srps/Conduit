@@ -439,7 +439,6 @@ extension RuntimeHost {
     /// completed saves stay facts. Then the modules it owns are torn down under its own tokens: a lane a newer owner took is skipped, and a
     /// module that was already running when it took the lanes is never touched.
     private func holdRemaining(_ start: RuntimeLifecycleEffect) async {
-        guard !start.completed else { return }
         start.withdrawn = true
         for module in ControlModule.allCases where start.active.contains(module) && start.results[module] == nil {
             settle(start, module, .superseded)

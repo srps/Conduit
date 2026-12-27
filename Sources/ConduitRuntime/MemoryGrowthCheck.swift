@@ -13,8 +13,6 @@ struct MemoryGrowthCheck: Sendable {
     private var stepsReported: UInt64 = 0
     private var readFailureReported = false
 
-    init() {}
-
     /// The event for one reading, or nil for a repeated read failure.
     mutating func record(_ reading: Result<ProcessMemory, any Error>, uptime: TimeInterval) -> RuntimeEvent? {
         switch reading {

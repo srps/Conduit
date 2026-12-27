@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 
 /// One captured revision's bounded proof. The revision is compared by equality only. The total is the exact count that the
 /// owner's snapshot reference named in the same turn as the rows. `rows` is nil once the rows are physically released, and the
@@ -114,7 +113,6 @@ struct RuntimeCollectionLedger {
         self.rowRetentionAge = rowRetentionAge
     }
 
-    /// The proofs one kind holds now.
     func proofCount(_ kind: ControlCollectionKind) -> Int {
         proofs[kind, default: []].count
     }
@@ -124,7 +122,6 @@ struct RuntimeCollectionLedger {
         proofs[kind, default: []].filter { $0.rows != nil }.count
     }
 
-    /// The proof for one revision, when one is held.
     func proof(_ kind: ControlCollectionKind, revision: ControlCollectionRevision) -> RuntimeCaptureProof? {
         proofs[kind, default: []].last { $0.revision == revision }
     }

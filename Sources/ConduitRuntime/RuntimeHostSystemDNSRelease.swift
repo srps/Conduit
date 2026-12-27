@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import PlatformMac
 import ProxyKernel
 import RuntimeEvents

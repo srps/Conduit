@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 
 /// Why the slot did not retain an owner snapshot. Each reason names one broken invariant or one exhausted counter. None of
 /// them is a capacity refusal of the caller's request, so the service maps each one to a closed fault or a terminal end.

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 /// One queued unit of owner work. It runs on `RuntimeActor`, in a later turn than the call that queued it.

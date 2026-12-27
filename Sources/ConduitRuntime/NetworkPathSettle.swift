@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// How long `RuntimeHost` waits for a burst of network-path updates to go quiet before it refreshes on the newest path, and the wait
 /// itself (#198). Only the refresh (the PAC refetch, the system DNS and proxy reconciles) waits: each material change drops the old

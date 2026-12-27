@@ -80,11 +80,6 @@ package final class RuntimeHost {
     /// The saved password's read at proxy start, so a Keychain prompt lands
     /// then and not inside a handshake burst (#98). Internal so a test can join it.
     var credentialWarmup: Task<Void, Never>?
-    /// Base client every privileged side effect goes through, wrapped by
-    /// `auditedPrivilegeClient`. Injectable so tests can drive the platform
-    /// side-effect paths (apply on start, revert on a failed start) without
-    /// touching the real system configuration.
-    private let privilegeClient: any PrivilegeClient
     /// Between the base client and the audit: a helper that refuses this caller is asked once per burst, and the host's status
     /// reads release or start the hold.
     let helperRefusalHold: HelperRefusalHold
@@ -541,7 +536,6 @@ package final class RuntimeHost {
             eventLog: diagnosticsEventLog
         )
         let privilege = effects.privilege({ diagnosticsEventLog.append($0) })
-        self.privilegeClient = privilege.client
         self.helperStatusSource = privilege.helperStatus
         self.splitDNSHelperCheckInterval = splitDNSHelperCheckInterval
         self.helperRefusalHold = HelperRefusalHold(base: privilege.client, eventSink: { diagnosticsEventLog.append($0) })
@@ -1194,10 +1188,6 @@ package final class RuntimeHost {
         logger.log(level, "Lifecycle: \(event.event) \(event.detail ?? "")", category: .general)
     }
 
-    func testUpstream(named name: String) async -> ProbeResult? {
-        await orchestrator.testUpstream(named: name)
-    }
-
     /// The readiness and shutdown flush. First the logger's own drain, awaited so the owner never blocks on it: the existing
     /// per-writer wait from now, cut to `loggerUntil`, the quit's absolute deadline when there is one. A deadline already passed
     /// waits for nothing. Its outcome is the report's `logger`, apart from `allConfirmed`. Then audit, events and the snapshot,
@@ -1256,9 +1246,6 @@ package final class RuntimeHost {
         }
     }
 
-    /// Only a material change resets DNS transports and refetches PAC; the
-    /// DNS reconcile runs for every report, since a VPN client can rewrite
-    /// service DNS with no material path change (#101, `NetworkPathReports`).
     func startLocationObserver() {
         networkLocationObserver.start(onChange: { [weak self, deliveries] result in
             deliveries.deliver { await self?.handleLocationChange(result) }
@@ -1604,7 +1591,7 @@ package final class RuntimeHost {
         splitDNSRepair.pending == nil ? nil : splitDNSRepair.helperCheckDelay(base: base)
     }
 
-    /// Same bounded proxy-drift recovery as the app, guarded against a later stop.
+    /// A later Stop supersedes the proxy lane so a queued repair cannot restore settings after teardown.
     func reconcileSystemProxyIfRunning() async {
         scheduleEnvironmentDriftPass(trigger: .observed)
         guard platformConfig.manageSystemProxy else { return }

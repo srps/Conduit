@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import ProxyKernel
 
 /// The process quit's one total deadline and its reserved draft flush (decision 0015). The quit latches first, so nothing else is admitted;

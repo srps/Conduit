@@ -26,7 +26,7 @@ enum ConduitDaemon {
     private static var retainedSources: [DispatchSourceSignal] = []
 
     /// The root's writer authority, pinned for the life of the process so the lease
-    /// does not close while the host runs (decision 0017). Set once, before any
+    /// does not close while the host runs (decisions 0017 and 0028). Set once, before any
     /// load, and never cleared.
     @MainActor
     private static var stateSession: StateRootSession?
@@ -74,10 +74,6 @@ enum ConduitDaemon {
         }
 
         let logger = ConsoleLogSink(minLevel: args.contains("--verbose") ? .debug : .notice)
-        // Before anything under the root is read, migrated, seeded or recovered:
-        // a busy or refused root exits here with its refusal on stderr (decisions
-        // 0017 and 0028). The session is pinned until exit, so the lease cannot
-        // close while this process runs.
         let session = await acquireStateRoot(runtimeEnvironment(from: args))
         stateSession = session
         // The production machine effects, selected once here (decision 0033). Both the config-less recovery and the
