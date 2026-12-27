@@ -1,0 +1,29 @@
+name: Saved build
+description: Save this checkout's .build, or start from the last one main saved (decision 0068).
+inputs:
+  mode:
+    description: save or restore
+    required: true
+runs:
+  using: composite
+  steps:
+  # The key names everything that makes a saved build unusable: the Mac's
+  # architecture, Xcode, and the package and its dependencies' versions.
+  - name: Restore main's last build
+    if: inputs.mode == 'restore'
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: .build
+      key: swift-build-${{ runner.arch }}-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}
+      restore-keys: swift-build-${{ runner.arch }}-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-
+  - name: Source times
+    shell: bash
+    env:
+      MODE: ${{ inputs.mode }}
+    run: python3 scripts/saved-build.py "$MODE"
+  - name: Save this build
+    if: inputs.mode == 'save'
+    uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: .build
+      key: swift-build-${{ runner.arch }}-${{ env.DEVELOPER_DIR }}-${{ hashFiles('Package.swift', 'Package.resolved') }}-${{ github.sha }}

@@ -5,7 +5,7 @@
     python3 scripts/ci-changes.py BASE     # what the changes since BASE need
     python3 scripts/ci-changes.py          # no base to compare with, so everything runs
 
-Prints one output per job on stdout, `build=`, `tests=` and `simulator=`, naming the checks of scripts/check.py to run or
+Prints one output per job on stdout, `build=`, `packaging=`, `tests=` and `simulator=`, naming the checks of scripts/check.py to run or
 `none`, and the reason on stderr. A file no check names, a pull request with no changed file, and a change to CI itself
 run everything. Documentation runs no Mac job.
 """

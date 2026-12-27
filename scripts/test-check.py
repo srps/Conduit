@@ -85,7 +85,7 @@ class Listed(RuleTest):
 
 class Selection(RuleTest):
     fix = 'correct `paths` and `but_not` in CHECKS, or `select`, in scripts/check.py'
-    always = {'event-catalogue', 'decisions', 'model-drift', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
+    always = {'event-catalogue', 'decisions', 'model-drift', 'saved-build', 'ci-verdict', 'ci-changes', 'check-list', 'appcast-notes'}
     here = {item.name for item in check.CHECKS if not item.ci_only and item.name != 'simulator-build'}
 
     def expect(self, names, *files):
@@ -165,22 +165,23 @@ class Selection(RuleTest):
     def test_ci_plans_what_a_change_needs(self):
         parts = {'tests-1', 'tests-2', 'tests-3'}
         for path, jobs in {
-            'Sources/ProxyKernel/Proxy/CONNECTHandler.swift': {'build', 'simulator', *parts},
+            'Sources/ProxyKernel/Proxy/CONNECTHandler.swift': {'build', 'packaging', 'simulator', *parts},
             'Sources/Conduit/Views/SettingsView.swift': {'build', *parts},
+            'Sources/ConduitUpdater/main.swift': {'build', 'packaging'},
             'Sources/pm-sim/Main.swift': {'build', 'simulator'},
             'Sources/ConduitHelper/HelperDaemon.swift': {'build'},
-            'scripts/probe-network.sh': {'build'},
+            'scripts/probe-network.sh': {'packaging'},
             'formal/vpn-detection/VPNDetection.tla': set(),
             'docs/events.md': set(),
         }.items():
             self.assertEqual(set(self.planned(path)), jobs, path)
-        self.assertEqual(self.planned('scripts/probe-network.sh'), {'build': ['network-probe']}, 'it needs no build')
+        self.assertEqual(self.planned('scripts/probe-network.sh'), {'packaging': ['network-probe']}, 'it needs no build')
 
     def test_ci_builds_before_a_check_that_needs_it(self):
         for item in check.CHECKS:
             for path in item.paths:
                 names = self.planned(path + 'x.swift' if path.endswith('/') else path).get(item.job, [])
-                if item.built and item.name in names:
+                if item.built and item.job != 'packaging' and item.name in names:  # Those build what they need.
                     self.assertTrue(set(names) & set(check.BUILDS), f'{item.name} runs without its build when {path} changes')
 
     def test_ci_runs_everything_when_it_cannot_tell(self):

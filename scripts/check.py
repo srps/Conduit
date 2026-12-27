@@ -7,7 +7,7 @@
     scripts/check.py perf-gate ...   # these checks
     scripts/check.py --list          # what would run, and why the rest would not
     scripts/check.py --job build     # one swift.yml job, in order, with all output
-    scripts/check.py --job build --only build,updater    # the part of it that ci-changes.py planned (decision 0067)
+    scripts/check.py --job packaging --only updater    # the part of it that ci-changes.py planned (decision 0067)
 
 A changed file that no check names runs everything. Logs are in .build/checks/. Nothing here installs, quits or
 replaces an app, or needs sudo.
@@ -49,7 +49,7 @@ APPS = ('Sources/Conduit/', 'Sources/ConduitDaemon/', 'Sources/ConduitHelper/', 
 UNTESTED = ('Sources/ConduitHelper/', 'Sources/ConduitUpdater/', 'Sources/pm-auth-check/', 'Sources/pm-dns/',
             'Sources/pm-proxy/', 'Sources/pm-sim/', 'Sources/pm-tls-check/', 'Sources/pm-tunnel/', 'Sources/pmctl/')
 # A change to how CI runs or picks checks is judged by running them all there.
-CI_ITSELF = ('.github/', 'scripts/check.py', 'scripts/ci-changes.py', 'scripts/ci-verdict.py')
+CI_ITSELF = ('.github/', 'scripts/check.py', 'scripts/ci-changes.py', 'scripts/ci-verdict.py', 'scripts/saved-build.py')
 
 
 class Check(NamedTuple):
@@ -91,10 +91,11 @@ CHECKS = [
     Check('model-drift', 'checks', (script('test-model-drift.py'), script('check-model-drift.py'))),
     Check('ci-verdict', 'checks', (script('test-ci-verdict.py'),)),
     Check('ci-changes', 'checks', (script('test-ci-changes.py'),)),
+    Check('saved-build', 'checks', (script('test-saved-build.py'),)),
     Check('check-list', 'checks', (script('test-check.py'),)),
     Check('appcast-notes', 'checks', (script('test-appcast-notes.py'),)),
 
-    # build: the clean, logged build with the checks that read it, and the packaging and script tests.
+    # build: the clean, logged build with the checks that read it. It never starts from a saved build (decision 0068).
     Check('build', 'build', (('xcrun', 'swift', 'build', '-v'),), paths=SWIFT, minutes=30),
     Check('kernel-imports', 'build', (script('check-kernel-imports.py'), script('test-kernel-imports.py')),
           paths=(*KERNEL, 'scripts/check-kernel-imports.py', 'scripts/test-kernel-imports.py'), built=True,
@@ -105,33 +106,35 @@ CHECKS = [
     Check('handler-isolation', 'build',
           (script('check-handler-isolation.py', '--build-log', '{logs}/build.log'), script('test-handler-isolation.py')),
           paths=(*KERNEL, 'scripts/check-handler-isolation.py', 'scripts/test-handler-isolation.py'), built=True),
-    Check('app-entry', 'build', (script('test-app-entry.py'),),
-          paths=('Sources/Conduit/App/', 'scripts/test-app-entry.py', 'scripts/app-entry-fixtures/'), minutes=15),
     Check('kerberos-worker', 'build', (script('test-kerberos-worker.py', '{bin}/Conduit', '{bin}/ConduitDaemon'),),
           paths=('Sources/', *PACKAGE, 'scripts/test-kerberos-worker.py'), built=True),
-    Check('install-helper-arguments', 'build', (script('test-install-helper-args.sh'),),
+
+    # packaging: the app's entry, bundle, updater, helper installers and scripts. What needs a build here makes its own.
+    Check('app-entry', 'packaging', (script('test-app-entry.py'),),
+          paths=('Sources/Conduit/App/', 'scripts/test-app-entry.py', 'scripts/app-entry-fixtures/'), minutes=15),
+    Check('install-helper-arguments', 'packaging', (script('test-install-helper-args.sh'),),
           paths=('install-helper.sh', 'scripts/test-install-helper-args.sh')),
-    Check('uninstall-helper-arguments', 'build', (script('test-uninstall-helper-args.sh'),),
+    Check('uninstall-helper-arguments', 'packaging', (script('test-uninstall-helper-args.sh'),),
           paths=('uninstall-helper.sh', 'scripts/test-uninstall-helper-args.sh')),
-    Check('network-probe', 'build', (script('test-probe-network.sh'),),
+    Check('network-probe', 'packaging', (script('test-probe-network.sh'),),
           paths=('scripts/probe-network.sh', 'scripts/test-probe-network.sh')),
-    Check('trusted-network-validation', 'build', (script('test-validate-trusted-network.sh'),),
+    Check('trusted-network-validation', 'packaging', (script('test-validate-trusted-network.sh'),),
           paths=('scripts/validate-trusted-network.sh', 'scripts/test-validate-trusted-network.sh')),
-    Check('dev-bundle', 'build', (script('test-dev-bundle.sh'),),
+    Check('dev-bundle', 'packaging', (script('test-dev-bundle.sh'),),
           paths=('bundle-app.sh', 'install-helper.sh', 'uninstall-helper.sh', 'VERSION', 'LICENSE', 'NOTICE', 'Resources/',
                  'scripts/package-release.sh', 'scripts/test-dev-bundle.sh')),
-    Check('bundle-version-order', 'build', (('zsh', 'scripts/test-bundle-version-order.sh'),),
+    Check('bundle-version-order', 'packaging', (('zsh', 'scripts/test-bundle-version-order.sh'),),
           paths=(*PACKAGE, 'bundle-app.sh', 'VERSION', 'scripts/test-bundle-version-order.sh'), built=True),
-    Check('signing-identity', 'build', (script('test-create-signing-identity.sh'),),
+    Check('signing-identity', 'packaging', (script('test-create-signing-identity.sh'),),
           paths=('scripts/create-signing-identity.sh', 'scripts/test-create-signing-identity.sh')),
-    Check('updater', 'build', (('zsh', 'scripts/test-updater-e2e.sh'),),
+    Check('updater', 'packaging', (('zsh', 'scripts/test-updater-e2e.sh'),),
           paths=(*UPDATER, 'bundle-app.sh', 'scripts/test-updater-e2e.sh',
                  'scripts/ed25519-keygen.swift'), built=True),
-    Check('updater-signed', 'build', (('zsh', 'scripts/test-updater-e2e.sh', '--signed'),),
+    Check('updater-signed', 'packaging', (('zsh', 'scripts/test-updater-e2e.sh', '--signed'),),
           paths=(*UPDATER, 'Resources/ConduitUpdater.entitlements', 'bundle-app.sh',
                  'scripts/test-updater-e2e.sh', 'scripts/ed25519-keygen.swift'), built=True,
           ci_only='it adds a temporary keychain to your keychain search list while it runs'),
-    Check('release-identity', 'build', (script('test-create-release-identity.sh'),),
+    Check('release-identity', 'packaging', (script('test-create-release-identity.sh'),),
           paths=('scripts/create-release-identity.sh', 'scripts/test-create-release-identity.sh',
                  'scripts/ed25519-keygen.swift', 'scripts/ed25519-public.swift', 'scripts/ed25519-verify.swift')),
 
@@ -204,7 +207,7 @@ def select(files, is_documentation):
 # The scripts of the `checks` job, which always runs.
 REPOSITORY_SCRIPTS = {argument for check in CHECKS if not check.paths for command in check.commands
                       for argument in command if argument.startswith('scripts/')} | {
-    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/appcast-notes.py',
+    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/saved-build.py', 'scripts/appcast-notes.py',
     'scripts/test-vpn-model-selection.py', 'scripts/test-vpn-model-engine.py'}
 
 
