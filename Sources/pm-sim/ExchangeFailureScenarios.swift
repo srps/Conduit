@@ -113,6 +113,131 @@ enum ExchangeFailureScenarios {
         )
     }
 
+    /// Deliver a prefix to a real client before causing the close. A reset
+    /// after a partial 200 must never look like the last chunk of a download.
+    @RuntimeActor
+    static func interruptedHTTP() async throws -> ScenarioResult {
+        enum Finish: String {
+            case remoteEOF, vpn, restart, stop, drain, recycle, shortVPN, shortRemote, chunkedVPN
+        }
+        let started = Date()
+        let group = MultiThreadedEventLoopGroup.singleton
+        var assertions: [ScenarioAssertion] = []
+        var notes: [String] = []
+        let cases: [(direct: Bool, finish: Finish)] = [
+            (true, .remoteEOF), (true, .vpn), (false, .remoteEOF), (false, .vpn),
+            (false, .restart), (false, .stop), (false, .drain), (false, .recycle),
+            (false, .shortVPN), (false, .shortRemote), (false, .chunkedVPN),
+        ]
+        for (direct, finish) in cases {
+            let label = (direct ? "direct " : "pool ") + finish.rawValue
+            let upstream = HoldThenCloseUpstream()
+            ScenarioCleanup.register { upstream.stop() }
+            try await upstream.start(group: group)
+            let gone = NIOLockedValueBox(false)
+            let sockets = OutboundSocketRegistry.standalone(paths: ClosureSocketPaths { _ in
+                gone.withLockedValue { $0 } ? .stranded(SocketPathVerdict.addressGone) : .current
+            })
+            var config = GenericDefaults.shared.makeConfig()
+            config.localHost = "127.0.0.1"
+            config.localPort = 0
+            config.socksEnabled = false
+            config.localPACEnabled = false
+            config.pacRoutingEnabled = false
+            config.strictMode = !direct
+            config.noProxyHosts = []
+            config.forceProxyHosts = []
+            config.circuitFailureThreshold = 1
+            config.circuitBreakerWindowSeconds = 0
+            config.upstreams = [UpstreamProxy(name: "Held", host: "127.0.0.1", port: upstream.port, priority: 0)]
+            let fixed = config
+            let events = RuntimeEventLog(capacity: 32)
+            let outcomes = NIOLockedValueBox<[RequestOutcome]>([])
+            let logger = DiscardingLogSink()
+            let server = LocalProxyServer(
+                logger: logger, configProvider: { fixed },
+                directModeProvider: { direct ? (true, .vpnDisconnected) : (false, .none) },
+                authenticatorProvider: { _ in MockAuthenticator() },
+                directConnectDetector: DirectConnectDetector(group: group, logger: logger, ttlSeconds: 30, baseTimeoutMS: 500),
+                pacRoutingEngine: nil, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
+                onRequestCompleted: { outcome, _ in outcomes.withLockedValue { if $0.count < 2 { $0.append(outcome) } } },
+                eventSink: { events.append($0) }, sockets: sockets
+            )
+            try await server.start()
+            ScenarioCleanup.register { await server.stop() }
+            guard let port = server.listeningPort else { throw Failure(message: "\(label) missing listener") }
+            let target = "127.0.0.1:\(upstream.port)"
+            let prefix = NIOLockedValueBox(false)
+            let response = try await RawClient.send(
+                group: group, port: port, request: "GET http://\(target)/stream HTTP/1.1\r\nHost: \(target)\r\n\r\n"
+            ) { wire in
+                if wire.contains("hello") { prefix.withLockedValue { $0 = true } }
+                return wire.hasSuffix("\r\n0\r\n\r\n") || wire.contains("502 Bad Gateway")
+            }
+            try await waitUntil { !upstream.requests.isEmpty }
+            let framing = switch finish {
+            case .shortVPN, .shortRemote: "Content-Length: 9"
+            case .chunkedVPN: "Transfer-Encoding: chunked"
+            default: "Connection: close"
+            }
+            let bytes = finish == .chunkedVPN ? "5\r\nhello\r\n" : "hello"
+            try await upstream.writeResponseBytes("HTTP/1.1 200 OK\r\n\(framing)\r\n\r\n\(bytes)")
+            try await waitUntil { prefix.withLockedValue { $0 } }
+            guard prefix.withLockedValue({ $0 }) else { throw Failure(message: "\(label) never delivered the prefix") }
+            switch finish {
+            case .remoteEOF, .shortRemote:
+                upstream.release()
+            case .drain, .recycle:
+                if finish == .drain {
+                    await server.stop(scope: .idleOnly)
+                } else {
+                    try await server.recycleListener()
+                }
+                try await upstream.writeResponseBytes("world")
+                upstream.release()
+            case .restart:
+                await server.stop(scope: .allButDedicated)
+                try await server.start()
+            case .stop:
+                await server.stop(scope: .all)
+            case .vpn, .shortVPN, .chunkedVPN:
+                gone.withLockedValue { $0 = true }
+                let sweep = sockets.closeStranded()
+                assertions.append(.init("\(label) retired the expected route", direct ? sweep.direct == 1 : sweep.upstream > 0))
+            }
+            let wire = try await response.get()
+            try await waitUntil { !outcomes.withLockedValue { $0.isEmpty } }
+            let result = outcomes.withLockedValue { $0 }
+            let preserved = finish == .drain || finish == .recycle
+            let complete = finish == .remoteEOF || preserved
+            let expected: RequestOutcome = complete ? .succeeded : .failed(finish == .shortRemote ? .upstream : .local)
+            let cuts = events.events.filter { $0.event == "streaming.response_interrupted" }.count
+            let terminal = wire.hasSuffix("\r\n0\r\n\r\n")
+            notes.append("\(label) outcome=\(result) terminal=\(terminal) cuts=\(cuts)")
+            assertions += [
+                .init("\(label) delivered exactly one response", upstream.requests.count == 1 && wire.hasPrefix("HTTP/1.1 200")
+                      && wire.components(separatedBy: "HTTP/1.1 ").count == 2),
+                .init("\(label) only clean EOF produces a final chunk", terminal == complete),
+                .init("\(label) attributed once", result == [expected] && cuts == (direct || complete ? 0 : 1)),
+            ]
+            if preserved {
+                assertions.append(.init("\(label) continued receiving bytes on the active stream", wire.contains("world")))
+            }
+            if [.vpn, .shortVPN, .chunkedVPN, .shortRemote].contains(finish), !direct {
+                let states = server.upstreamStatuses().map(\.circuitState)
+                assertions.append(.init("\(label) only a remote short read trips the breaker", states == [finish == .shortRemote ? .open : .closed]))
+            }
+            await server.stop()
+            upstream.stop()
+        }
+        return ScenarioResult(
+            name: "http-response-interruption", clientCount: cases.count, clientsOpened: cases.count, clientsWithFirstByte: cases.count,
+            clientsClosedEarly: 0, totalBytes: cases.count * 5 + 10, durationSeconds: Date().timeIntervalSince(started),
+            aggregateMBps: 0, minBytes: 5, maxBytes: 10, medianBytes: 5, earliestClose: nil, latestClose: nil,
+            assertions: assertions, notes: notes
+        )
+    }
+
     /// Polls a condition; the deadline only keeps a regression from hanging pm-sim.
     @RuntimeActor
     private static func waitUntil(_ condition: @RuntimeActor () -> Bool) async throws {
@@ -141,6 +266,13 @@ private final class HoldThenCloseUpstream: @unchecked Sendable {
             }
             .bind(host: "127.0.0.1", port: 0)
             .get()
+    }
+
+    func writeResponseBytes(_ bytes: String) async throws {
+        guard let channel = state.withLockedValue({ $0.held.first }) else {
+            throw ScenarioExecutionError(message: "the upstream has no request to answer")
+        }
+        try await channel.writeAndFlush(ByteBuffer(string: bytes)).get()
     }
 
     func release() {
@@ -182,16 +314,19 @@ private final class HoldThenCloseHandler: ChannelInboundHandler, @unchecked Send
     }
 }
 
-/// Sends one request; the future holds everything read until the proxy closes.
+/// Read through the first head by default, or until the predicate or the peer ends the response.
 enum RawClient {
     private struct Timeout: Error {}
 
-    static func send(group: EventLoopGroup, port: Int, request: String) async throws -> EventLoopFuture<String> {
+    static func send(
+        group: EventLoopGroup, port: Int, request: String,
+        finishWhen: @escaping @Sendable (String) -> Bool = { $0.contains("\r\n\r\n") }
+    ) async throws -> EventLoopFuture<String> {
         let promise = group.next().makePromise(of: String.self)
         let timeout = promise.futureResult.eventLoop.scheduleTask(in: .seconds(10)) { promise.fail(Timeout()) }
         promise.futureResult.whenComplete { _ in timeout.cancel() }
         let channel = try await ClientBootstrap(group: group)
-            .channelInitializer { $0.pipeline.addHandler(Reader(promise: promise)) }
+            .channelInitializer { $0.pipeline.addHandler(Reader(promise: promise, finishWhen: finishWhen)) }
             .connect(host: "127.0.0.1", port: port)
             .get()
         channel.writeAndFlush(channel.allocator.buffer(string: request), promise: nil)
@@ -200,19 +335,28 @@ enum RawClient {
 
     private final class Reader: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
+        private static let maxResponseBytes = 64 * 1024
         private let promise: EventLoopPromise<String>
+        private let finishWhen: @Sendable (String) -> Bool
         private var text = ""
         private var done = false
 
-        init(promise: EventLoopPromise<String>) {
+        init(promise: EventLoopPromise<String>, finishWhen: @escaping @Sendable (String) -> Bool) {
+            self.finishWhen = finishWhen
             self.promise = promise
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            guard !done else { return }
             var buffer = unwrapInboundIn(data)
+            guard buffer.readableBytes <= Self.maxResponseBytes - text.utf8.count else {
+                done = true
+                promise.fail(ScenarioExecutionError(message: "raw HTTP fixture exceeded its 64 KiB response bound"))
+                context.close(promise: nil)
+                return
+            }
             text += buffer.readString(length: buffer.readableBytes) ?? ""
-            // A complete 502 is enough; the proxy may keep the client open.
-            guard !done, text.contains("\r\n\r\n") else { return }
+            guard finishWhen(text) else { return }
             done = true
             promise.succeed(text)
             context.close(promise: nil)

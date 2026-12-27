@@ -37,6 +37,18 @@ final class StreamingExchangeTests: XCTestCase {
         XCTAssertFalse(ConnectionPoolError.isPoolExhausted(ConnectionPoolError.upstreamResponseTimedOut))
     }
 
+    func testRetirementStaysLocalEvenWhenTheClientNeedsAnInterruptedStream() {
+        for started in [false, true] {
+            let error = ConnectionPoolError.exchangeRetired(responseStarted: started)
+            XCTAssertTrue(ConnectionPoolError.isLocalNonUpstreamFailure(error), "a local close must spare the breaker (#432)")
+            XCTAssertEqual(ConnectionPoolError.isStreamingResponseInterrupted(error), started)
+            XCTAssertEqual(HTTPProxyHandler.upstreamPathFailureClass(error), .local)
+            XCTAssertFalse(HTTPProxyHandler.strictHintApplies(to: error))
+            XCTAssertNil(HTTPProxyHandler.upstreamFailureReport("upstream.exchange_failed", level: .warning, for: error).event)
+        }
+        XCTAssertFalse(ConnectionPoolError.isLocalNonUpstreamFailure(ConnectionPoolError.streamingResponseInterrupted))
+    }
+
     func testAllConnectionPoolErrorsHaveDescriptions() {
         let errors: [ConnectionPoolError] = [
             .noUpstreamsConfigured,
@@ -47,6 +59,7 @@ final class StreamingExchangeTests: XCTestCase {
             .bodyTooLargeForReplay,
             .authHandshakeLimitExceeded,
             .streamingResponseInterrupted,
+            .exchangeRetired(responseStarted: true),
             .upstreamResponseTimedOut,
             .upstreamReturnedStatus(503, target: "example.com:443")
         ]
@@ -123,6 +136,61 @@ final class StreamingExchangeTests: XCTestCase {
     }
 
     // MARK: - DirectHTTPResponseForwarder
+
+    /// The HTTP decoder can emit a final part from inside close(). An
+    /// upstream reset must win that race, while clean EOF is the delimiter.
+    func testDirectResponseDecoderCannotTurnAResetIntoSuccess() throws {
+        enum Finish: CaseIterable { case cleanEOF, reset, short, complete }
+        for finish in Finish.allCases {
+            let loop = EmbeddedEventLoop()
+            let client = EmbeddedChannel(loop: loop)
+            let origin = EmbeddedChannel(loop: loop)
+            defer {
+                XCTAssertNoThrow(try client.finish(acceptAlreadyClosed: true))
+                XCTAssertNoThrow(try origin.finish(acceptAlreadyClosed: true))
+            }
+            try client.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+            try origin.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 2)).wait()
+            try client.pipeline.syncOperations.addHandler(HTTPResponseEncoder())
+            try origin.pipeline.syncOperations.addHandler(HTTPRequestEncoder())
+            try origin.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)))
+            var completions = 0
+            var errors: [Error] = []
+            let forwarder = DirectHTTPResponseForwarder(
+                clientChannel: client,
+                onComplete: { completions += 1 },
+                onError: { errors.append($0) }
+            )
+            try origin.pipeline.syncOperations.addHandler(forwarder)
+            let request = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/", headers: ["Host": "origin.test"])
+            try origin.writeOutbound(HTTPClientRequestPart.head(request))
+            try origin.writeOutbound(HTTPClientRequestPart.end(nil))
+            let framing = switch finish {
+            case .short: "Content-Length: 9"
+            case .complete: "Content-Length: 5"
+            default: "Connection: close"
+            }
+            try origin.writeInbound(ByteBuffer(string: "HTTP/1.1 200 OK\r\n\(framing)\r\n\r\nhello"))
+            if finish == .reset || finish == .complete {
+                origin.pipeline.fireErrorCaught(IOError(errnoCode: ECONNRESET, reason: "read"))
+            } else {
+                try origin.close().wait()
+            }
+            loop.run()
+            var wire = ""
+            while let buffer: ByteBuffer = try client.readOutbound() { wire += String(buffer: buffer) }
+            let success = finish == .cleanEOF || finish == .complete
+            XCTAssertTrue(wire.contains("hello"), "\(finish) must exercise an already streaming response")
+            XCTAssertEqual(wire.hasSuffix("\r\n0\r\n\r\n"), finish == .cleanEOF, "unexpected final chunk for \(finish) (#432)")
+            XCTAssertEqual(completions, success ? 1 : 0, "\(finish)")
+            XCTAssertEqual(errors.count, success ? 0 : 1, "\(finish)")
+            XCTAssertEqual(client.isActive, success, "\(finish)")
+            if !success {
+                let interruption = try XCTUnwrap(errors.first as? DirectHTTPResponseForwarder.ResponseCutShort)
+                if finish == .reset { XCTAssertEqual((interruption.underlying as? IOError)?.errnoCode, ECONNRESET) }
+            }
+        }
+    }
 
     func testForwarderStreamsHeadBodyEnd() throws {
         let loop = EmbeddedEventLoop()

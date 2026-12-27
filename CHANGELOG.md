@@ -51,6 +51,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   connecting together or while the connection limit changed. The pool now
   counts each connection once, including while it connects (#429).
 
+- An HTTP download without a declared length could appear complete when a
+  connection reset, VPN change, restart or stop cut it short. The client now
+  sees the interruption. Local closures spare the upstream breaker (#432).
+
 ## 0.8.0
 
 This release closes a connection leak that could take the proxy down after a

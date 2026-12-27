@@ -52,6 +52,7 @@ enum PMSim {
               client-hangup-after-response Routing: a client hang-up after the upstream answered is no upstream failure, hint or DIRECT retry
               connect-abandoned-before-tunnel Tunnels: a client that leaves before its CONNECT tunnel is attached leaves no upstream connection open
               memory-growth           Memory: repeated tunnels, requests and DNS lookups leave no live heap blocks behind; not in all, needs its own process
+              http-response-interruption   Distinguish a clean EOF from a response cut by a VPN change, restart or stop (#432)
               upstream-exchange-failure    Routing: a failed upstream exchange is one line naming its target and the upstream it dialed
               gateway-probe-blocklist Routing: gateway mode never probes or connects to a blocked target
               request-body-spool      Bodies: spooled bodies arrive whole; an unavailable spool closes the client with a structured cause (#81)
@@ -299,6 +300,7 @@ enum PMSim {
         "strict-hint-upstream-refusal",
         "client-hangup-after-response",
         "connect-abandoned-before-tunnel",
+        "http-response-interruption",
         "upstream-exchange-failure",
         "gateway-probe-blocklist",
         "request-body-spool",
@@ -501,6 +503,8 @@ enum PMSim {
             return [try await MemoryGrowthScenarios.run(verbose: verbose)]
         case "connect-abandoned-before-tunnel":
             return [try await AbandonedConnectScenarios.run(verbose: verbose)]
+        case "http-response-interruption":
+            return [try await ExchangeFailureScenarios.interruptedHTTP()]
         case "upstream-exchange-failure":
             return [try await ExchangeFailureScenarios.run(verbose: verbose)]
         case "request-body-spool":
