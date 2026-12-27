@@ -876,6 +876,12 @@ package final class ProxyOrchestrator {
     /// The app passes its last-reconciled snapshot instead. Headless callers
     /// (daemon) omit it and get the previous behavior.
     package func applyConfigChange(_ newConfig: ProxyConfig, from explicitOld: ProxyConfig? = nil) async {
+        // Reject the whole edit before publishing any part of it. Two rows
+        // cannot own one listener or one health result (#435).
+        if let conflict = TunnelDefinition.identityConflict(in: newConfig.tunnelDefinitions) {
+            rejectTunnelReload([conflict])
+            return
+        }
         let oldConfig = explicitOld ?? config
         let diff = ConfigDiff(old: oldConfig, new: newConfig)
         guard diff.hasChanges else {
@@ -2061,9 +2067,9 @@ package final class ProxyOrchestrator {
             return
         }
 
-        let reservedPorts = Self.reservedTunnelPorts(in: currentConfig)
-        let validationErrors = Self.validateTunnelDefinitions(activeTunnels, reservedPorts: reservedPorts)
+        let validationErrors = Self.validateTunnelDefinitions(in: currentConfig)
         if !validationErrors.isEmpty {
+            emitEvent(.config, "config.tunnels_start_rejected", detail: "problems=\(validationErrors.count)")
             for message in validationErrors {
                 logStore.log(.error, message, category: .tunnel)
             }
@@ -2249,21 +2255,9 @@ package final class ProxyOrchestrator {
         // validation errors via `tunnelsError` + a structured event, and leave the
         // already-running bindings in place so an unrelated typo in the config can't tear
         // down healthy tunnels.
-        let activeDefinitions = currentConfig.tunnelDefinitions.filter(\.enabled)
-        let reservedPorts = Self.reservedTunnelPorts(in: currentConfig)
-        let validationErrors = Self.validateTunnelDefinitions(activeDefinitions, reservedPorts: reservedPorts)
+        let validationErrors = Self.validateTunnelDefinitions(in: currentConfig)
         if !validationErrors.isEmpty {
-            for message in validationErrors {
-                logStore.log(.error, message, category: .tunnel)
-            }
-            emitEvent(
-                .config,
-                "config.tunnels_reconcile_rejected",
-                detail: "\(validationErrors.count) validation error(s); existing bindings preserved"
-            )
-            mutateSnapshot {
-                $0.tunnelsError = "Tunnel reload rejected: " + validationErrors.joined(separator: " ")
-            }
+            rejectTunnelReload(validationErrors)
             return
         }
 
@@ -3946,10 +3940,21 @@ package final class ProxyOrchestrator {
         return reserved
     }
 
-    private static func validateTunnelDefinitions(_ tunnels: [TunnelDefinition], reservedPorts: Set<Int>) -> [String] {
+    private func rejectTunnelReload(_ errors: [String]) {
+        emitEvent(.config, "config.tunnels_reconcile_rejected", detail: "\(errors.count) validation error(s); existing bindings preserved")
+        for message in errors {
+            logStore.log(.error, message, category: .tunnel)
+        }
+        mutateSnapshot { $0.tunnelsError = "Tunnel reload rejected: " + errors.joined(separator: " ") }
+    }
+
+    private static func validateTunnelDefinitions(in config: ProxyConfig) -> [String] {
+        let tunnels = config.tunnelDefinitions
+        if let conflict = TunnelDefinition.identityConflict(in: tunnels) { return [conflict] }
+        let reservedPorts = reservedTunnelPorts(in: config)
         var errors: [String] = []
         var seenLocalPorts: Set<Int> = []
-        for tunnel in tunnels {
+        for tunnel in tunnels where tunnel.enabled {
             let label = tunnel.effectiveLabel
             // A proxied row whose host is not a host is refused alone when the tunnels bind (`tunnel.start_refused`).
             if !tunnel.proxiedRemoteHostIsNotAHost, tunnel.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
