@@ -165,7 +165,6 @@ let package = Package(
         ),
         .executableTarget(
             name: "pm-auth-check",
-            dependencies: ["ProxyKernel"],
             path: "Sources/pm-auth-check"
         ),
         .executableTarget(

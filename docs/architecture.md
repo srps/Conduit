@@ -151,7 +151,6 @@ graph TD
     PMVPN --> Kernel
     PMVPN --> Platform
     PMVPN --> SwiftNIO
-    PMAuthCheck --> Kernel
     PMTLS --> Platform
 
     Helper --> Kernel
@@ -188,7 +187,7 @@ graph TD
 | `pm-dns`               | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
 | `pmctl`                | —           | —         | —        | —           | ✓             | —             | —                  | — | —    |
 | `pm-vpn-check`         | ✓           | —         | —        | ✓           | —             | —             | —                  | — | ✓    |
-| `pm-auth-check`        | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
+| `pm-auth-check`        | —           | —         | —        | —           | —             | —             | —                  | — | —    |
 | `pm-tls-check`         | —           | —         | —        | ✓           | —             | —             | —                  | — | —    |
 | `ConduitHelper`        | ✓           | —         | —        | —           | ✓             | —             | —                  | — | —    |
 | `Conduit` (app)        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | —    |

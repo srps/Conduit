@@ -27,7 +27,6 @@
 import CoreFoundation
 import Foundation
 import GSS
-import ProxyKernel
 
 @main
 enum PMAuthCheck {
