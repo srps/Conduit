@@ -17,8 +17,6 @@ SECRETS = ["s06query", "s06fragment", "s06body", "s06failure"]
 KEPT_ON_FAILURE = ["config.json", "ready.json", "stdout.log", "stderr.log", "snapshot.json", "events.ndjson", "audit.ndjson"]
 
 RECORD = "docs/fix-observable-target-redaction.md (S06)"
-# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
-# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     "wire-preserved": (
         "Redaction is for observations only. The request on the wire reaches the origin byte for byte, query "

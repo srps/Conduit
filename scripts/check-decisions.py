@@ -49,8 +49,6 @@ SECTIONS = ['Context', 'Decision', 'Alternatives', 'Consequences', 'Invariants a
 NOT_RECORDS = {'README.md', 'template.md'}
 
 README = 'docs/decisions/README.md'
-# Why each rule exists, where its reasoning is recorded, and the fix when a failure gives none of its own. Every failure
-# prints these, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     'record-format': (
         'Each record carries three statuses because merged does not mean it works (#185), and only one fixed layout '

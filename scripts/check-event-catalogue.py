@@ -113,8 +113,6 @@ CONTRACT = (
     'Events are the contract with the UI, pmctl and pm-sim, and docs/events.md is where a consumer finds what a name '
     'means.'
 )
-# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so whoever hits it can fix it
-# cleanly, or see that the rule no longer serves its intent.
 WHY = {
     'uncatalogued': (
         f'{CONTRACT} Nothing enforced the catalogue until #179, which found 12 emitted names missing from it; a name '

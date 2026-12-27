@@ -96,8 +96,6 @@ CANARY = 'Support/HandlerIsolationCanary.swift'
 DESIGN = 'docs/design-loop-confined-handlers.md'
 DECISION = 'docs/decisions/0056-loop-confined-channel-handlers.md'
 
-# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so the agent or person who hits
-# it can fix it cleanly, and can tell when the rule no longer serves its intent.
 WHY = {
     'unchecked-handler': (
         "`@unchecked Sendable` tells the compiler a handler's author will always hop back to the handler's loop. "

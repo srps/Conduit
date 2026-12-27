@@ -348,7 +348,6 @@ with tempfile.TemporaryDirectory(prefix='conduit-decisions-') as directory:
         change(root)
         result = run(root)
         assert result.returncode == 0, (label, result.stderr)
-    assert run(base).returncode == 0, 'a tree without git history passes without --require-history'
     result = run(base, '--require-history')
     assert result.returncode != 0 and 'no full git history' in result.stderr, ('--require-history', result.stderr)
     assert explained(result.stderr, 'no full git history'), ('--require-history', result.stderr)

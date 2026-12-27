@@ -13,8 +13,6 @@ import traceback
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/pm-proxy").resolve()
 
 RECORD = "docs/fix-resource-bounds-2026-09-10.md (Bounded observability writers; PR #29 review follow-ups)"
-# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
-# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     "status-bound": (
         "The status heartbeat wrote a row on every tick whether or not anything changed, so a tiny --status-interval "
