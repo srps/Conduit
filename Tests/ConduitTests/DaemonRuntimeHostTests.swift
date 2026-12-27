@@ -1670,6 +1670,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         var networkPathSettle = NetworkPathSettle(interval: .zero)
         /// How long a saved Start waits for the store's slot; a test that holds the slot names a short one before `makeHost()`.
         var startStoreWait: Duration = .seconds(5)
+        var memoryCheck: MemoryCheckSchedule = .standard
         private let stateDirectory: URL
         /// The scratch home the host edits shell profiles in.
         var homeDirectory: URL { stateDirectory.appendingPathComponent("home", isDirectory: true) }
@@ -1749,6 +1750,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
                     wake: wake
                 ),
                 networkLocationLimits: locationLimits,
+                memoryCheck: memoryCheck,
                 reapplyRetrySchedule: reapplyRetrySchedule,
                 splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
                 networkPathSettle: networkPathSettle,
@@ -1947,6 +1949,22 @@ final class DaemonRuntimeHostTests: XCTestCase {
 
         await host.stopRuntime(exitAfterStop: true)
         XCTAssertEqual(snapshotWrittenAtExit.values, [true], "the exit comes once, after the snapshot is written")
+    }
+
+    @RuntimeActor func testTheHostRecordsItsMemoryOnASchedule() async throws {
+        var config = GenericDefaults.shared.makeConfig()
+        config.localPort = 0
+        config.dnsForwarderPort = 0
+        harness = try DaemonHarness(config: config, platformConfig: PlatformIntegrationConfig())
+        harness.memoryCheck = .scripted(footprintsMB: [40, 95])
+        let host = try await harness.makeHost()
+
+        func recorded() -> [String] {
+            host.orchestrator.eventLog.events.map(\.event).filter { $0.hasPrefix("observability.memory_") }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while recorded().count < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(recorded(), ["observability.memory_checked", "observability.memory_grew", "observability.memory_unreadable"])
     }
 
     /// The `ConduitDaemon --exit-after-ready --start-runtime` sequence, run through the FakeMachine harness rather
