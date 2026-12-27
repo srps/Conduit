@@ -164,7 +164,6 @@ enum NetworkLocationScenarios {
             && !journal.hasRecords(for: .systemProxy) && !journal.hasRecords(for: .systemDNS)
         let relayPrivilege = RecordingPrivilegeClient()
         let relayDNS = SystemDNSManager(privilegeClient: relayPrivilege, journal: journal, locationRecovery: retryRecovery)
-        retryStore.edit { $0.activeLocationID = home }
         try relayDNS.apply(forwarderPort: 15053, logger: nil)
         retryStore.edit { $0.activeLocationID = office }
         relayPrivilege.failing = [.startDNSRelay]

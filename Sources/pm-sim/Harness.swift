@@ -19,7 +19,6 @@ final class SimHarness {
     private(set) var origin: FakeOrigin?
     private(set) var upstream: FakeUpstreamProxy?
     private(set) var server: LocalProxyServer?
-    private(set) var detector: DirectConnectDetector?
 
     private var configBox: ProxyConfig
 
@@ -54,7 +53,6 @@ final class SimHarness {
             group: group,
             originHost: "127.0.0.1",
             originPort: origin.port,
-            requireAuth: true,
             plainHTTPResponse: upstreamPlainHTTPResponse,
             serverFirst: upstreamServerFirst,
             challenge: upstreamChallenge,
@@ -96,7 +94,6 @@ final class SimHarness {
             ttlSeconds: 300,
             baseTimeoutMS: 500
         )
-        self.detector = detector
 
         let capturedConfig = self.configBox
         let server = LocalProxyServer(
@@ -108,7 +105,6 @@ final class SimHarness {
             pacRoutingEngine: nil,
             onConnectionOpened: { _ in },
             onConnectionClosed: { _ in },
-            onConnectionActivity: { _ in },
             onRequestCompleted: { _, _ in },
             eventSink: eventSink
         )

@@ -235,7 +235,6 @@ final class ConnectionPoolTests: XCTestCase {
         let group = MultiThreadedEventLoopGroup.singleton
         let server = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in channel.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0).get()
         closeAtTearDown(server)
 
@@ -851,9 +850,6 @@ final class ConnectionPoolTests: XCTestCase {
     private static func startAcceptingServer(group: EventLoopGroup) async throws -> Channel {
         try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in
-                return channel.eventLoop.makeSucceededFuture(())
-            }
             .bind(host: "127.0.0.1", port: 0)
             .get()
     }

@@ -29,7 +29,6 @@ final class FakeClient: @unchecked Sendable {
     let behavior: ClientBehavior
 
     private let metricsBox = NIOLockedValueBox(ClientMetrics())
-    private let eventLoopBox = NIOLockedValueBox<EventLoop?>(nil)
     private let channelBox = NIOLockedValueBox<Channel?>(nil)
 
     init(
@@ -80,7 +79,6 @@ final class FakeClient: @unchecked Sendable {
             .connect(host: localProxyHost, port: localProxyPort)
             .get()
         channelBox.withLockedValue { $0 = channel }
-        eventLoopBox.withLockedValue { $0 = channel.eventLoop }
     }
 
     /// Returns once the proxy answered the CONNECT, the channel closed, or `timeout` passed.

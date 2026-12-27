@@ -48,7 +48,6 @@ enum ConfigSidecarBoundaryScenario {
                                 && isRefused { _ = try ProxyConfigPersistence.loadAllMigrating(in: overEnv) }
                                 && kept(overEnv.platformConfigFile, overBytes)))
 
-        // Raw browser URL: 16384 bytes, counted before the blank fallback and before any escape is expanded.
         let urlEnv = try fresh()
         try (Data(#"{"preferredBrowserTestURL":""#.utf8) + Data(String(repeating: "a", count: 16_384).utf8) + suffix)
             .write(to: urlEnv.preferencesFile)

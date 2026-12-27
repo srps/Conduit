@@ -151,9 +151,6 @@ final class UpstreamProberTests: XCTestCase {
     private func makeSilentServer() async throws -> Channel {
         try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeSucceededVoidFuture()
-            }
             .bind(host: "127.0.0.1", port: 0)
             .get()
     }

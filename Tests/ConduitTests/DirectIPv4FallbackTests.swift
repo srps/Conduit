@@ -116,7 +116,6 @@ final class DirectIPv4FallbackTests: XCTestCase {
         // with `remoteAddress` set — `EmbeddedChannel` can't provide one.
         let server = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in channel.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0).get()
 
         let clientChannel = try await ClientBootstrap(group: group)
