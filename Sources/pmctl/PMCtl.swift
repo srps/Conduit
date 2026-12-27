@@ -159,7 +159,6 @@ enum PMCtl {
         }
 
         try writeManifest(
-            stateDirectory: stateDirectory,
             includedFiles: includedFiles.sorted(),
             to: bundleURL.appendingPathComponent("manifest.json")
         )
@@ -501,7 +500,6 @@ enum PMCtl {
     }
 
     private static func writeManifest(
-        stateDirectory: URL,
         includedFiles: [String],
         to destination: URL
     ) throws {
