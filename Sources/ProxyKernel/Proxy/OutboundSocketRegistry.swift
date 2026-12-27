@@ -65,8 +65,6 @@ package final class OutboundSocketRegistry: @unchecked Sendable {
         let ticket: TransitionTicket
     }
 
-    /// What a client is told when its setup is retired.
-    package static let retiredMessage = "The VPN changed while connecting; retry the request."
     package static let fullMessage = "Too many open connections to track; retry the request."
     package static let fullEvent = "connection.tracking_full"
     package static let addressUnknownEvent = "connection.local_address_unknown"
@@ -151,7 +149,6 @@ package final class OutboundSocketRegistry: @unchecked Sendable {
             }
             return ticket
         }
-        ticket.retire()
         channel.close(mode: .all, promise: nil)
         report(outcome.error, route: route, target: target, upstream: upstream, reason: outcome.reason)
         throw outcome.error

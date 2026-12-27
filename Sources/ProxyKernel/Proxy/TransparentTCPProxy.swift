@@ -305,7 +305,6 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
         originResolver.resolveOrigin(host: host, port: 443, on: eventLoop)
             .flatMap { address -> EventLoopFuture<Channel> in
                 ClientBootstrap(group: eventLoop)
-                    .resolver(AddressFamilyAwareResolver(group: eventLoop))
                     .channelOption(ChannelOptions.tcpNoDelay, value: 1)
                     .connect(to: address)
             }

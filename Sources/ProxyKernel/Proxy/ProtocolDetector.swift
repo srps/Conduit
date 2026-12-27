@@ -23,19 +23,6 @@ package enum DetectedProtocol: String, Sendable, Equatable {
         case .unknown: return "Unknown"
         }
     }
-
-    package var defaultPort: Int {
-        switch self {
-        case .mongodb: return 27017
-        case .tls: return 443
-        case .postgresql: return 5432
-        case .mysql: return 3306
-        case .redis: return 6379
-        case .amqp: return 5672
-        case .http2: return 443
-        case .unknown: return 0
-        }
-    }
 }
 
 /// Zero-copy protocol sniffer. Reads fields directly from the ByteBuffer's

@@ -372,7 +372,6 @@ final class PACScriptEmitterTests: XCTestCase {
           var hostIP = canonicalIPLiteral(host);
           for (var i = 0; i < patterns.length; i++) {
             var pat = patterns[i];
-            if (pat.length === 0) continue;
             if (pat === host || (hostIP !== null && canonicalIPLiteral(pat) === hostIP)) return true;
             if (pat.length >= 2 && pat.substring(0, 2) === "*.") {
               var suffix = pat.substring(1);

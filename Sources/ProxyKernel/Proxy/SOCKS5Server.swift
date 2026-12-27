@@ -372,7 +372,6 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         if HTTPProxyHandler.shouldEvaluatePAC(isDirectMode: directModeBypass, forceProxy: forceProxy),
            let pacRoutingEngine {
             let pacHost = host.contains(":") ? "[\(host)]" : host
-            state = .routing
             context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
             nonisolated(unsafe) let ctx = context
             pacRoutingEngine.decisionFuture(for: "https://\(pacHost):\(port)/", host: host, on: ctx.eventLoop)

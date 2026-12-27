@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// How a proxied request ended, as `onRequestCompleted` reports it.
 ///
