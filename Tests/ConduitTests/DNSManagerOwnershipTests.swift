@@ -147,15 +147,113 @@ final class DNSManagerOwnershipTests: XCTestCase {
     /// and the switch-off teardown would then delete a file the user keeps
     /// under that name. A domain is claimed one write at a time.
     func testEarlyWriteFailureClaimsOnlyTheDomainsAttempted() throws {
-        let manager = makeManager()
-        recording.failingDomains = ["corp.example"]
-
+        let client = RecordingPrivilegeClient(error: PrivilegeClientError.timedOut("lost reply"))
+        let manager = DNSManager(privilegeClient: client, resolverDirectory: journalDirectory.path, journal: journal)
         XCTAssertThrowsError(try manager.apply(config: makeTwoDomainConfig(), logger: nil, vpnConnected: true))
 
-        XCTAssertEqual(journal.scopes(for: .resolverFile), ["corp.example"], "the second domain was never attempted")
-        recording.failingDomains = []
-        try manager.clearRecorded(configs: [makeConfig()], logger: nil)
+        let reopened = PlatformStateJournal(fileURL: journal.fileURL)
+        XCTAssertEqual(reopened.scopes(for: .resolverFile), ["corp.example"], "only the first write could have landed")
+        let cleanup = DNSManager(privilegeClient: recording, resolverDirectory: journalDirectory.path, journal: reopened)
+        try cleanup.clearRecorded(configs: [makeConfig()], logger: nil)
         XCTAssertEqual(removedDomains(), ["corp.example"], "internal.example is not ours to remove")
+    }
+
+    func testRefusalLeavesAnUntouchedForeignResolverAloneAfterReopen() throws {
+        let config = makeConfig()
+        let foreign = "nameserver 192.0.2.2\nsearch home.example\n"
+        try writeResolverFile("corp.example", foreign)
+        let machine = FakeMachine(resolverDirectory: journalDirectory)
+        let manager = DNSManager(privilegeClient: machine, resolverDirectory: journalDirectory.path, journal: journal)
+        machine.privilege.failingDomains = ["corp.example"]
+        XCTAssertThrowsError(try manager.apply(config: config, logger: nil, vpnConnected: true))
+        XCTAssertFalse(manager.hasManagedState(), "refusal before execution does not confer ownership (#443)")
+
+        machine.privilege.failingDomains = []
+        let next = DNSManager(privilegeClient: machine, resolverDirectory: journalDirectory.path,
+                              journal: PlatformStateJournal(fileURL: journal.fileURL))
+        try next.clearRecorded(configs: [config], logger: nil)
+        XCTAssertTrue(machine.privilege.commands(matching: .removeDNS).isEmpty)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), foreign)
+
+        try next.applyEntryFiles(config: config, logger: nil)
+        XCTAssertTrue(next.hasManagedState())
+        try next.clearRecorded(configs: [config], logger: nil)
+        XCTAssertNil(machine.resolverFile(for: "corp.example"))
+    }
+
+    func testRefusalOfARewritePreservesEarlierOwnershipButDropsANewInterceptClaim() throws {
+        let manager = makeManager()
+        var config = makeInterceptConfig()
+        config.transparentProxyEnabled = true
+        try manager.applyEntryFiles(config: config, logger: nil)
+        recording.atLoginwindow = true
+        XCTAssertThrowsError(try manager.applyEntryFiles(config: config, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, logger: nil))
+        XCTAssertEqual(PlatformStateJournal(fileURL: journal.fileURL).scopes(for: .resolverFile), ["corp.example"])
+        recording.atLoginwindow = false
+        try manager.clearRecorded(configs: [config], logger: nil)
+        XCTAssertEqual(removedDomains(), ["corp.example"])
+    }
+
+    func testTheHelperCannotWriteUntilTheClaimIsDurable() throws {
+        let manager = makeManager()
+        XCTAssertEqual(journal.fileState, .absent)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journalDirectory.path)
+        XCTAssertThrowsError(try manager.applyEntryFiles(config: makeConfig(), logger: nil))
+        XCTAssertTrue(recording.commands.isEmpty, "a file without a durable scope would be stranded on restart (#443)")
+        XCTAssertFalse(manager.hasManagedState(), "a failed save cannot turn the next attempt into a rewrite")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journalDirectory.path)
+        try manager.applyEntryFiles(config: makeConfig(), logger: nil)
+        XCTAssertEqual(recording.commands(matching: .applyDNS).count, 1)
+        XCTAssertEqual(PlatformStateJournal(fileURL: journal.fileURL).scopes(for: .resolverFile), ["corp.example"])
+    }
+
+    private struct FailingWrite: PrivilegeClient {
+        let run: @Sendable () throws -> Void
+        func execute(_ operation: PrivilegedOperation, values: [String]) throws {
+            XCTAssertEqual(operation, .applyDNS)
+            try run()
+        }
+        func dnsRelayStatus() throws -> DNSRelayStatus? { nil }
+    }
+
+    func testAnUnwritableRollbackCannotGiveTheNextProcessAnUnchangedResolver() throws {
+        let directory = try XCTUnwrap(journalDirectory)
+        let foreign = "nameserver 192.0.2.2"
+        try writeResolverFile("corp.example", foreign)
+        let refusing = FailingWrite {
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+            throw PrivilegeClientError.refused(.unauthorized, "refused before execution")
+        }
+        let manager = DNSManager(privilegeClient: refusing, resolverDirectory: directory.path, journal: journal)
+        XCTAssertThrowsError(try manager.applyEntryFiles(config: makeConfig(), logger: nil))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let reopened = PlatformStateJournal(fileURL: journal.fileURL)
+        XCTAssertTrue(reopened.hasRecords(for: .resolverFile), "the refusal could not be saved")
+        let machine = FakeMachine(resolverDirectory: directory)
+        let cleanup = DNSManager(privilegeClient: machine, resolverDirectory: directory.path, journal: reopened)
+        try cleanup.clearRecorded(configs: [makeConfig()], logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), foreign)
+        XCTAssertTrue(machine.privilege.commands.isEmpty)
+        XCTAssertFalse(cleanup.hasManagedState(), "the stale claim was settled without deleting the original (#443)")
+    }
+
+    func testAWriteInterruptedAfterChangingTheFileRemainsRecoverable() throws {
+        let directory = try XCTUnwrap(journalDirectory)
+        try writeResolverFile("corp.example", "nameserver 192.0.2.2")
+        let interrupted = FailingWrite {
+            try Data("nameserver 10.".utf8).write(to: directory.appendingPathComponent("corp.example"))
+            throw PrivilegeClientError.executionFailed("partial write")
+        }
+        let manager = DNSManager(privilegeClient: interrupted, resolverDirectory: directory.path, journal: journal)
+        XCTAssertThrowsError(try manager.applyEntryFiles(config: makeConfig(), logger: nil))
+        let machine = FakeMachine(resolverDirectory: directory)
+        let cleanup = DNSManager(privilegeClient: machine, resolverDirectory: directory.path,
+                                 journal: PlatformStateJournal(fileURL: journal.fileURL))
+        try cleanup.clearRecorded(configs: [], logger: nil)
+        XCTAssertEqual(machine.privilege.commands(matching: .removeDNS), [["corp.example"]])
+        XCTAssertNil(machine.resolverFile(for: "corp.example"))
     }
 
     /// With the switch off, a configured domain we never wrote is the user's:

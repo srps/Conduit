@@ -353,6 +353,23 @@ final class DNSManagerVPNGatingTests: XCTestCase {
         )
     }
 
+    func testReconcileCountsSkippedFailedAndRemovedNamesSeparately() {
+        let events = RuntimeEventLog()
+        let dns = DNSManager(privilegeClient: recording, eventSink: { events.append($0) })
+        var old = makeConfig()
+        old.dnsInterceptRules = [DNSInterceptRule(pattern: "*.foo bar.example")]
+        var new = old
+        new.dnsEntries = []
+        new.dnsInterceptRules = []
+        recording.failingDomains = ["corp.example"]
+        XCTAssertThrowsError(try dns.reconcile(old: old, new: new, logger: nil, vpnConnected: true)) {
+            XCTAssertEqual(($0 as? DNSRemovalError)?.domains, ["corp.example"])
+        }
+        XCTAssertEqual(removedDomains(), ["corp.example", "internal.example"])
+        XCTAssertEqual(events.events.filter { $0.event == "platform.resolver_cleanup" }.compactMap(\.detail),
+                       ["source=config_change removed=1 skipped=1 failed=1"])
+    }
+
     /// A partly failed sweep must not also cancel the migration. The sets are
     /// disjoint — `stale` is `old - new` — so a file we could not remove is
     /// never one the apply is about to write, and skipping the apply leaves the

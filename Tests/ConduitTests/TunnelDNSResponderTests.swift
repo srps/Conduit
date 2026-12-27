@@ -211,6 +211,14 @@ final class TunnelDNSResponderTests: XCTestCase {
         try tunnelFile.write(to: directory.appendingPathComponent("stale.example"), atomically: true, encoding: .utf8)
         try tunnelFile.write(to: directory.appendingPathComponent("active.example"), atomically: true, encoding: .utf8)
         try "nameserver 10.0.0.53\n".write(to: directory.appendingPathComponent("corporate.example"), atomically: true, encoding: .utf8)
+        for (domain, content) in [
+            ("same-port.example", "nameserver 192.0.2.53\nport 15053"),
+            ("comment.example", "nameserver 127.0.0.1\n# port 15053"),
+            ("extra.example", tunnelFile + "search home.example"),
+            ("prefix.example", "nameserver 127.0.0.1\nport 150530"),
+        ] {
+            try content.write(to: directory.appendingPathComponent(domain), atomically: true, encoding: .utf8)
+        }
         let recording = TestPrivilegeClient()
         let manager = TunnelResolverManager(privilegeClient: recording, logger: DiscardingLogSink(), resolverDirectory: directory.path, work: Self.work)
 

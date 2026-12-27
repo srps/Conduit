@@ -32,7 +32,8 @@ package struct FakeUpdatePreflight: UpdatePreflighting {
 package final class RecordingPrivilegeClient: PrivilegeClient, @unchecked Sendable {
     /// The refusal a scripted failure throws. Names the domain when the
     /// operation carried one, because the resolver tests match on it.
-    package struct Refused: Error, LocalizedError {
+    package struct Refused: PrivilegeOperationFailure, LocalizedError {
+        var refusedBeforeExecution: Bool { true }
         let operation: PrivilegedOperation
         let subject: String?
         package var errorDescription: String? { "helper refused \(subject ?? operation.rawValue)" }
