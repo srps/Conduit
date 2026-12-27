@@ -50,6 +50,12 @@ enum PMTunnel {
                 failureLogger.flush()
                 exit(1)
             }
+            if let conflict = TunnelDefinition.identityConflict(in: config.tunnelDefinitions) {
+                let logger = ConsoleLogSink(minLevel: .notice)
+                ConfigurationLoadError(source: environment.configFile.path, reason: conflict).report(to: logger)
+                logger.flush()
+                exit(1)
+            }
             // The tunnels' exchange converts these durations, so one the runtime cannot hold stops
             // the start here. Only the field is named; the value is not echoed.
             if let field = ConnectionPool.firstUnrepresentableExchangeDuration(in: config) {

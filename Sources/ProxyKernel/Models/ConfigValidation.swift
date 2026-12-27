@@ -306,6 +306,25 @@ extension ProxyConfig {
     }
 }
 
+extension TunnelDefinition {
+    /// Listener ownership and health both use the enabled row's ID. Keep the
+    /// original positions so a disabled row cannot shift the repair message.
+    package static func identityConflict(in definitions: [TunnelDefinition]) -> String? {
+        guard definitions.count <= DomainResourceLimits.tunnelDefinitions else {
+            return "Keep at most \(DomainResourceLimits.tunnelDefinitions) tunnel definitions."
+        }
+        var firstRow: [UUID: Int] = [:]
+        for (index, row) in definitions.enumerated() where row.enabled {
+            if let first = firstRow[row.id] {
+                return "Enabled tunnel rows \(first + 1) and \(index + 1) share an ID. "
+                    + "Disable one or recreate it with a new ID so each listener has its own health status."
+            }
+            firstRow[row.id] = index
+        }
+        return nil
+    }
+}
+
 extension ProxyConfig {
     /// Where the DNS forwarder listens, whatever the proxy's listen host:
     /// the address the `/etc/resolver` files and the helper's port-53 relay
@@ -414,6 +433,9 @@ extension ProxyConfig {
             validatePort("upstreams[\(i)].port", upstream.port, into: &errors)
         }
 
+        if let conflict = TunnelDefinition.identityConflict(in: tunnels.definitions) {
+            errors.append(.conflict(description: conflict))
+        }
         for (i, tunnel) in tunnels.definitions.enumerated() {
             let label = tunnel.effectiveLabel
             validatePort("tunnels.definitions[\(i)](\(label)).localPort", tunnel.localPort, into: &errors)

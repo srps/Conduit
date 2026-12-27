@@ -244,6 +244,25 @@ final class ConfigSaveGateTests: XCTestCase {
         XCTAssertFalse(state.hasUnsavedEdit, "its own receipt saved it")
     }
 
+    func testDuplicateTunnelIDCommitRemainsEditableAndDoesNotReplaceTheRunningConfiguration() async throws {
+        let state = try await ready(running: true)
+        let port = try XCTUnwrap(state.runtime.bindings.proxyPort)
+        let first = TunnelDefinition(localPort: 0, remoteHost: "one.example", remotePort: 5432)
+        let second = TunnelDefinition(id: first.id, localPort: 0, remoteHost: "two.example", remotePort: 6379)
+        state.config.tunnels.definitions = [first, second]
+        state.commitPendingEdit(trigger: .submit)
+        await state.awaitPendingSave()
+        let saved = try ProxyConfigPersistence.load(from: harness.environment.configFile)
+        XCTAssertEqual(saved.tunnels.definitions, [first, second])
+        XCTAssertTrue(state.eventLog.events.contains { $0.event == "config.apply_held" })
+        XCTAssertEqual(state.runtime.bindings.proxyPort, port)
+        XCTAssertEqual(state.runtime.runtimeStatus.state, .running)
+        let conflicts = ConfigFieldProblems(config: state.config).conflicts(mentioning: ["tunnel"])
+        XCTAssertTrue(conflicts.contains { $0.contains("1 and 2") }, "Settings must name both rows to repair (#435)")
+        state.config.tunnels.definitions[1].enabled = false
+        XCTAssertTrue(state.config.startBlockingProblems.isEmpty)
+    }
+
     /// A valid commit while the proxy runs carries no gate event.
     func testAValidCommitSavesWithoutAGateEvent() async throws {
         let state = try await ready(running: true)
