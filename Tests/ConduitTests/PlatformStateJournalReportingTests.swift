@@ -85,6 +85,47 @@ final class PlatformStateJournalReportingTests: XCTestCase {
         XCTAssertEqual(names, [])
     }
 
+    func testAnInaccessibleFirstReadCannotReplacePriorSettingsAfterAccessReturns() throws {
+        let original = try CanonicalJSON.encoder().encode([record])
+        try original.write(to: file)
+        try writeSnapshot()
+        let journal = makeJournal()
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o400], ofItemAtPath: directory.path)
+
+        XCTAssertEqual(journal.fileState, .unreadable)
+        XCTAssertFalse(journal.knowsSurfaceIsIdle(.systemProxy))
+        XCTAssertThrowsError(try journal.requireReadableForApply())
+        XCTAssertFalse(journal.importLegacyDNSSnapshot(at: snapshot))
+        XCTAssertFalse(journal.importLegacyDNSSnapshot(at: snapshot))
+        XCTAssertEqual(names, ["platform.journal_unreadable", "platform.legacy_dns_import_failed"])
+        XCTAssertTrue(try XCTUnwrap(reported("platform.journal_unreadable").first)
+            .hasPrefix("file=platform-state.json reason=read_failed error="))
+        XCTAssertTrue(try XCTUnwrap(reported("platform.legacy_dns_import_failed").first)
+            .hasPrefix("step=read_snapshot error="))
+
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        journal.recordPrior(surface: .resolverFile, scope: "corp.example", value: nil)
+        XCTAssertEqual(reported("platform.journal_write_failed"),
+                       ["operation=record_prior surface=resolverFile reason=journal_unreadable"])
+        XCTAssertEqual(try Data(contentsOf: file), original, "a writer that never read the prior values must not erase them (#431)")
+        let retry = makeJournal()
+        XCTAssertTrue(retry.importLegacyDNSSnapshot(at: snapshot))
+        let reopened = makeJournal()
+        XCTAssertEqual(reopened.records(for: .systemProxy), [record])
+        XCTAssertEqual(reopened.prior(surface: .systemDNS, scope: "Wi-Fi"), .wasPresent(["servers": "192.0.2.53"]))
+        XCTAssertFalse(reopened.hasRecords(for: .resolverFile))
+    }
+
+    func testARegularFileInTheParentPathIsNotAnAbsentJournal() throws {
+        let blocker = directory.appendingPathComponent("blocker")
+        try Data().write(to: blocker)
+        let journal = makeJournal(at: blocker.appendingPathComponent("platform-state.json"))
+        XCTAssertEqual(journal.fileState, .unreadable)
+        XCTAssertThrowsError(try journal.requireReadableForApply())
+        XCTAssertTrue(try XCTUnwrap(reported("platform.journal_unreadable").first).contains("reason=read_failed"))
+    }
+
     // MARK: - A newer version fails closed
 
     func testANewerVersionIsUnreadableReportedAndNeverOverwritten() throws {
@@ -259,8 +300,9 @@ final class PlatformStateJournalReportingTests: XCTestCase {
     func testAnImportThatCannotBeWrittenKeepsTheSnapshotAndSaysSo() throws {
         try writeSnapshot()
         let blocker = directory.appendingPathComponent("blocker")
-        try Data().write(to: blocker)
         let journal = makeJournal(at: blocker.appendingPathComponent("dir/platform-state.json"))
+        XCTAssertEqual(journal.fileState, .absent)
+        try Data().write(to: blocker) // Fail the write only, after the initial read.
 
         XCTAssertFalse(journal.importLegacyDNSSnapshot(at: snapshot))
         XCTAssertEqual(reported("platform.legacy_dns_import_failed"), ["step=journal_write"])

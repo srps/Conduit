@@ -24,6 +24,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - A Settings change saved just as the proxy, DNS or tunnels started or
   stopped could stay unsaved, with no error shown, until the next status
   change or edit. It is now saved again at once.
+- A temporary loss of access to the recovery journal could let Conduit
+  overwrite the previous network settings on disk. It now preserves the
+  journal and refuses to apply new settings if the first read fails (#431).
 - Turning DNS, the proxy or tunnels on right after turning them off could
   do nothing: the settings store was still saving the Stop, and the Start was
   refused. It now waits for the store, for up to five seconds (#419).

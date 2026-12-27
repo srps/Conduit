@@ -1017,8 +1017,9 @@ final class SystemDNSManagerTests: XCTestCase {
         try JSONEncoder().encode(LegacyDNSSnapshot(savedAt: .now, interfaces: ["Wi-Fi": ["9.9.9.9"]])).write(to: legacy)
         // A directory that cannot be created: a path under a regular file.
         let blocker = stateDirectory.appendingPathComponent("blocker")
-        try Data().write(to: blocker)
         let unwritable = PlatformStateJournal(fileURL: blocker.appendingPathComponent("dir/platform-state.json"))
+        XCTAssertEqual(unwritable.fileState, .absent)
+        try Data().write(to: blocker) // Fail the write only, after the initial read.
 
         XCTAssertFalse(unwritable.importLegacyDNSSnapshot(at: legacy))
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path), "the last copy of the resolvers stays")

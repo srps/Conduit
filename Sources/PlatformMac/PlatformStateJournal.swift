@@ -87,7 +87,7 @@ package final class PlatformStateJournal: @unchecked Sendable {
     package enum FileState: Equatable, Sendable {
         /// No file. Nothing was ever recorded, so there is nothing outstanding.
         case absent
-        /// A file exists but could not be read or decoded. It may have
+        /// A read or decode failed without confirming absence. The file may have
         /// described settings we changed, so callers must assume the worst and
         /// fall back to an unconditional teardown.
         case unreadable
@@ -440,13 +440,13 @@ package final class PlatformStateJournal: @unchecked Sendable {
     private func loadLocked() -> [PlatformStateRecord] {
         if let loaded { return loaded }
 
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            // No file at all: nothing was ever recorded here.
+        // A failed existence check can also mean the directory was
+        // inaccessible. Only a missing-file read permits a fresh journal (#431).
+        switch Self.readRecords(at: fileURL) {
+        case .failure(.readFailed(CocoaError.fileReadNoSuchFile)):
             fileStateBox = .absent
             loaded = []
             return []
-        }
-        switch Self.readRecords(at: fileURL) {
         case .success(let records):
             fileStateBox = .loaded
             loaded = records
@@ -738,9 +738,7 @@ extension PlatformStateJournal {
     /// `platform.legacy_dns_imported` (#191).
     @discardableResult
     package func importLegacyDNSSnapshot(at snapshotURL: URL, logger: (any LogSink)? = nil) -> Bool {
-        // No snapshot is the common case: nothing to import, nothing to say.
-        guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return false }
-        return locked { importLegacyDNSSnapshotLocked(at: snapshotURL, logger: logger) }
+        locked { importLegacyDNSSnapshotLocked(at: snapshotURL, logger: logger) }
     }
 
     /// A step of the import that did not complete, named in
@@ -757,6 +755,8 @@ extension PlatformStateJournal {
         let data: Data
         do {
             data = try Data(contentsOf: snapshotURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return false
         } catch {
             reportImportFailed(.readSnapshot, error: error, logger: logger,
                                message: "Legacy DNS snapshot at \(snapshotURL.path) could not be read (\(error.displayDescription)); leaving it in place.")
