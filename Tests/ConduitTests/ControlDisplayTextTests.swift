@@ -6,23 +6,6 @@ import ConduitShared
 /// Generators are seeded, and each failure message names its seed. Redaction is checked only for the credential forms the sanitizer's grammar
 /// covers: a Bearer or Basic token of eight or more token bytes, and a URL with userinfo or a query.
 final class ControlDisplayTextTests: XCTestCase {
-    /// SplitMix64, the seeded generator. Each walk is replayable from its seed.
-    private struct SplitMix64 {
-        var state: UInt64
-
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var value = state
-            value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-            return value ^ (value >> 31)
-        }
-
-        mutating func below(_ bound: Int) -> Int {
-            Int(next() % UInt64(bound))
-        }
-    }
-
     /// Pieces that cannot form a redaction pattern: no colon, no question mark or hash, and no letters but x and z, so no Bearer, Basic,
     /// NTLM or Negotiate word can appear. They cover one, two, three and four byte scalars, a combining mark, a ZWJ sequence, NUL, quotes,
     /// a backslash and a newline.
@@ -49,7 +32,7 @@ final class ControlDisplayTextTests: XCTestCase {
     func testTheBoundedTextMatchesTheCharacterModelOnSeededInputs() {
         let limits = [0, 1, 2, 3, 6, 9, 17, 512, 1_024]
         for seed in UInt64(1)...100 {
-            var random = SplitMix64(state: seed)
+            var random = SplitMix64(seed: seed)
             var value = ""
             for _ in 0..<random.below(400) {
                 value += Self.pieces[random.below(Self.pieces.count)]

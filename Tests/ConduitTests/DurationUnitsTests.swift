@@ -155,7 +155,7 @@ final class DurationUnitsTests: XCTestCase {
     /// nanosecond count the multiplication gives. NIO would saturate a value past `Int64.max`
     /// without trapping, so this is what keeps the configured ceiling the one that runs.
     func testEveryAdmittedBudgetAndItsCeilingConvertToNIOWithoutSaturation() {
-        var generator = SeededGenerator(seed: 0x4004)
+        var generator = SplitMix64(seed: 0x4004)
         var budgets: [Int64] = [1, 2, 1_000, 1_152_921_504_605, 1_152_921_504_606]
         budgets += (0..<5_000).map { _ in Int64.random(in: 1...1_152_921_504_606, using: &generator) }
         for budget in budgets {
@@ -181,7 +181,7 @@ final class DurationUnitsTests: XCTestCase {
     /// conversion. The property is that the conversion returns the intended
     /// count, and that any count it returns decodes back to the input.
     func testEveryWholeMillisecondCountRoundTripsExactly() {
-        var generator = SeededGenerator(seed: 0x1001)
+        var generator = SplitMix64(seed: 0x1001)
         var counts = Array(0..<50_000)
         counts += (0..<20_000).map { _ in Int.random(in: 50_000...1_000_000_000_000, using: &generator) }
         for count in counts {
@@ -197,7 +197,7 @@ final class DurationUnitsTests: XCTestCase {
     /// Neighbours of a representable value are refused, or else they decode back to
     /// themselves. A neighbour never comes back as the wrong count.
     func testNeighboursOfWholeMillisecondsNeverReturnAWrongCount() {
-        var generator = SeededGenerator(seed: 0x2002)
+        var generator = SplitMix64(seed: 0x2002)
         for _ in 0..<5_000 {
             let count = Int.random(in: 0...1_000_000_000_000, using: &generator)
             let seconds = TimeInterval(count) / 1000
@@ -211,7 +211,7 @@ final class DurationUnitsTests: XCTestCase {
     }
 
     func testEveryWholeMinuteCountRoundTripsExactly() {
-        var generator = SeededGenerator(seed: 0x3003)
+        var generator = SplitMix64(seed: 0x3003)
         var counts = Array(0..<5_000)
         counts += (0..<5_000).map { _ in Int.random(in: 5_000...100_000_000, using: &generator) }
         for count in counts {
@@ -220,22 +220,5 @@ final class DurationUnitsTests: XCTestCase {
             XCTAssertNil(DurationUnits.exactMinutes(seconds + 0.5), "a fractional minute above \(count) is refused")
             XCTAssertNil(DurationUnits.exactMinutes(seconds.nextUp), "one ulp above \(count) minutes is refused")
         }
-    }
-}
-
-/// SplitMix64: a fixed seed gives the same sequence on every run and machine.
-private struct SeededGenerator: RandomNumberGenerator {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
     }
 }

@@ -164,23 +164,6 @@ enum ReplayAction: Equatable, CustomStringConvertible {
     }
 }
 
-/// A small deterministic generator for the seeded walks. The same seed always gives the same walk.
-struct ReplaySplitMix64 {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-        return mixed ^ (mixed >> 31)
-    }
-}
-
 /// The replay model against the production observation log. Every sequence runs on a fresh log with a ring of three, an outcome log of
 /// two, a 250-byte outcome bound and chunks of two, so eviction, skip, loss and mid-catch-up expiry are reached within a short sequence. An
 /// ordinary outcome is 100 bytes, so its count decides eviction, and an oversize outcome is 300 bytes, which the bound skips. Each step
@@ -332,7 +315,7 @@ final class RuntimeServiceReplayModelTests: XCTestCase {
 
     @RuntimeActor func testTheReplayRulesAgreeWithTheModelOnSeededLongWalks() async throws {
         for seed in UInt64(1)...200 {
-            var generator = ReplaySplitMix64(seed: seed)
+            var generator = SplitMix64(seed: seed)
             let walk = (0..<40).map { _ in
                 Self.alphabet[Int(generator.next() % UInt64(Self.alphabet.count))]
             }
