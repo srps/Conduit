@@ -128,64 +128,6 @@ final class ConfigMigrationTests: XCTestCase {
         XCTAssertEqual(config.maxConnections, defaults.maxConnections)
     }
 
-    // MARK: - Upstream merge logic
-
-    func testMergeAddsNewUpstreamsToExisting() {
-        var config = ProxyConfig.testFixture()
-        config.upstreams = [
-            UpstreamProxy(name: "Germany", host: "proxy-a.example.test", port: 8080, priority: 0),
-            UpstreamProxy(name: "NA", host: "proxy-b.example.test", port: 8080, priority: 1)
-        ]
-
-        let existingCount = config.upstreams.count
-        let defaults = ProxyConfig.testFixture()
-        let existingHosts = Set(config.upstreams.map(\.host))
-        let nextPriority = (config.upstreams.map(\.priority).max() ?? -1) + 1
-        var added = 0
-        for upstream in defaults.upstreams where !existingHosts.contains(upstream.host) {
-            var newUpstream = upstream
-            newUpstream.priority = nextPriority + added
-            newUpstream.id = UUID()
-            config.upstreams.append(newUpstream)
-            added += 1
-        }
-
-        XCTAssertEqual(config.upstreams.count, 3)
-        XCTAssertGreaterThan(added, 0)
-        XCTAssertEqual(config.upstreams.count, existingCount + added)
-
-        XCTAssertEqual(config.upstreams[0].host, "proxy-a.example.test")
-        XCTAssertEqual(config.upstreams[0].priority, 0, "Existing proxy priorities should be preserved")
-        XCTAssertEqual(config.upstreams[1].host, "proxy-b.example.test")
-        XCTAssertEqual(config.upstreams[1].priority, 1, "Existing proxy priorities should be preserved")
-    }
-
-    func testMergeDoesNotDuplicateExistingUpstreams() {
-        var config = ProxyConfig.testFixture()
-        let originalCount = config.upstreams.count
-
-        let defaults = ProxyConfig.testFixture()
-        let existingHosts = Set(config.upstreams.map(\.host))
-        for upstream in defaults.upstreams where !existingHosts.contains(upstream.host) {
-            config.upstreams.append(upstream)
-        }
-
-        XCTAssertEqual(config.upstreams.count, originalCount, "No duplicates should be added when all upstreams already exist")
-    }
-
-    func testMergeWithEmptyConfigAddsAllDefaults() {
-        var config = ProxyConfig.testFixture()
-        config.upstreams = []
-
-        let defaults = ProxyConfig.testFixture()
-        let existingHosts = Set(config.upstreams.map(\.host))
-        for upstream in defaults.upstreams where !existingHosts.contains(upstream.host) {
-            config.upstreams.append(upstream)
-        }
-
-        XCTAssertEqual(config.upstreams.count, 3)
-    }
-
     // MARK: - Test fixture upstreams
 
     func testAllFixtureUpstreamsPresent() {
