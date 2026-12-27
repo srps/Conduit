@@ -6,8 +6,6 @@ import subprocess
 import sys
 import traceback
 
-# Why the rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these, so
-# whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = (
     "Scenarios recorded failed invariants in prose notes while pm-sim exited 0, so CI could not tell a failed scenario "
     "from a pass (#51). A result passes only through named assertions in its SIM_NDJSON row; a failed, thrown, missing "

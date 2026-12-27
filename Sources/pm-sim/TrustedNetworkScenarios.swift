@@ -637,7 +637,6 @@ enum TrustedNetworkScenarios {
                 for _ in 0..<500 where !pushed.hasHeldRead { try await Task.sleep(for: .milliseconds(10)) }
                 return pushed.hasHeldRead
             }
-            let office = office
 
             vpn.emit(.disconnected(reason: .userInitiated))
             pushed.emit(reading(officeServer, domains: ["corp.example"]))

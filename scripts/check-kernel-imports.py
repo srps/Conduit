@@ -24,8 +24,6 @@ from pathlib import Path
 DECISION = 'docs/decisions/0005-kernel-import-fence.md'
 KERNEL_RULES = 'Sources/ProxyKernel/AGENTS.md'
 
-# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so whoever hits it can fix it
-# cleanly, or see that the rule no longer serves its intent.
 WHY = {
     'kernel-import': (
         "ProxyKernel holds the proxy, routing and DNS logic that pm-proxy, pm-sim and the tests run headless. Apple "

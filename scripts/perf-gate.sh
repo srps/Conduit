@@ -74,8 +74,6 @@ ORIGIN = (
     "CONTRIBUTING.md names this gate as CI's check on the Efficiency pillar, whose own targets (under 40 MB RSS idle, "
     "under 3% CPU idle) are stricter and are not what this gate measures."
 )
-# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so whoever hits it can fix it
-# cleanly, or see that the rule no longer serves its intent.
 WHY = {
     "ready-budget": (
         "Conduit serves the machine's proxy and DNS, so until it is ready after a launch, a restart or a recovery, "

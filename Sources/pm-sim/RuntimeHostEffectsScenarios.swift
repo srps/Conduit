@@ -2045,7 +2045,6 @@ enum RuntimeHostEffectsScenario {
         }
     }
 
-    /// What the client saw around the held flag action.
     private struct HeldFlagWitness {
         var reached = false
         var snapshotAnswered = false
@@ -2198,7 +2197,6 @@ enum RuntimeHostEffectsScenario {
         return Shutdown(quiesced: quiesced, assertions: assertions, notes: notes, pinnedHost: quiesced ? nil : host)
     }
 
-    /// What the client saw around the held Test DNS probe.
     private struct HeldTestDNSWitness {
         var held = false
         var stopSettledWhileHeld = false
@@ -2867,7 +2865,6 @@ private final class RefusingGSSProvider: GSSTokenProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var attempts = 0
 
-    /// Token requests made so far.
     var calls: Int { lock.withLock { attempts } }
 
     func generateToken(host: String, inputToken: Data?) throws -> Data? {
@@ -2889,7 +2886,6 @@ private final class HeldPathSettles: Sendable {
     private struct State: Sendable {
         var held: Held?
         var started = 0
-        var cancelled = 0
         var overused = false
         var finished = false
     }
@@ -2898,8 +2894,6 @@ private final class HeldPathSettles: Sendable {
     /// Waits requested so far, held or not.
     var started: Int { state.withLockedValue { $0.started } }
     var isHolding: Bool { state.withLockedValue { $0.held != nil } }
-    /// Waits cancelled while held, or requested by a cancelled settle.
-    var cancelled: Int { state.withLockedValue { $0.cancelled } }
     var overused: Bool { state.withLockedValue { $0.overused } }
 
     func sleep(_: Duration) async throws {
@@ -2908,11 +2902,7 @@ private final class HeldPathSettles: Sendable {
             try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
                 // One locked step with the cancellation check, so a cancel between them is not missed.
                 let holds = state.withLockedValue { (state: inout State) -> Bool in
-                    if Task.isCancelled {
-                        state.cancelled += 1
-                        return false
-                    }
-                    guard !state.finished else { return false }
+                    guard !Task.isCancelled, !state.finished else { return false }
                     guard state.held == nil else {
                         state.overused = true
                         return false
@@ -2926,7 +2916,6 @@ private final class HeldPathSettles: Sendable {
             let held = state.withLockedValue { (state: inout State) -> Held? in
                 guard let held = state.held, held.id == id else { return nil }
                 state.held = nil
-                state.cancelled += 1
                 return held
             }
             held?.waiter.resume(throwing: CancellationError())

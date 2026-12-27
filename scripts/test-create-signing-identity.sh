@@ -91,7 +91,6 @@ run() { # <label> <stdin> <import rc> [args...]
         PATH="$stubs:$PATH" zsh "$script" "$@" > "$scratch/out-$label" 2>&1 || RUN_RC=$?
 }
 
-# The happy path.
 run happy "$PASSPHRASE"$'\n'"$PASSPHRASE"$'\n' 0 --no-trust
 [ "$RUN_RC" -eq 0 ] && ok "creates the identity" || fail "exit $RUN_RC: $(cat "$scratch/out-happy")"
 grep "^ARGV" "$RUN_LOG" | grep -qF "$PASSPHRASE" && fail "the passphrase was on an argv" || ok "the passphrase is on no argv"

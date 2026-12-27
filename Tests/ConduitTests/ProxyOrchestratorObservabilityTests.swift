@@ -22,18 +22,12 @@ final class ProxyOrchestratorObservabilityTests: XCTestCase {
     func testTunnelSessionCountTracksLiveSessions() async throws {
         let targetServer = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeSucceededVoidFuture()
-            }
             .bind(host: "127.0.0.1", port: 0)
             .get()
         defer { targetServer.close(promise: nil) }
 
         let portReservation = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in
-                channel.eventLoop.makeSucceededVoidFuture()
-            }
             .bind(host: "127.0.0.1", port: 0)
             .get()
         let tunnelPort = portReservation.localAddress!.port!

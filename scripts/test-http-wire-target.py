@@ -20,8 +20,6 @@ CASES = [
     ("/#discard", "/"),
 ]
 
-# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
-# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     "wire-target": (
         "The direct HTTP and Upgrade paths rebuilt the request target from decoded URL parts, so an encoded delimiter "

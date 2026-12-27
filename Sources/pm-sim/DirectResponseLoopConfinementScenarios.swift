@@ -30,7 +30,6 @@ enum DirectResponseLoopConfinementScenarios {
             .childChannelInitializer { $0.pipeline.addHandler(building: { ChunkedOrigin() }) }
             .bind(host: "127.0.0.1", port: 0).get()
         let sink = try await ServerBootstrap(group: clientGroup)
-            .childChannelInitializer { $0.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0).get()
         guard let originPort = origin.localAddress?.port, let sinkPort = sink.localAddress?.port else {
             throw ScenarioExecutionError(message: "a fixture listener has no port")

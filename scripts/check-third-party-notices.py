@@ -29,8 +29,6 @@ LICENSES = (
     "Package.resolved, so Sparkle was missed."
 )
 
-# Why each rule exists, and where its reasoning is recorded. Every failure prints these, so whoever hits it can fix it
-# cleanly, or see that the rule no longer serves its intent.
 WHY = {
     'vendored-license': (
         f'{LICENSES} The texts are vendored verbatim from the pinned checkout, so a dependency bump that changes a '

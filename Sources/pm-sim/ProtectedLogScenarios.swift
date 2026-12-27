@@ -40,7 +40,6 @@ enum ProtectedLogScenarios {
         }
     }
 
-    /// The behavioural checks, each against its own scratch directory under `root`.
     private static func checks(in root: URL) throws -> [ScenarioAssertion] {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var assertions: [ScenarioAssertion] = []
@@ -219,7 +218,6 @@ enum ProtectedLogScenarios {
     }
 }
 
-/// A setup step that could not be built, so the scenario reports which one.
 struct ScenarioSetupFailure: Error {
     let step: String
 }

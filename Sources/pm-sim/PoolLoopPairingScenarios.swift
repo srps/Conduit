@@ -65,7 +65,6 @@ enum PoolLoopPairingScenarios {
         ScenarioCleanup.register { await closeFixture(upstream) }
         // What the pool forwards to a client channel goes here and is dropped.
         let sink = try await ServerBootstrap(group: group)
-            .childChannelInitializer { $0.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0).get()
         ScenarioCleanup.register { await closeFixture(sink) }
         guard let upstreamPort = upstream.localAddress?.port, let sinkPort = sink.localAddress?.port else {

@@ -69,7 +69,6 @@ enum RelayReassertScenarios {
         )
     }
 
-    /// What the held-start row saw.
     private struct SlotWitness {
         var heldOnPlatformQueue = false
         var queueLabel: String?
@@ -184,7 +183,6 @@ enum RelayReassertScenarios {
             }
         }
 
-        /// Lets the parked call go on.
         func release() {
             gate.signal()
         }

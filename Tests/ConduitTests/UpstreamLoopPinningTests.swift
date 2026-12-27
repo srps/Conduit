@@ -144,7 +144,6 @@ final class UpstreamLoopPinningTests: XCTestCase {
     private func connectClient(on loop: EventLoop, sinkGroup: EventLoopGroup) async throws -> Channel {
         let sink = try await ServerBootstrap(group: sinkGroup)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { $0.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0)
             .get()
         addTeardownBlock { try? await sink.close().get() }

@@ -145,8 +145,6 @@ class LostNotificationTests(unittest.TestCase):
             self.assertEqual(names(quietly(check.select, only=old)), ["lost-notification"])
 
 
-# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failing test class prints these
-# after unittest's report, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     ShardTests: (
         "shards-partition",

@@ -40,7 +40,6 @@ final class StreamingExchangeLoopConfinementTests: XCTestCase {
         // request preceded.
         let sink = try await ServerBootstrap(group: clientGroup)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { $0.eventLoop.makeSucceededVoidFuture() }
             .bind(host: "127.0.0.1", port: 0)
             .get()
         let sinkPort = try XCTUnwrap(sink.localAddress?.port)

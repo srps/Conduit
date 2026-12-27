@@ -51,7 +51,6 @@ enum PrivateConfigBoundaryScenario {
         let lengthRefused = refusal(of: { try lengthReader.consume(Array("PCV1 Q 8388593\n".utf8)) }) == .frameTooLarge
         let nothingBuffered = lengthReader.retainedByteCount == 0
 
-        // A duplicate key is refused by the decoder before any value is read.
         let duplicate = String(decoding: bytes[(bytes.firstIndex(of: 0x0A)! + 1)..<(bytes.count - 1)], as: UTF8.self)
             .replacingOccurrences(of: "\"strictMode\":true", with: "\"strictMode\":true,\"strictMode\":false")
         let duplicateFrame = Array("PCV1 Q \(duplicate.utf8.count)\n".utf8) + Array(duplicate.utf8) + [0x0A]

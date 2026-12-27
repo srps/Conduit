@@ -435,7 +435,6 @@ enum Scenarios {
         func time(_ value: Date?) -> String {
             value.map { String(format: "%.3f", $0.timeIntervalSince(start)) } ?? "-"
         }
-        // Did client receive everything despite origin force-closing mid-burst?
         let complete = m.bytesReceived >= floodBytes
         return ScenarioResult(
             name: name,

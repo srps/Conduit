@@ -20,8 +20,6 @@ import traceback
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else ".build/debug/pm-proxy").resolve()
 
 FIXES = "docs/security-fixes-2026-09-09.md"
-# Why each rule exists, where its reasoning is recorded, and how to fix a failure. A failed assertion prints these for
-# the rule it guards, so whoever hits it can fix it cleanly, or see that the rule no longer serves its intent.
 WHY = {
     "config-rejection": (
         "A configuration that cannot be read or decoded used to be replaced silently with defaults, so the proxy ran a "

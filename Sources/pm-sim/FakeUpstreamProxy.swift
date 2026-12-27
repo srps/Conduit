@@ -173,7 +173,6 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
 
     private let originHost: String
     private let originPort: Int
-    private let requireAuth: Bool
     private let plainHTTPResponse: String?
     private let serverFirst: [[UInt8]]
     private let challenge: String
@@ -206,7 +205,6 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
         self.challenge = challenge
         self.originHost = originHost
         self.originPort = originPort
-        self.requireAuth = requireAuth
         self.plainHTTPResponse = plainHTTPResponse
         self.onConnect = onConnect
         self.onConnectAttempt = onConnectAttempt

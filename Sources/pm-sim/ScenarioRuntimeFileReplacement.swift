@@ -165,7 +165,6 @@ enum RuntimeFileReplacementScenario {
         let fakePath = fakeFile.path
 
         let landed = FakeStateFileAccess(files: [:])
-        landed.scheduleReads([.actual, .actual])
         landed.scheduleWrites([.init(landing: .landsThenFails(errno: ENOSPC))])
         verdict.check("a write that threw after landing is verified persisted, and its error is kept",
                       classify(landed, expecting: ConfigurationFileBaseline(observing: .missing))
@@ -178,7 +177,6 @@ enum RuntimeFileReplacementScenario {
                       ])
 
         let unchanged = FakeStateFileAccess(files: [fakePath: Data(repeating: 0x4C, count: 64)])
-        unchanged.scheduleReads([.actual, .actual])
         unchanged.scheduleWrites([.init(landing: .failsBeforeLanding(errno: ENOSPC))])
         verdict.check("an unchanged larger prior after a failed write is verified not persisted",
                       classify(unchanged, expecting: ConfigurationFileBaseline(observing: .present(Data(repeating: 0x4C, count: 64))))
@@ -187,7 +185,6 @@ enum RuntimeFileReplacementScenario {
                       unchanged.observations.last == .read(path: fakePath, limit: 64))
 
         let ambiguous = FakeStateFileAccess(files: [fakePath: Data("old".utf8)])
-        ambiguous.scheduleReads([.actual, .actual])
         ambiguous.scheduleWrites([.init(landing: .lands, editAfterWrite: .replace(Data("other-writer".utf8)))])
         verdict.check("a successful write followed by other bytes is unknown, not persisted",
                       classify(ambiguous, expecting: ConfigurationFileBaseline(observing: .present(Data("old".utf8))))

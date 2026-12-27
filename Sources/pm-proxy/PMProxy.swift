@@ -270,7 +270,6 @@ enum PMProxy {
                 if let statusInterval, statusInterval > 0 {
                     startStatusStream(
                         interval: statusInterval,
-                        environment: environment,
                         orchestrator: orchestrator,
                         logger: logger,
                         snapshotWriter: snapshotWriter
@@ -485,7 +484,6 @@ enum PMProxy {
     @RuntimeActor
     private static func startStatusStream(
         interval: TimeInterval,
-        environment: RuntimeEnvironment,
         orchestrator: ProxyOrchestrator,
         logger: any LogSink,
         snapshotWriter: any SnapshotArtifactWriting

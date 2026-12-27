@@ -95,8 +95,6 @@ failures=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; failures=$((failures + 1)); }
 
-rc=0
-out=""
 run_bundle() { # <args...>; sets rc and out, and starts from an empty call log
     : > "$calls"
     rc=0
@@ -311,7 +309,6 @@ in_tagged tag "v$version"
 in_tagged checkout -q main
 expect "a build off the release tag's history orders below it" "${version}local" "$(bundle_version_in_tagged)"
 
-clean_products
 if [ "$failures" -ne 0 ]; then
     echo "$failures failure(s)"
     exit 1
