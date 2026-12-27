@@ -828,7 +828,6 @@ package final class NegotiateAuthenticator: FallbackDeferringAuthenticator, @unc
         if let existing = ntlmFallback { return existing.canHandle(scheme: scheme) }
         if ntlmFallbackProvider != nil {
             return scheme.caseInsensitiveCompare("NTLM") == .orderedSame
-                || scheme.caseInsensitiveCompare("Negotiate") == .orderedSame
         }
         return false
     }
