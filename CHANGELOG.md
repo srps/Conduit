@@ -17,6 +17,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Fixed
 
+- When a PAC proxy loses the reply to a POST, Conduit now reports the failure
+  without sending the POST again. A failed connection attempt before sending
+  tries the next proxy in the PAC list before any permitted DIRECT route (#430).
+
 - A Settings change saved just as the proxy, DNS or tunnels started or
   stopped could stay unsaved, with no error shown, until the next status
   change or edit. It is now saved again at once.
