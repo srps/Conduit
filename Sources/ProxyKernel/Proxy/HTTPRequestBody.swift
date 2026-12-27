@@ -46,16 +46,11 @@ package enum HTTPRequestBody: @unchecked Sendable {
 /// Why a request body could not be spooled to disk.
 package enum RequestBodySpoolError: Error, LocalizedError, Equatable {
     case directoryUnavailable(path: String, reason: String)
-    /// A chunk was queued for a spool that does not exist. A bug, reported
-    /// rather than dropping the chunk.
-    case spoolMissing
 
     package var errorDescription: String? {
         switch self {
         case .directoryUnavailable(let path, let reason):
             return "The request-body spool directory \(path) is unavailable: \(reason)"
-        case .spoolMissing:
-            return "A request-body chunk was queued for a spool that does not exist."
         }
     }
 }
@@ -69,7 +64,7 @@ package struct RequestBodySpoolHousekeepingFailure: Error, Sendable, LocalizedEr
     package var errorDescription: String? { message }
 }
 
-package final class SpooledHTTPRequestBody: @unchecked Sendable {
+package final class SpooledHTTPRequestBody: RequestBodySpool, @unchecked Sendable {
     private let path: String
     private let fileIO: NonBlockingFileIO
     private var writeHandle: NIOFileHandle?
@@ -166,6 +161,7 @@ package final class SpooledHTTPRequestBody: @unchecked Sendable {
             do {
                 try handle.close()
             } catch {
+                cleanup()
                 return eventLoop.makeFailedFuture(error)
             }
         }

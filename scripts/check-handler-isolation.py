@@ -83,7 +83,7 @@ UNSAFE_CONTEXT_BINDINGS = {
     'Network/UpstreamProber.swift': 1,
     'Proxy/CONNECTHandler.swift': 5,
     'Proxy/ConnectionPool.swift': 5,
-    'Proxy/HTTPProxyHandler.swift': 8,
+    'Proxy/HTTPProxyHandler.swift': 5,
     'Proxy/SOCKS5Server.swift': 4,
     'Proxy/TransparentTCPProxy.swift': 3,
 }
