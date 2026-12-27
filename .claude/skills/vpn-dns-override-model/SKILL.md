@@ -133,6 +133,8 @@ In #435, `ProxyOrchestrator.applyConfigChange` rejects duplicate enabled tunnel 
 | `OwnerExit`, `AppLaunch`, `ForwarderFault`, `ForwarderRecovers` | the environment |
 | `LoopFree` | `HelperEventLoop`: one event at a time, none while a request is served |
 
+The property list adapter still reads an empty array as `.strings([])` because its string array cast runs before the integer path. No value that reaches the publisher changes. Dropping the unused Foundation import in `VPNResolverOverridePolicy.swift` leaves `Want` and `MayArm` unchanged.
+
 ## Semantic choices
 
 1. Each helper event is one step: the helper serves one event at a time, and each store call is atomic. The model's helper never interleaves with itself.

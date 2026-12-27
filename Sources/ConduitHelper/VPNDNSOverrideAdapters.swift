@@ -157,7 +157,6 @@ enum VPNDNSPropertyList {
         if let string = item as? String { return .string(string) }
         if let number = item as? NSNumber { return scalar(number) }
         if let array = item as? [Any] {
-            if array.isEmpty { return .strings([]) }
             if let strings = array as? [String] { return .strings(strings) }
             var numbers: [Int] = []
             for element in array {

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
-import ProxyKernel
 import UserNotifications
 
 /// What the user did with a trust suggestion's notification (decision 0058 item 11). None of them trusts: trusting is a security

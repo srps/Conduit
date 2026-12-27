@@ -910,12 +910,6 @@ package final class SystemProxyManager: @unchecked Sendable {
         return trimmed == "localhost" || trimmed == "::1" || trimmed.hasPrefix("127.")
     }
 
-    /// Bypass domains currently configured for a service. `apply` overwrites
-    /// these in manual mode via `-setproxybypassdomains`.
-    private func readBypassDomains(service: String) -> [String] {
-        readBypassDomainsStrict(service: service) ?? []
-    }
-
     private func readBypassDomainsStrict(service: String) -> [String]? {
         guard let result = try? commandRunner("/usr/sbin/networksetup", ["-getproxybypassdomains", service]),
               result.exitCode == 0 else { return nil }

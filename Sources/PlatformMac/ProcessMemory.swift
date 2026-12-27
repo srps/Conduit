@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
-import Foundation
 
 /// What this process holds in memory. Reads its own task only.
 package struct ProcessMemory: Sendable, Equatable {

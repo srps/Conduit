@@ -41,8 +41,6 @@ package struct ProxyServiceState: Equatable, Sendable {
     package var autoEnabled: Bool = false
     package var bypassDomains: [String] = []
 
-    package init() {}
-
     package init(
         webHost: String, webPort: String, webEnabled: Bool,
         secureHost: String, securePort: String, secureEnabled: Bool,

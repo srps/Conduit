@@ -236,7 +236,6 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
     private var _dnsTCPRelayBindFails = false
     private var _relayTarget: DNSRelayTargetVerdict?
     private var _relayStatusFailure: (any Error)?
-    private var _refusedScripts: [String] = []
     private var _failingSetenv: Set<String> = []
 
     /// The dynamic store as the helper's session sees it.
@@ -332,11 +331,6 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
         set { lock.withLock { _failingSetenv = newValue } }
     }
 
-    /// The `networksetup` scripts that were refused for lack of admin rights.
-    package var refusedScripts: [String] {
-        lock.withLock { _refusedScripts }
-    }
-
     /// Contents of the resolver file for `domain`, or `nil` when none exists.
     package func resolverFile(for domain: String) -> String? {
         try? String(contentsOf: resolverDirectory.appendingPathComponent(domain), encoding: .utf8)
@@ -367,7 +361,6 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
     package func run(_ launchPath: String, _ arguments: [String]) throws -> CommandResult {
         switch launchPath {
         case "/bin/sh":
-            lock.withLock { _refusedScripts.append(arguments.count == 2 ? arguments[1] : "") }
             return Self.adminRequired
         case "/bin/launchctl":
             return runLaunchctl(arguments)
@@ -853,10 +846,9 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
     }
 }
 
-/// What `FakeMachine` needs of the failover relay beyond the publisher's view: start and stop it.
+/// The fake machine also starts the relay and restarts failed halves.
 package protocol FakeMachineFailoverRelay: VPNDNSFailoverRelay, Sendable {
     func start(targetPort: Int) -> [String]
-    func stop()
     func restartDeadHalves() -> (restarted: Bool, failures: [String])
 }
 
@@ -1134,13 +1126,9 @@ package final class FakeHelperLifecycle: HelperLifecycleManaging, @unchecked Sen
 // MARK: - FakeKerberosTicketRecovery
 
 /// Never launches a process or reads the user's ticket cache.
-package final class FakeKerberosTicketRecovery: KerberosTicketRecovering, @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
+package final class FakeKerberosTicketRecovery: KerberosTicketRecovering {
     package init() {}
-    package var calls: Int { lock.withLock { count } }
     package func primeServiceTicket(host: String) throws {
-        lock.withLock { count += 1 }
         throw KerberosTicketRecoveryError.executableUnavailable
     }
 }
@@ -1482,12 +1470,10 @@ package struct UnplannedFakeEffect: Error, Equatable, CustomStringConvertible {
 }
 
 /// Answers "is a listener serving this loopback port?" from a fixed set, so a host or simulator never connects to the machine's own ports.
-/// It counts the questions and keeps the last port asked, so a test sees that a stale-listener check ran and what it asked.
 package final class FakeLoopbackPortProbe: @unchecked Sendable {
     private let lock = NSLock()
     private let served: Set<Int>
     private let timingOut: Set<Int>
-    private var count = 0
     private var last: Int?
 
     package init(served: Set<Int> = [], timingOut: Set<Int> = []) {
@@ -1495,15 +1481,11 @@ package final class FakeLoopbackPortProbe: @unchecked Sendable {
         self.timingOut = timingOut
     }
 
-    /// How many questions were asked.
-    package var askCount: Int { lock.withLock { count } }
-
     /// The port of the most recent question.
     package var lastAsked: Int? { lock.withLock { last } }
 
     package func liveness(port: Int) -> LoopbackLiveness {
         lock.withLock {
-            count += 1
             last = port
         }
         return served.contains(port) ? .live : timingOut.contains(port) ? .inconclusive : .notLive

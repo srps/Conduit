@@ -372,7 +372,6 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
     }
 
     package func execute(batch: [PrivilegedBatchStep]) throws {
-        guard !batch.isEmpty else { return }
         // Validate the whole batch before running any of it: a step rejected
         // halfway through would leave the surface in a state no caller asked
         // for, and the fallback would then re-run the steps that already

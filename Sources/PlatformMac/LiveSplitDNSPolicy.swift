@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
-import Foundation
 import ProxyKernel
 
 /// Ceilings on the detected split-DNS set (owner decision 6).

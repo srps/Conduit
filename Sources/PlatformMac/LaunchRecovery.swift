@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 /// Launch-time crash recovery for the platform surfaces a `SIGKILL` can strand,

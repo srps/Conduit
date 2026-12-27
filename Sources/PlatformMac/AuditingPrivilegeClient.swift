@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 package final class AuditingPrivilegeClient: PrivilegeClient, @unchecked Sendable {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import ProxyKernel
-import ConduitShared
 
 package final class TunnelResolverManager: TunnelResolverApplying, @unchecked Sendable {
     private let privilegeClient: PrivilegeClient

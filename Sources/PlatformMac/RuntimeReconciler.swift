@@ -163,12 +163,6 @@ package final class RuntimeReconciler {
         requestedConfig.dnsForwarderEnabled = dnsForwarderEnabled
     }
 
-    /// For a flag change nothing was applied under yet: the launch-flag session overrides.
-    package func markReconciled(platformConfig: PlatformIntegrationConfig) {
-        lastReconciledPlatformConfig = platformConfig
-        requestedPlatformConfig = platformConfig
-    }
-
     /// For the split-DNS repair (#165): a retry carried out the resolver switch's action that did not land, so the baseline takes the flag the
     /// last save asked for. Without this the next flip back diffs equal and runs nothing: a teardown repaired by a retry, then the switch
     /// turned on again, wrote no entry files. Only that flag, and only while the request still holds the value the retry acted on.
@@ -200,18 +194,6 @@ package final class RuntimeReconciler {
     package func drain() async {
         while let worker {
             await worker.value
-        }
-    }
-
-    /// At quit, for an edit no save has reached: runs only the actions that need no runtime (the login item), so the next launch is registered
-    /// the way the saved file says. Nothing else is queued; termination cleanup is tearing the runtime surfaces down.
-    package func reconcileImmediateActions(platformConfig newPlatform: PlatformIntegrationConfig) {
-        let oldPlatform = lastReconciledPlatformConfig
-        let actions = PlatformIntegrationReconciler.immediateActions(old: oldPlatform, new: newPlatform)
-        guard !actions.isEmpty else { return }
-        requestedPlatformConfig.launchAtLogin = newPlatform.launchAtLogin
-        for action in actions {
-            runImmediate(action, from: oldPlatform, to: newPlatform)
         }
     }
 

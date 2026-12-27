@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 extension String {
     /// Text of a NUL-terminated `CChar` buffer filled by a C API, decoded as

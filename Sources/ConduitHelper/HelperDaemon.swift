@@ -132,7 +132,6 @@ enum HelperDaemon {
             }
         }
         guard clientFD >= 0 else { return }
-        // Only the listener is non-blocking; `HelperLineIO` polls a blocking connection.
         if fcntl(clientFD, F_SETFL, fcntl(clientFD, F_GETFL) & ~O_NONBLOCK) != 0 {
             HelperLog.warning("Could not make the connection blocking (\(errnoMessage)); serving it non-blocking")
         }
