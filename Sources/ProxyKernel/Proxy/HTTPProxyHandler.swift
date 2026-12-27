@@ -69,10 +69,14 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         self.bodyCollector = HTTPRequestBodyCollector(
             spoolFactory: spoolFactory,
             onWriteFailure: { target, error, channel in
+                let wasActive = channel.isActive
                 failureLog.report(
                     "request.body_spool_failed", level: .warning, target: target, error: error,
                     message: "Could not store the request body for \(target) on disk (\(error.displayDescription)); closing the client connection."
                 )
+                if wasActive {
+                    onRequestCompleted(.failed(.local), nil)
+                }
                 channel.close(promise: nil)
             },
             onHousekeepingFailure: { failure in
