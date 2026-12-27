@@ -208,6 +208,8 @@ scripts/check.py
 
 It compares your branch, including uncommitted files, with `origin/main` and runs the checks those changes need. `--all` runs every check, `--list` shows what would run, and `scripts/check.py perf-gate` runs one. Each check's output is in `.build/checks/`. CI runs the same list from [`scripts/check.py`](scripts/check.py) ([decision 0064](docs/decisions/0064-one-list-of-checks.md)), plus the VPN models.
 
+Preview the model jobs with `python3 formal/vpn-detection/check.py --ci-plan pull_request origin/main`. Pull requests and pushes to `main` check changed models with tlx alone. Checker upgrades, selected nightly checks, manual runs and releases also compare with TLC ([decision 0070](docs/decisions/0070-tlx-on-pull-requests-and-main.md)).
+
 Coverage includes NTLM, PAC routing and CFNetwork PAC evaluation, the DoH DNS forwarder, DNS wire format and poisoning resistance, UDP and TCP relay forwarding, system DNS management, config migration, upstream failover, the circuit breaker and EWMA, direct-connect detection, event loop safety, the helper contract, keychain credential management, the metadata blocklist, tunnel exemption, IPv6 parsing, body buffering, the SNI parser (ClientHello parsing, hostname validation, and random-garbage false positives), DNS intercept rules, transparent proxy config, logging sanitization, local PAC serving, and autoproxy URL validation.
 
 ## Project structure

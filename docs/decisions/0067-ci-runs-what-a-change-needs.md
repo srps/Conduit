@@ -51,6 +51,7 @@ The owner asked for CI that knows which modules a change touches, for the models
 
 ## Implementation evidence
 
+- [0070](0070-tlx-on-pull-requests-and-main.md) keeps this model selection and drift check and changes when the TLC reference and platform jobs run.
 - [`scripts/ci-changes.py`](../../scripts/ci-changes.py), [`scripts/check.py`](../../scripts/check.py) and [`.github/workflows/swift.yml`](../../.github/workflows/swift.yml).
 - [`scripts/check-model-drift.py`](../../scripts/check-model-drift.py) and [`formal/vpn-detection/coverage.json`](../../formal/vpn-detection/coverage.json). Replayed over the same 60 merges, it stops 11, each naming the function that changed, and lets #424 through.
 
