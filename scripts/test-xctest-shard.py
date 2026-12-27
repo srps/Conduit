@@ -63,6 +63,9 @@ with tempfile.TemporaryDirectory(prefix='xctest-shard-test-') as scratch:
     bundle_exec.parent.mkdir(parents=True)
     bundle_exec.write_text('#!/bin/sh\nexit 0\n')
     bundle_exec.chmod(0o755)
+    preset_file = bin_dir / 'Conduit_ProxyKernel.bundle' / 'Presets' / 'index.json'
+    preset_file.parent.mkdir(parents=True)
+    preset_file.write_text('[]\n')
     tools = root / 'tools'
     tools.mkdir()
     invoked = root / 'invoked.txt'
@@ -84,6 +87,7 @@ if [ "$1" = "xctest" ]; then
     printf "%s\\n" "$@" > "{invoked}"
     bundle="$4"
     [ -x "$bundle/Contents/MacOS/ConduitTests" ] || {{ echo "missing executable bit"; exit 42; }}
+    [ -f "$PACKAGE_RESOURCE_BUNDLE_PATH/Conduit_ProxyKernel.bundle/Presets/index.json" ] || {{ echo "missing resource bundle at PACKAGE_RESOURCE_BUNDLE_PATH"; exit 43; }}
     if [ "${{FAKE_XCTEST_MODE:-pass}}" = "zero" ]; then
         echo "Executed 0 tests, with 0 failures in 0.000 seconds"
         exit 0

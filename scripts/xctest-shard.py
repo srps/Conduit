@@ -110,11 +110,12 @@ def pack(archive_path, min_classes=MIN_CLASSES):
 
     archive = Path(archive_path)
     archive.parent.mkdir(parents=True, exist_ok=True)
+    resource_bundles = sorted(path.name for path in bin_dir.glob('*.bundle') if path.is_dir())
     with tempfile.TemporaryDirectory(prefix='xctest-pack-') as staging:
         list_file = Path(staging) / TEST_LIST_NAME
         list_file.write_text('\n'.join(specifiers) + '\n')
         tar = subprocess.run(
-            ['tar', '-cf', str(archive), '-C', str(bin_dir), BUNDLE_NAME, '-C', staging, TEST_LIST_NAME],
+            ['tar', '-cf', str(archive), '-C', str(bin_dir), BUNDLE_NAME, *resource_bundles, '-C', staging, TEST_LIST_NAME],
             capture_output=True, text=True
         )
         if tar.returncode != 0:
@@ -123,7 +124,8 @@ def pack(archive_path, min_classes=MIN_CLASSES):
 
     size_mb = archive.stat().st_size / (1024 * 1024)
     counts = ', '.join(f'tests-{index}={len(shard)}' for index, shard in enumerate(shards, start=1))
-    print(f'Packed {archive} ({size_mb:.1f} MiB): {len(classes)} classes ({counts}), {len(specifiers)} tests', flush=True)
+    print(f'Packed {archive} ({size_mb:.1f} MiB): {len(classes)} classes ({counts}), {len(specifiers)} tests, '
+          f'{len(resource_bundles)} resource bundles', flush=True)
 
 
 def run_shard(archive_path, filters, skips):
@@ -153,8 +155,9 @@ def run_shard(archive_path, filters, skips):
 
         print(f'Running {len(classes)} test classes from {archive.name} via xctest', flush=True)
         command = ['xcrun', 'xctest', '-XCTest', ','.join(classes), str(bundle)]
+        env = {**os.environ, 'PACKAGE_RESOURCE_BUNDLE_PATH': str(staging_dir)}
         process = subprocess.Popen(
-            command, cwd=ROOT, env=os.environ, stdin=subprocess.DEVNULL,
+            command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT
         )
         executed_total = 0
