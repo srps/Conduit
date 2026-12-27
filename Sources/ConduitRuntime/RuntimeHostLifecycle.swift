@@ -24,14 +24,13 @@ package struct RuntimeModuleStartOutcome: Equatable, Sendable {
     package var conditionalDNS: RuntimeConditionalDNSResult?
 }
 
-/// What a session DNS Stop's disable save came to (decision 0015).
+/// Persistence of the session Stop's disable or the enable a failed restore kept (decisions 0015 and 0053).
 package enum RuntimeDNSStopSave: Equatable, Sendable {
-    /// The disable verified, and the obligation ended.
+    /// The intended value verified and ended the obligation.
     case saved
-    /// The store's slot was taken, the write did not verify, or a pending explicit DNS Start carries the obligation, so the disable stays
-    /// owed. Nothing retries it.
+    /// This attempt left a save outstanding. A newer admission can own it. Nothing retries it automatically.
     case owed
-    /// Nothing is owed any more: a newer DNS Start replaced the obligation, or another save already verified it.
+    /// A newer Start replaced the obligation or another save already verified it.
     case notOwed
 }
 
@@ -1024,20 +1023,15 @@ extension RuntimeHost {
             return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: nil, keptServing: keptServing)
         }
         let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(dnsStop)
-        let save = await workflow.saveOwedDNSStopWrite(for: dnsStop, requestID: admitted.requestID)
+        let save = await workflow.saveOwedDNSStop(for: dnsStop, requestID: admitted.requestID)
         emitConfigurationEvents(save.events)
-        let result: RuntimeDNSStopSave = switch save.save {
-        case .saved: .saved
-        case .owed: .owed
-        case .notOwed: .notOwed
-        }
         if keptServing.contains(.dns) {
-            let outcome = keptEnabled ? (result == .saved ? "saved" : "owed") : "superseded"
+            let outcome = keptEnabled ? (save.save == .saved ? "saved" : "owed") : "superseded"
             recordLifecycle(RuntimeEvent(kind: .config, event: "config.dns_stop_kept_enabled", detail: "save=\(outcome)"),
-                            level: keptEnabled && result == .saved ? .notice : .warning)
+                            level: keptEnabled && save.save == .saved ? .notice : .warning)
         }
         admitted.facts.dnsWrite = save.write
-        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: result, keptServing: keptServing)
+        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: save.save, keptServing: keptServing)
     }
 
     /// The lifecycle operation a Stop of `scope` names in its events.

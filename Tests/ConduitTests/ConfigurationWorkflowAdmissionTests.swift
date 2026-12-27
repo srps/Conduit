@@ -353,7 +353,7 @@ final class ConfigurationWorkflowAdmissionTests: XCTestCase {
         _ = try await workflow.open()
         _ = try externalEdit(session, dnsForwarderEnabled: true, profileName: "DNS on")
         _ = await workflow.reload(capturedAt: workflow.generation)
-        let none = await workflow.saveOwedDNSStop()
+        let none = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(none.save, .notOwed)
 
         let stop = workflow.admitStop([.dns], reason: .session)
@@ -361,11 +361,11 @@ final class ConfigurationWorkflowAdmissionTests: XCTestCase {
         XCTAssertEqual(workflow.admitStart(), .failure(.stopSaveOwed), "the facade may not displace the owed save")
         XCTAssertEqual(workflow.generation, stop, "and its refusal changes nothing")
 
-        let saved = await workflow.saveOwedDNSStop()
+        let saved = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(saved.save, .saved)
         XCTAssertEqual(saved.events, [.committed(ConfigurationWorkflowCommitted(file: .runtime, write: .persisted(reportedError: false)))])
         XCTAssertFalse(FileManager.default.fileExists(atPath: session.environment.platformConfigFile.path), "no sidecar is written")
-        let after = await workflow.saveOwedDNSStop()
+        let after = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(after.save, .notOwed, "the verified save ended the obligation")
 
         let ticket = try workflow.admitStart().get()
@@ -390,7 +390,7 @@ final class ConfigurationWorkflowAdmissionTests: XCTestCase {
         workflow.admitStop([.dns], reason: .session)
         let external = try externalEdit(session, dnsForwarderEnabled: true, profileName: "Edited elsewhere")
 
-        let attempt = await workflow.saveOwedDNSStop()
+        let attempt = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(attempt.save, .owed)
         XCTAssertEqual(attempt.events, [.committed(ConfigurationWorkflowCommitted(file: .runtime, write: .conflict))])
         XCTAssertEqual(try Data(contentsOf: session.environment.configFile), external, "the changed file is kept")

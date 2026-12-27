@@ -419,28 +419,6 @@ final class RuntimeConfigurationWorkflow {
         intent.withLockedValue { $0.pendingDNSStop }
     }
 
-    /// What `saveOwedDNSStop` did with DNS's owed disable.
-    enum DNSStopSave: Equatable {
-        /// No disable save is owed.
-        case notOwed
-        /// The disable verified, and the obligation ended.
-        case saved
-        /// The obligation stays owed: the store's slot was taken, the write did not verify, or a pending explicit DNS Start carries it and
-        /// nothing was written. Nothing retries it; the next explicit Stop, save or reload attempt is the next chance.
-        case owed
-    }
-
-    /// Persists the disable a session DNS Stop owes, through the store's runtime-only lifecycle commit (decision 0015): the canonical
-    /// stager, the legacy-preservation checks and the runtime baseline guard all apply, and no platform file is touched. The write is claimed
-    /// only while that Stop's save is still the one owed, and the obligation ends only once the write verifies. It never retries.
-    /// An explicit DNS Start pending in the slot may carry the obligation instead: it is still owed, and that Start's own verified write,
-    /// or its end without one, settles it, so this writes nothing. `requestID` is the client request of the Stop that owes it, nil for
-    /// the host's own composition.
-    func saveOwedDNSStop(requestID: ControlRequestID? = nil) async -> (save: DNSStopSave, events: [ConfigurationWorkflowEvent]) {
-        let outcome = await saveOwedDNSStopWrite(for: pendingDNSStop, requestID: requestID)
-        return (outcome.save, outcome.events)
-    }
-
     /// The runtime file's facts from one attempted disable save: the exact baseline it was conditional on, nil when the store held none,
     /// and its write. A client whose draft holds that same baseline knows the write was this Stop's own.
     struct DNSStopWrite: Equatable {
@@ -448,11 +426,12 @@ final class RuntimeConfigurationWorkflow {
         let write: ConfigurationWriteOutcome
     }
 
-    /// `saveOwedDNSStop`, with the write facts of the save it attempted, nil when it attempted none.
-    func saveOwedDNSStopWrite(
+    /// Persist only the calling Stop's own value through the conditional runtime commit (decisions 0015 and 0053).
+    /// A later Stop may still be restoring DNS. A Start may carry the obligation until it verifies or retires.
+    /// Neither lends this caller its save. A physical write already claimed always finishes its verification.
+    func saveOwedDNSStop(
         for owner: RuntimeDNSStop?, requestID: ControlRequestID? = nil
-    ) async -> (save: DNSStopSave, events: [ConfigurationWorkflowEvent], write: DNSStopWrite?) {
-        // Never borrow a replacement Stop's pending save while its restore is still unresolved (#463).
+    ) async -> (save: RuntimeDNSStopSave, events: [ConfigurationWorkflowEvent], write: DNSStopWrite?) {
         let (current, enabled, owed) = intent.withLockedValue { state in
             (state.pendingDNSStop, state.dnsConfigured, state.owesDNSStopSave)
         }
@@ -477,8 +456,7 @@ final class RuntimeConfigurationWorkflow {
         return (.saved, events, write)
     }
 
-    /// A session DNS Stop admitted at `revision` whose teardown kept DNS serving: while it is still DNS's latest admission, its owed save
-    /// writes the enable instead of the disable. Returns whether it was kept.
+    /// A Stop whose teardown kept DNS serving owes an enable while it still owns the intent.
     func keepDNSConfiguredAfterKeptStop(_ stop: RuntimeDNSStop) -> Bool {
         intent.withLockedValue { $0.keepConfiguredAfterKeptStop(stop) }
     }

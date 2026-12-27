@@ -117,18 +117,19 @@ final class ConfigurationWorkflowPhaseTests: XCTestCase {
             ])
             let workflow = workflow(session, files: files, work: PlatformWork(label: "test.kept-stop"))
             _ = try await workflow.open()
-            let revision = workflow.admitStop([.dns], reason: .session)
+            workflow.admitStop([.dns], reason: .session)
+            let owner = try XCTUnwrap(workflow.pendingDNSStop)
             files.arm(step)
-            let writing = Task { await workflow.saveOwedDNSStop() }
+            let writing = Task { await workflow.saveOwedDNSStop(for: owner) }
             let parked = await files.waitUntilParked()
             XCTAssertTrue(parked, "Park the same Stop on each side of its last replacement claim (#463).")
-            XCTAssertTrue(workflow.keepDNSConfiguredAfterKeptStop(RuntimeDNSStop(revision: revision)))
+            XCTAssertTrue(workflow.keepDNSConfiguredAfterKeptStop(owner))
             files.release()
             let late = await writing.value
             XCTAssertEqual(late.save, .owed, "A stale disable cannot discharge an enable, even under the same Stop revision (#463).")
             XCTAssertEqual(files.replacements, step == .read ? 0 : 1)
             XCTAssertTrue(workflow.dnsIntent.configured)
-            let retry = await workflow.saveOwedDNSStop()
+            let retry = await workflow.saveOwedDNSStop(for: owner)
             XCTAssertEqual(retry.save, .saved)
             XCTAssertEqual(files.replacements, step == .read ? 0 : 2,
                            "An unclaimed disable leaves the enable in place. A claimed write needs one correction (#463).")

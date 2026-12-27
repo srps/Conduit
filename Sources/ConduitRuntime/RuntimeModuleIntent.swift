@@ -102,7 +102,7 @@ struct RuntimeModuleStart: Equatable, Sendable {
 /// so those Stops need distinct identities without granting a new revision to any Start (#463).
 struct RuntimeDNSStop: Equatable, Sendable {
     let revision: Int
-    var exhaustionID: UUID? = nil
+    var exhaustionID: UUID?
 }
 
 /// The one fixed pending slot of a module. A newer admission on the module replaces it, so the bound is the three modules.
@@ -436,7 +436,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
         modules.dns.enabled = true
     }
 
-    /// A session Stop of DNS at `revision` whose teardown kept DNS serving, because a service still used the relay after the restore. While
+    /// A session Stop of DNS whose teardown kept DNS serving, because a service still used the relay after the restore. While
     /// it is still DNS's latest admission, its configured intent goes back to on and its save is owed again, so the save writes the enable
     /// and a relaunch serves DNS. The fence and the permission stay a Stop's. A newer Start or Stop of DNS keeps its own intent. Returns
     /// whether the intent was kept.

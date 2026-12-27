@@ -1295,7 +1295,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         }
         XCTAssertFalse(prepared.input.runtime.dnsForwarderEnabled, "the shared write stages the owed disable")
         XCTAssertEqual(harness.savedDNSEnabled, false)
-        let save = await workflow.saveOwedDNSStop()
+        let save = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(save.save, .notOwed, "the verified shared write ended the obligation")
         XCTAssertTrue(workflow.dnsIntent.fenced, "and the fence stays")
         workflow.retire(prepared.ticket)
@@ -1320,7 +1320,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(1))
         }
         XCTAssertTrue(files.isParked, "the reload holds the store's slot")
-        let busy = await workflow.saveOwedDNSStop()
+        let busy = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(busy.save, .owed)
         XCTAssertEqual(busy.events, [.held(ConfigurationWorkflowHeld(phase: .stop, input: .runtime, reason: .storeBusy))])
         XCTAssertEqual(busy.events.first.map { ControlConfigWorkflowEvent($0).detail }, "phase=stop component=runtime reason=store_busy")
@@ -1329,7 +1329,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         files.release()
         _ = await reload.value
 
-        let later = await workflow.saveOwedDNSStop()
+        let later = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(later.save, .saved, "the obligation was kept owed for the next attempt")
         XCTAssertEqual(harness.savedDNSEnabled, false)
         XCTAssertTrue(workflow.dnsIntent.fenced)
@@ -1340,7 +1340,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
         workflow.admitStop([.dns], reason: .session)
         files.arm()
-        let save = Task { await workflow.saveOwedDNSStop() }
+        let save = Task { await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop) }
         try await parked(files)
 
         let ticket = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
@@ -1436,7 +1436,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         workflow.admitStop([.dns], reason: .session)
         let start = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
 
-        let carried = await workflow.saveOwedDNSStop()
+        let carried = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(carried.save, .owed, "the pending Start carries the obligation")
         XCTAssertEqual(carried.events, [])
         XCTAssertEqual(harness.savedDNSEnabled, true, "and nothing was written")
@@ -1444,7 +1444,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
             return XCTFail("the DNS Start prepares")
         }
         XCTAssertEqual(harness.savedDNSEnabled, true)
-        let after = await workflow.saveOwedDNSStop()
+        let after = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(after.save, .notOwed, "the Start's own verified enable settled it")
         workflow.retire(prepared.ticket)
     }
@@ -1466,7 +1466,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(1))
         }
         XCTAssertTrue(files.isParked, "the reload holds the store's slot")
-        let busy = await workflow.saveOwedDNSStop()
+        let busy = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(busy.save, .owed)
 
         let start = try workflow.admitStart(PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .none)).get()
@@ -1482,7 +1482,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         _ = await workflow.reload(capturedAt: workflow.generation)
         XCTAssertFalse(workflow.dnsIntent.configured, "and neither does a later reload")
         guard case .failure(.stopSaveOwed) = workflow.admitStart() else { return XCTFail("a facade Start still waits for the owed save") }
-        let later = await workflow.saveOwedDNSStop()
+        let later = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
         XCTAssertEqual(later.save, .saved, "the given-back obligation verifies at the next save")
         XCTAssertEqual(harness.savedDNSEnabled, false)
         XCTAssertTrue(workflow.dnsIntent.fenced)
@@ -1571,7 +1571,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertNotEqual(host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertFalse(harness.machine.dnsRelayRunning)
         XCTAssertEqual(try Data(contentsOf: harness.environment.configFile), saved, "the quit persists no disable")
-        let owed = await host.workflow.saveOwedDNSStop()
+        let owed = await host.workflow.saveOwedDNSStop(for: host.workflow.pendingDNSStop)
         XCTAssertEqual(owed.save, .saved, "the predating session Stop's disable was kept owed, not dropped")
         XCTAssertEqual(harness.savedDNSEnabled, false)
     }
