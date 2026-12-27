@@ -871,14 +871,25 @@ final class StandInDNSServer: @unchecked Sendable {
         set { state.withLockedValue { $0.probeOnly = newValue } }
     }
 
+    /// The kernel picks the UDP port, and another process may hold that number on TCP, so a refused pair is given up for a new one.
     func start(group: EventLoopGroup) async throws {
-        let handler = Responder(ip: ip, state: state)
-        let bound = try await DatagramBootstrap(group: group)
-            .channelInitializer { $0.pipeline.addHandler(handler) }
-            .bind(host: "127.0.0.1", port: 0)
-            .get()
-        channel.withLockedValue { $0 = bound }
-        try listenTCP(port: bound.localAddress?.port ?? 0)
+        var attemptsLeft = LocalDNSForwarder.ephemeralPairAttempts
+        while true {
+            let handler = Responder(ip: ip, state: state)
+            let bound = try await DatagramBootstrap(group: group)
+                .channelInitializer { $0.pipeline.addHandler(handler) }
+                .bind(host: "127.0.0.1", port: 0)
+                .get()
+            do {
+                try listenTCP(port: bound.localAddress?.port ?? 0)
+                channel.withLockedValue { $0 = bound }
+                return
+            } catch {
+                try await bound.close()
+                attemptsLeft -= 1
+                guard attemptsLeft > 0 else { throw error }
+            }
+        }
     }
 
     func stop() async {

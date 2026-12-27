@@ -50,6 +50,7 @@ enum PMSim {
               strict-hint-upstream-refusal Routing: no strict-mode hint when the upstream refuses by policy (403); hint on 502
               client-hangup-after-response Routing: a client hang-up after the upstream answered is no upstream failure, hint or DIRECT retry
               connect-abandoned-before-tunnel Tunnels: a client that leaves before its CONNECT tunnel is attached leaves no upstream connection open
+              memory-growth           Memory: repeated tunnels, requests and DNS lookups leave no live heap blocks behind; not in all, needs its own process
               upstream-exchange-failure    Routing: a failed upstream exchange is one line naming its target and the upstream it dialed
               gateway-probe-blocklist Routing: gateway mode never probes or connects to a blocked target
               request-body-spool      Bodies: spooled bodies arrive whole; an unavailable spool closes the client with a structured cause (#81)
@@ -204,7 +205,7 @@ enum PMSim {
             default: names = ["fixture-" + scenario]
             }
         } else {
-            guard scenario == "all" || scenarioNames.contains(scenario) else {
+            guard scenario == "all" || scenarioNames.contains(scenario) || ownProcessScenarioNames.contains(scenario) else {
                 printResults([.failure(name: scenario, error: ScenarioExecutionError(message: "unknown scenario"))])
                 exit(2)
             }
@@ -261,6 +262,9 @@ enum PMSim {
         }
         return failed
     }
+
+    /// They measure the whole process, so `all` leaves them out.
+    private static let ownProcessScenarioNames = ["memory-growth"]
 
     // Single list drives the complete suite; each entry is dispatched below.
     static let scenarioNames = [
@@ -487,6 +491,8 @@ enum PMSim {
             return [try await StrictHintSettleScenarios.run(verbose: verbose)]
         case "client-hangup-after-response":
             return [try await ClientHangUpScenarios.run(verbose: verbose)]
+        case "memory-growth":
+            return [try await MemoryGrowthScenarios.run(verbose: verbose)]
         case "connect-abandoned-before-tunnel":
             return [try await AbandonedConnectScenarios.run(verbose: verbose)]
         case "upstream-exchange-failure":
