@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The typed `config.workflow.*` events (decisions 0015, 0025, 0027, 0031 and 0032; design in
 /// `docs/design-runtime-store-workflow.md`). Each event has its own narrow enums, and the cases that carry a reason or a cause

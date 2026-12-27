@@ -106,20 +106,12 @@ package struct ControlPreflightItems: Codable, Sendable, Equatable {
 
     /// Writes `helperReadBusy` only where `helper` does not imply it: a busy read that kept a conclusive verdict.
     package func encode(to encoder: any Encoder) throws {
-        guard Self.isConsistent(helper: helper, readBusy: helperReadBusy) else {
-            throw EncodingError.invalidValue(helperReadBusy, .init(codingPath: encoder.codingPath, debugDescription: "a helper pair no pass produces"))
-        }
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(systemProxy, forKey: .systemProxy)
         try container.encode(environmentVariables, forKey: .environmentVariables)
         try container.encode(splitDNS, forKey: .splitDNS)
         try container.encode(helper, forKey: .helper)
         if helperReadBusy != (helper == .busy) { try container.encode(helperReadBusy, forKey: .helperReadBusy) }
-    }
-
-    /// Derived from the item statuses; it cannot disagree with them.
-    package var requiresAdmin: Bool {
-        systemProxy.willPromptAdmin || splitDNS.willPromptAdmin
     }
 }
 

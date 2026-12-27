@@ -447,7 +447,6 @@ public struct HelperResponse: Codable, Sendable, Equatable {
 
     public static func refused(_ refusal: HelperRefusal, _ message: String) -> HelperResponse {
         HelperResponse(
-            protocolVersion: HelperProtocolVersion.current,
             success: false,
             errorMessage: message,
             refusal: refusal
@@ -456,7 +455,6 @@ public struct HelperResponse: Codable, Sendable, Equatable {
 
     public static func scriptResult(exitCode: Int32, stdout: String, stderr: String) -> HelperResponse {
         HelperResponse(
-            protocolVersion: HelperProtocolVersion.current,
             success: exitCode == 0,
             errorMessage: exitCode == 0 ? nil : "Script exited with code \(exitCode)",
             exitCode: exitCode,

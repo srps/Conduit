@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The typed `lifecycle.*` events (decision 0013; design in
 /// `docs/design-runtime-host-contract.md`). A value holds the closed operation,

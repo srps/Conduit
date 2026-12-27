@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The typed `proxy_recovery.*` events (decision 0013): the outcome of one admitted recovery ladder, recorded by the kernel at the
 /// two sites where that outcome decides the runtime state. A ladder that a VPN transition, Start or Stop superseded records neither, and

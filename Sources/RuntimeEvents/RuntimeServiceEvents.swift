@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 
 /// The typed `runtime_service.*` events (decisions 0013 and 0014; #180). The runtime control service reports a broken invariant to its
 /// owner, and the owner reports when it cannot give its state a control snapshot. Every field is a closed enum, so a command, a payload

@@ -184,7 +184,6 @@ extension ControlConnectionRow {
         case displayNotices
     }
 
-    /// The text this row displays, in canonical field order.
     package var displayValues: ControlDisplayValues {
         [
             (.connectionDestination, destination),
@@ -236,7 +235,6 @@ extension ControlUpstreamRow {
         case id, name, endpoint, circuitState, ewmaLatencyMilliseconds, consecutiveFailures, openUntil, displayNotices
     }
 
-    /// The text this row displays, in canonical field order.
     package var displayValues: ControlDisplayValues {
         [
             (.upstreamName, name),
@@ -280,7 +278,6 @@ extension ControlTunnelBindingRow {
         case id, label, localHost, localPort, remoteHost, remotePort, proxied, healthy, displayNotices
     }
 
-    /// The text this row displays, in canonical field order.
     package var displayValues: ControlDisplayValues {
         [
             (.tunnelLabel, label),
@@ -327,7 +324,6 @@ extension ControlTunnelDNSHostRow {
         case hostname, outcome, displayNotices
     }
 
-    /// The text this row displays, in canonical field order.
     package var displayValues: ControlDisplayValues {
         [(.dnsHostname, hostname)]
     }
@@ -358,7 +354,6 @@ extension ControlUpstreamProbe {
         case upstreamID, name, endpoint, reachable, latencyMilliseconds, displayNotices
     }
 
-    /// The text this probe displays, in canonical field order.
     package var displayValues: ControlDisplayValues {
         [
             (.probeName, name),

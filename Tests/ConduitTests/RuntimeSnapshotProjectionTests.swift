@@ -652,7 +652,6 @@ final class RuntimeSnapshotProjectionTests: XCTestCase {
             splitDNS: ControlIntegrationStatus(enabled: true, alreadyApplied: true, privilegeLevel: .requiresAdmin),
             helper: .installed
         )
-        XCTAssertTrue(items.requiresAdmin)
         XCTAssertTrue(items.systemProxy.willPromptAdmin)
         XCTAssertFalse(items.splitDNS.willPromptAdmin)
     }

@@ -229,9 +229,6 @@ final class PrivateFrameBuffer {
 
     /// Scoped read access to the bytes held. The pointer must not escape `body`.
     func withBytes<Result>(_ body: (UnsafeBufferPointer<UInt8>) throws -> Result) rethrows -> Result {
-        guard let base else {
-            return try body(UnsafeBufferPointer(start: nil, count: 0))
-        }
         return try body(UnsafeBufferPointer(start: base, count: count))
     }
 
