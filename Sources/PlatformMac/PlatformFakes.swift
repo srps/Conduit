@@ -1301,10 +1301,20 @@ package final class FakeNetworkLocationStore: NetworkLocationStoring, @unchecked
     package func refuseWrites(toService serviceID: String, _ refuse: Bool) {
         lock.withLock { if refuse { refusedServices.insert(serviceID) } else { refusedServices.remove(serviceID) } }
     }
+    private var nextWrite: (@Sendable () -> Void)?
+    package func beforeNextWrite(_ action: @escaping @Sendable () -> Void) {
+        lock.withLock { nextWrite = action }
+    }
+
     private var _committedWrites = 0
     package var committedWrites: Int { lock.withLock { _committedWrites } }
     package func compareAndWrite(_ request: NetworkSettingsRequest) throws {
         try request.validate()
+        let action = lock.withLock {
+            defer { nextWrite = nil }
+            return nextWrite
+        }
+        action?()
         try lock.withLock {
             if let nextActiveLocation { state.activeLocationID = nextActiveLocation; self.nextActiveLocation = nil }
             guard !failWrites, !refusedServices.contains(request.serviceID) else { throw NetworkSettingsError.unavailable }

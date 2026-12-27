@@ -215,7 +215,7 @@ enum RuntimeHostEffectsScenario {
     /// gets its own wake fake; only the wake exercise keeps and fires its own.
     private static func effects(
         _ fakes: Fakes, home: URL, pac: (any PacEvaluator)? = nil, wake: FakeSystemWakeObserver = FakeSystemWakeObserver(),
-        hold: HeldSetenv? = nil, vpn: FakeVPNStatusObserver = FakeVPNStatusObserver(),
+        hold: HeldPlatformWrite? = nil, vpn: FakeVPNStatusObserver = FakeVPNStatusObserver(),
         path: FakeNetworkPathObserver = FakeNetworkPathObserver(),
         locations: FakeNetworkLocationStore? = nil,
         dnsProbe: (@Sendable (Int) -> LoopbackLiveness)? = nil,
@@ -232,7 +232,7 @@ enum RuntimeHostEffectsScenario {
             portHolderProbe: fakes.probe,
             loopbackPortProbe: fakes.loopback.liveness(port:),
             commandRunner: { launchPath, arguments in
-                hold?.pass(launchPath, arguments)
+                if launchPath == "/bin/launchctl", arguments.first == "setenv" { hold?.pass() }
                 return try machine.run(launchPath, arguments)
             },
             dnsProbe: dnsProbe ?? fakes.dns.liveness(onPort:),
@@ -1434,6 +1434,7 @@ enum RuntimeHostEffectsScenario {
         config.upstreams = [fakes.upstream.proxy]
         let probe = FakeDNSProbe(answering: [53])
         let wake = FakeSystemWakeObserver()
+        let files = HeldStateFileWrite()
         let host: RuntimeHost
         let earlier: Int
         do {
@@ -1446,7 +1447,7 @@ enum RuntimeHostEffectsScenario {
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home, wake: wake, locations: locations, dnsProbe: probe.liveness(onPort:)),
+                effects: effects(fakes, home: home, wake: wake, locations: locations, dnsProbe: probe.liveness(onPort:), stateFiles: files),
                 dnsHealthProbeInterval: .milliseconds(20)
             )
         } catch {
@@ -1490,7 +1491,24 @@ enum RuntimeHostEffectsScenario {
             check("the next wake's repair clears the DNS error and lands",
                   try await dnsError(readBy: clients.control, becomes: false) && serviceDNS() == .list(["127.0.0.1"]))
             locations.refuseWrites(true)
-            let refused = await host.stopDNS()
+            // Two facade Stops join one physical restore. Only the newer admission may save the result (#463).
+            let writes = files.writes
+            let restore = HeldPlatformWrite()
+            defer { restore.release() }
+            restore.arm()
+            locations.beforeNextWrite { restore.pass() }
+            let first = Task { await host.stopDNS() }
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            while !restore.isHeld, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
+            let revision = host.moduleRevisions.dns
+            let second = Task { await host.stopDNS() }
+            while host.moduleRevisions.dns == revision, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(1)) }
+            let overlapped = restore.isHeld && host.moduleRevisions.dns > revision
+            restore.release()
+            let older = await first.value
+            let refused = await second.value
+            check("overlapping Stops leave the relay enabled without a transient disable on disk",
+                  overlapped && !restore.timedOut && older.keptServing == [.dns] && older.dnsSave == .owed && files.writes == writes)
             check("a Stop whose restore is refused leaves DNS serving the service on 127.0.0.1",
                   refused.keptServing == [.dns] && !refused.stopped.contains(.dns) && serviceDNS() == .list(["127.0.0.1"]))
             check("the relay and the forwarder stay up together",
@@ -1868,7 +1886,7 @@ enum RuntimeHostEffectsScenario {
         var notes: [String] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         let machine = fakes.machine
-        let held = HeldSetenv()
+        let held = HeldPlatformWrite()
         let vpn = FakeVPNStatusObserver()
         // The tunnel is up at the start: entry files wait for a `.connected` report (decision 0048).
         vpn.primedState = .connected
@@ -2014,7 +2032,7 @@ enum RuntimeHostEffectsScenario {
     /// release and both settlements. Every wait is bounded, and the hold is released on every path.
     @RuntimeActor
     private static func reloadAndStopWhileHeld(
-        _ client: any RuntimeClient, host: RuntimeHost, held: HeldSetenv, vpn: FakeVPNStatusObserver, machine: FakeMachine
+        _ client: any RuntimeClient, host: RuntimeHost, held: HeldPlatformWrite, vpn: FakeVPNStatusObserver, machine: FakeMachine
     ) async throws -> HeldFlagWitness {
         defer { held.release() }
         var witness = HeldFlagWitness()
@@ -2645,33 +2663,30 @@ private final class HeldLoopbackListener {
     }
 }
 
-/// Parks the first `launchctl setenv` after `arm()` until `release()`, so the flag exercise can act while that write is out. A call on the
-/// main thread is never parked, as a host running the write inline would make it: it is recorded instead. The park is bounded, so a
-/// release the exercise never reaches fails its checks instead of hanging the run. Counts the writes it saw.
-private final class HeldSetenv: @unchecked Sendable {
+/// Parks one physical write with a timeout. Record a main-thread call without blocking the thread that must release it.
+private final class HeldPlatformWrite: @unchecked Sendable {
     private let lock = NSLock()
     private let gate = DispatchSemaphore(value: 0)
     private var armed = false
     private var reached = false
     private var onMainThread = false
     private var released = false
-    private var setenvCount = 0
+    private var writeCount = 0
     private var parkTimedOut = false
 
     var isHeld: Bool { lock.withLock { reached } }
     var reachedOnMainThread: Bool { lock.withLock { onMainThread } }
-    var writes: Int { lock.withLock { setenvCount } }
+    var writes: Int { lock.withLock { writeCount } }
     var timedOut: Bool { lock.withLock { parkTimedOut } }
 
     func arm() {
         lock.withLock { armed = true }
     }
 
-    func pass(_ launchPath: String, _ arguments: [String]) {
-        guard launchPath == "/bin/launchctl", arguments.first == "setenv" else { return }
+    func pass() {
         let isMain = Thread.isMainThread
         let park = lock.withLock { () -> Bool in
-            setenvCount += 1
+            writeCount += 1
             guard armed else { return false }
             armed = false
             reached = true
@@ -2699,6 +2714,8 @@ private final class HeldStateFileWrite: StateFileAccessing, @unchecked Sendable 
     private var armed = false
     private var held = false
 
+    private var replacements = 0
+    var writes: Int { condition.withLock { replacements } }
     var isHeld: Bool { condition.withLock { held } }
 
     func arm() { condition.withLock { armed = true } }
@@ -2717,6 +2734,7 @@ private final class HeldStateFileWrite: StateFileAccessing, @unchecked Sendable 
 
     func replaceConfigurationFile(_ file: StateRootFile, bytes: Data) -> Result<Void, ConfigurationFileWriteError> {
         condition.withLock {
+            replacements += 1
             guard armed else { return }
             armed = false
             held = true
