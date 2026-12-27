@@ -19,8 +19,8 @@ SKIPPABLE = {
     'tests': ('changes', 'tests', 'none'),
     'simulator': ('changes', 'simulator', 'none'),
     'vpn-model-shard': ('vpn-model-plan', 'detection', 'false'),
-    'vpn-model-reference': ('vpn-model-plan', 'reference-matrix', ''),
-    'vpn-model-platform': ('vpn-model-plan', 'reference-matrix', ''),
+    'vpn-model-reference': ('vpn-model-plan', 'reference-matrix', 'none'),
+    'vpn-model-platform': ('vpn-model-plan', 'reference-matrix', 'none'),
 }
 WHY = (
     'why: main requires only this check, and GitHub counts a skipped job as passing. A job that failed, was cancelled '
@@ -37,8 +37,7 @@ def planned_skip(name, needs):
     plan = needs.get(planner, {})
     if plan.get('result') != 'success':
         return False
-    # GitHub leaves an output set to the empty string out of the context.
-    return plan.get('outputs', {}).get(output, '') == value
+    return plan.get('outputs', {}).get(output) == value
 
 
 def problems(needs):
