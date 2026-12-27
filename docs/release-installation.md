@@ -18,13 +18,17 @@ before replacing an older copy by hand.
 
 ## Privileged helper
 
-The app can serve a local proxy without the helper. **Manage macOS proxy
-settings** and **Manage system DNS** require helper v5. Dragging the app to
-Applications updates only the app. In **Settings > General**, choose
-**Install Helper** for a new installation, **Update Helper** for an
-outdated service or **Reinstall Helper** if the service refuses the new
-app. Reinstalling also replaces the helper binary when its protocol
-version stays the same.
+The local proxy can run without the helper. **Manage macOS proxy settings**
+and **Manage system DNS** require helper v5.
+
+**Upgrading to 0.8.1 with the helper installed?** Open **Settings > General**
+and choose **Reinstall Helper** or **Update Helper**, whichever is shown.
+This replaces the service with the version that reports resolver removal
+failures. The protocol is still v5, so the helper may already say
+**Installed and running**. Updating the app alone leaves the previous
+binary in place.
+
+On a new installation, choose **Install Helper** if you need either feature.
 
 If an old helper refuses the new app because of its signing pin, an
 administrator can also run the installer bundled in the installed app.
