@@ -30,6 +30,74 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-27 — Coverage and release checks for 0.8.1
+
+The two VPN specifications and their bounds are unchanged since 0.8.0.
+Two changes affect how CI verifies them.
+
+- [#412](https://github.com/srps/Conduit/pull/412) gives TLC a Java heap
+  limit of 60% of machine memory. The reference run had exhausted the
+  default heap during `override-helper-faults`. See
+  [decision 0057](../docs/decisions/0057-check-the-vpn-models-with-tlx.md).
+- [#426](https://github.com/srps/Conduit/pull/426) makes the PR and push
+  jobs select a spec when its state machine or the shared checker changes.
+  Every PR still checks the covered Swift declarations against their model
+  and coverage record. A changed declaration requires an updated spec or an
+  explanation in the record. Nightly runs compare covered files with the
+  last green nightly. Release tags always run both full tiers. See
+  [decision 0067](../docs/decisions/0067-ci-runs-what-a-change-needs.md).
+
+### Full search results
+
+`python3 formal/vpn-detection/check.py --engine tlx --full --mutants`
+passed all 15 checks and caught all 45 mutants (21 detection, 24 override)
+against the specs at `bbaf9775`. The counts below are per search. A state
+can occur in more than one search.
+
+| Check | Distinct states | Depth |
+| --- | ---: | ---: |
+| `safety-core` | 2,800,164 | 65 |
+| `lost-notification` | 5,746,085 | 60 |
+| `safety-helper-outage` | 43,855,938 | 68 |
+| `safety-orchestrator` | 38,906,880 | 73 |
+| `orchestrator-prompts` | 7,279,084 | 60 |
+| `liveness` | 1,091,350 | 57 |
+| `liveness-helper-outage` | 8,661,142 | 59 |
+| `liveness-restart-helper-outage` | 1,026,017 | 52 |
+| `liveness-restart-helper-store-outage` | 43,855,938 | 68 |
+| `override-safety-client` | 9,001,041 | 35 |
+| `override-safety-process` | 10,041,642 | 40 |
+| `override-safety-relay` | 67,581,868 | 38 |
+| `override-liveness` | 21,540,382 | 39 |
+| `override-helper-faults` | 26,636,604 | 41 |
+| `override-dns-edit` | 22,980,673 | 34 |
+
+These results include the wake and settled-path prompts (#314), the
+kept Stop (#359) and a DNS edit's rebind and follow setting (#403). The
+release workflow compares tlx and TLC across five shards. Only tlx checks
+`liveness-restart-helper-store-outage` in the sixth shard.
+
+### Swift state machines
+
+`HStopBegin` and `HStopEnd` describe a restartable Stop. A process Quit
+retires the host's repair work. The three Quit cases in
+[DaemonRuntimeHostTests](../Tests/ConduitTests/DaemonRuntimeHostTests.swift)
+exercise cancellation before delivery, before the physical lock and after
+a failed resolver clear (#465).
+
+The DNS override model describes whether the relay stays up and the
+override stays disarmed. The save belongs to the Swift workflow.
+[RuntimeModuleIntentTests](../Tests/ConduitTests/RuntimeModuleIntentTests.swift)
+checks 48 combinations of two overlapping Stops, the restore outcome,
+Quit, counter exhaustion and the value a worker tries to write (#463).
+The cases reject both a worker that compares only revision numbers and
+one that ignores the saved value. [ConfigurationWorkflowPhaseTests](../Tests/ConduitTests/ConfigurationWorkflowPhaseTests.swift)
+advances the clock before the timer runs to check Start and Quit cutoffs
+at the store itself (#464).
+
+The models explore bounded interleavings. They cannot establish how a
+particular VPN client, helper installation or live network will behave.
+
 ## 2026-12-08: tlx checks the VPN models, TLC stays the reference
 
 - Intent: shorten the model jobs enough to check more fault combinations,

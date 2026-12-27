@@ -699,6 +699,41 @@ final class RuntimeModuleIntentTests: XCTestCase {
 
     // MARK: - Bounded exploration
 
+    /// Two DNS Stops overlap. Only the second can settle, and only for the value its restore left owed.
+    /// Quit preserves that debt. The expected owner comes from admission order even when both counters read Int.max.
+    func testStopSaveClaimsAndReceiptsAgreeWithAdmissionOrderAcrossQuit() throws {
+        for counter in [0, Int.max - 1, Int.max] {
+            var stopped = RuntimeModuleIntents(counter: counter, dnsEnabled: true)
+            stopped.stop([.dns], reason: .session)
+            let first = try XCTUnwrap(stopped.pendingDNSStop)
+            stopped.stop([.dns], reason: .session)
+            let second = try XCTUnwrap(stopped.pendingDNSStop)
+            for kept in [false, true] {
+                var restored = stopped
+                if kept { XCTAssertTrue(restored.keepConfiguredAfterKeptStop(second), "The current Stop owns its restore (0053).") }
+                for quit in [false, true] {
+                    var state = restored
+                    if quit { state.stop(Set(ControlModule.allCases), reason: .processQuit) }
+                    for (index, stop) in [first, second].enumerated() {
+                        for enabled in [false, true] {
+                            let owns = index == 1 && enabled == kept
+                            let trace = "counter=\(counter) kept=\(kept) quit=\(quit) stop=\(index + 1) write=\(enabled)"
+                            var worker = state
+                            XCTAssertEqual(worker.owes(stop, enabled: enabled), owns, "Claim only the current Stop and value (#463) \(trace)")
+                            XCTAssertEqual(worker.finishStopSave(stop, enabled: enabled), owns,
+                                           "Settle only the matching verified write (0015, 0053) \(trace)")
+                            if owns {
+                                XCTAssertNil(worker.pendingDNSStop, "A verified receipt must retire its own obligation (#463) \(trace)")
+                            } else {
+                                XCTAssertEqual(worker, state, "A stale receipt must leave all intent unchanged (#463) \(trace)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private enum Step: CaseIterable {
         case startProxy, startDNS, facade, staleStart, stopProxy, stopDNS, quit
         case authorize, retire, fail, succeed, observeOn, observeOff
@@ -709,8 +744,8 @@ final class RuntimeModuleIntentTests: XCTestCase {
     /// within this alphabet only an authorization raises a permission or clears a fence; a companion's admission changes no DNS control; a
     /// held or failed Start restores the prior its chain began from; a refusal changes nothing; the counter never goes back; a pending explicit DNS
     /// Start stages the enable; an owed disable save is dropped by no step but the authorization of the Start that carries it. The alphabet has no companion settlement: its one runtime grant, never a fence or configured change, is
-    /// covered by `testAConditionalActivationNeverEnablesAndADNSStopCancelsOnlyIt`. The independent workflow reference adapter is still due
-    /// with the workflow integration.
+    /// covered by `testAConditionalActivationNeverEnablesAndADNSStopCancelsOnlyIt`. The separate `ConfigurationWorkflowModelTests` reference covers physical I/O
+    /// ordering. `testStopSaveClaimsAndReceiptsAgreeWithAdmissionOrderAcrossQuit` covers Stop ownership and the kept value.
     func testEveryBoundedSequenceKeepsTheIntentInvariants() {
         let depth = 4
         var sequences: [[Step]] = [[]]
