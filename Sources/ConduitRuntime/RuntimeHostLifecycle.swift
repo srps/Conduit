@@ -82,6 +82,7 @@ struct RuntimeAdmittedStop: Sendable {
     let reason: RuntimeStopReason
     /// The counter value the Stop's fence took. Its teardown acts only on a module still at it.
     let revision: Int
+    let dnsStop: RuntimeDNSStop?
     let requestID: ControlRequestID?
     /// Where the run leaves its disable save's write facts, for the request's completion.
     let facts = RuntimeStopFacts()
@@ -982,7 +983,8 @@ extension RuntimeHost {
         pendingAdmissions += 1
         let revision = workflow.admitStop(modules, reason: reason)
         stoppedEffectsJoin?.finish(.superseded)
-        return RuntimeAdmittedStop(modules: modules, reason: reason, revision: revision, requestID: requestID)
+        let dnsStop = reason == .session && modules.contains(.dns) && !workflow.isTerminal ? workflow.pendingDNSStop : nil
+        return RuntimeAdmittedStop(modules: modules, reason: reason, revision: revision, dnsStop: dnsStop, requestID: requestID)
     }
 
     /// Releases a Stop admission that will never run, because a newer Stop of the same module replaced it before it launched. Its fence
@@ -1018,11 +1020,11 @@ extension RuntimeHost {
                 endLanes(stop)
             }
         }
-        guard reason == .session, modules.contains(.dns) else {
+        guard let dnsStop = admitted.dnsStop else {
             return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: nil, keptServing: keptServing)
         }
-        let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(revision: revision)
-        let save = await workflow.saveOwedDNSStopWrite(requestID: admitted.requestID)
+        let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(dnsStop)
+        let save = await workflow.saveOwedDNSStopWrite(for: dnsStop, requestID: admitted.requestID)
         emitConfigurationEvents(save.events)
         let result: RuntimeDNSStopSave = switch save.save {
         case .saved: .saved

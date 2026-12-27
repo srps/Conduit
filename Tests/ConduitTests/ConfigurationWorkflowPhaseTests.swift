@@ -23,7 +23,12 @@ final class ConfigurationWorkflowPhaseTests: XCTestCase {
 
     /// Delegates to the fake, and parks the worker at the armed step until the test releases it. Counts replacements that were made.
     private final class ParkingFiles: StateFileAccessing, @unchecked Sendable {
-        private let inner = FakeStateFileAccess()
+        private let inner: FakeStateFileAccess
+
+        init(files: [String: Data] = [:]) {
+            inner = FakeStateFileAccess(files: files)
+        }
+
         private let condition = NSCondition()
         private var armed: Step?
         private var parked = false
@@ -90,6 +95,44 @@ final class ConfigurationWorkflowPhaseTests: XCTestCase {
     @RuntimeActor private func workflow(_ session: StateRootSession, files: ParkingFiles, work: PlatformWork) -> RuntimeConfigurationWorkflow {
         let store = ConfigurationStore(session: session, access: files, work: work)
         return RuntimeConfigurationWorkflow(store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true)
+    }
+
+    /// At the same revision, a failed restore changes the Stop's obligation from off to on. Check on both sides of the physical claim.
+    @RuntimeActor func testAKeptStopRevokesOnlyAnUnclaimedDisableAndKeepsTheEnableOwed() async throws {
+        for step in [Step.read, .replace] {
+            let (session, directory) = try scratchSession()
+            defer {
+                if releaseScratchStateRoot(session) == .released { removeScratch([directory]) }
+            }
+            // A legacy platform key makes the store verify the sidecar before its last claim. The ordinary runtime
+            // pre-read is inside the claimed replacement, too late to witness revocation.
+            var runtime = GenericDefaults.shared.makeConfig()
+            runtime.dnsForwarderEnabled = true
+            let bytes = try ProxyConfigPersistence.stagedFileData(for: runtime)
+            var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            object["manageSystemProxy"] = true
+            let files = ParkingFiles(files: [
+                session.environment.configFile.path: try JSONSerialization.data(withJSONObject: object),
+                session.environment.platformConfigFile.path: try PlatformConfigPersistence.stagedData(for: PlatformIntegrationConfig()),
+            ])
+            let workflow = workflow(session, files: files, work: PlatformWork(label: "test.kept-stop"))
+            _ = try await workflow.open()
+            let revision = workflow.admitStop([.dns], reason: .session)
+            files.arm(step)
+            let writing = Task { await workflow.saveOwedDNSStop() }
+            let parked = await files.waitUntilParked()
+            XCTAssertTrue(parked, "Park the same Stop on each side of its last replacement claim (#463).")
+            XCTAssertTrue(workflow.keepDNSConfiguredAfterKeptStop(RuntimeDNSStop(revision: revision)))
+            files.release()
+            let late = await writing.value
+            XCTAssertEqual(late.save, .owed, "A stale disable cannot discharge an enable, even under the same Stop revision (#463).")
+            XCTAssertEqual(files.replacements, step == .read ? 0 : 1)
+            XCTAssertTrue(workflow.dnsIntent.configured)
+            let retry = await workflow.saveOwedDNSStop()
+            XCTAssertEqual(retry.save, .saved)
+            XCTAssertEqual(files.replacements, step == .read ? 0 : 2,
+                           "An unclaimed disable leaves the enable in place. A claimed write needs one correction (#463).")
+        }
     }
 
     /// Stop admitted while the commit is still queued behind a blocked physical job, so before its claim is checked. A queued commit has

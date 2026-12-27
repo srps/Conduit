@@ -415,6 +415,10 @@ final class RuntimeConfigurationWorkflow {
         intent.withLockedValue { $0.stop(modules, reason: reason) }
     }
 
+    var pendingDNSStop: RuntimeDNSStop? {
+        intent.withLockedValue { $0.pendingDNSStop }
+    }
+
     /// What `saveOwedDNSStop` did with DNS's owed disable.
     enum DNSStopSave: Equatable {
         /// No disable save is owed.
@@ -433,7 +437,7 @@ final class RuntimeConfigurationWorkflow {
     /// or its end without one, settles it, so this writes nothing. `requestID` is the client request of the Stop that owes it, nil for
     /// the host's own composition.
     func saveOwedDNSStop(requestID: ControlRequestID? = nil) async -> (save: DNSStopSave, events: [ConfigurationWorkflowEvent]) {
-        let outcome = await saveOwedDNSStopWrite(requestID: requestID)
+        let outcome = await saveOwedDNSStopWrite(for: pendingDNSStop, requestID: requestID)
         return (outcome.save, outcome.events)
     }
 
@@ -446,24 +450,13 @@ final class RuntimeConfigurationWorkflow {
 
     /// `saveOwedDNSStop`, with the write facts of the save it attempted, nil when it attempted none.
     func saveOwedDNSStopWrite(
-        requestID: ControlRequestID? = nil
+        for owner: RuntimeDNSStop?, requestID: ControlRequestID? = nil
     ) async -> (save: DNSStopSave, events: [ConfigurationWorkflowEvent], write: DNSStopWrite?) {
-        enum Owed { case save(revision: Int, enabled: Bool), carried, notOwed }
-        let owed = intent.withLockedValue { state -> Owed in
-            switch state.modules.dns.pending {
-            // The Stop's disable, or the enable of a Stop whose teardown kept DNS serving.
-            case .stopSave(let revision): .save(revision: revision, enabled: state.dnsConfigured)
-            case .start(let start) where start.displacesOwedSave: .carried
-            case .start, nil: .notOwed
-            }
+        // Never borrow a replacement Stop's pending save while its restore is still unresolved (#463).
+        let (current, enabled, owed) = intent.withLockedValue { state in
+            (state.pendingDNSStop, state.dnsConfigured, state.owesDNSStopSave)
         }
-        let revision: Int
-        let enabled: Bool
-        switch owed {
-        case .save(let owedRevision, let owedEnabled): (revision, enabled) = (owedRevision, owedEnabled)
-        case .carried: return (.owed, [], nil)
-        case .notOwed: return (.notOwed, [], nil)
-        }
+        guard let owner, owner == current else { return (owed ? .owed : .notOwed, [], nil) }
         operationsInFlight += 1
         defer { operationsInFlight -= 1 }
         let intent = self.intent
@@ -472,22 +465,22 @@ final class RuntimeConfigurationWorkflow {
         let admission = await store.commitDNSLifecycle(
             enabled: enabled,
             expecting: expected,
-            context: context(generation: revision, requestID: requestID),
-            claim: ConfigurationWriteClaim { intent.withLockedValue { $0.stopSaveIsCurrent(revision: revision) } }
+            context: context(generation: owner.revision, requestID: requestID),
+            claim: ConfigurationWriteClaim { intent.withLockedValue { $0.owes(owner, enabled: enabled) } }
         )
         // A busy slot attempts nothing: the disable stays owed, the fence stays, and the typed hold says why.
         guard case .admitted(let result) = admission else { return (.owed, [held(.stop, .runtime, .storeBusy)], nil) }
         let events = [committed(.runtime, result.runtime)]
         let write = DNSStopWrite(prior: expected.map { Self.privateBaseline($0) }, write: result.runtime)
-        guard result.runtime.isVerified else { return (.owed, events, write) }
-        intent.withLockedValue { $0.finishStopSave(revision: revision) }
+        guard result.runtime.isVerified,
+              intent.withLockedValue({ $0.finishStopSave(owner, enabled: enabled) }) else { return (.owed, events, write) }
         return (.saved, events, write)
     }
 
     /// A session DNS Stop admitted at `revision` whose teardown kept DNS serving: while it is still DNS's latest admission, its owed save
     /// writes the enable instead of the disable. Returns whether it was kept.
-    func keepDNSConfiguredAfterKeptStop(revision: Int) -> Bool {
-        intent.withLockedValue { $0.keepConfiguredAfterKeptStop(revision: revision) }
+    func keepDNSConfiguredAfterKeptStop(_ stop: RuntimeDNSStop) -> Bool {
+        intent.withLockedValue { $0.keepConfiguredAfterKeptStop(stop) }
     }
 
     /// Authorizes a Start whose verified pair the host has adopted: its members gain the permission the facade grants and lose their

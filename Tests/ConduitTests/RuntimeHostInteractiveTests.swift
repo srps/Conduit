@@ -288,6 +288,8 @@ private func makeHarness(
 private final class ParkedReadStateFiles: StateFileAccessing, @unchecked Sendable {
     private let inner = StateFileAccess.operatingSystem()
     private let condition = NSCondition()
+    private var writes = 0
+    var replacementCount: Int { condition.withLock { writes } }
     private var armed = false
     private var parked = false
     private var released = false
@@ -317,7 +319,8 @@ private final class ParkedReadStateFiles: StateFileAccessing, @unchecked Sendabl
     }
 
     func replaceConfigurationFile(_ file: StateRootFile, bytes: Data) -> Result<Void, ConfigurationFileWriteError> {
-        inner.replaceConfigurationFile(file, bytes: bytes)
+        condition.withLock { writes += 1 }
+        return inner.replaceConfigurationFile(file, bytes: bytes)
     }
 
     func entryPresence(_ file: StateRootFile) -> Result<Bool, ConfigurationPresenceError> {
@@ -1217,6 +1220,64 @@ final class RuntimeHostInteractiveTests: XCTestCase {
 
     // MARK: - Owed disable fulfilled by a later write (decision 0015)
 
+    /// The first teardown still owns the physical work when a Start and a second Stop arrive in one actor turn.
+    /// The service supersedes the first caller immediately. Its late teardown must never take the replacement's save (#463).
+    @RuntimeActor func testSupersededDNSStopCannotPersistTheNextStopsDisable() async throws {
+        let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true), dnsForwarderEnabled: true)
+        self.harness = harness
+        let locations = NetworkLocationFixture.store()
+        harness.locationStore = locations
+        let files = ParkedReadStateFiles()
+        harness.stateFiles = files
+        let host = try await harness.makeHost()
+        _ = try await host.startDNS()
+        XCTAssertTrue(harness.machine.dnsRelayRunning)
+        let before = files.replacementCount
+
+        let core = RuntimeServiceCore(owner: host, limits: try RuntimeServiceFixtures.hostLimits(), timing: .system,
+                                      scheduling: TaskOwnerScheduling(), makeOperationID: { ControlOperationID(rawValue: UUID()) })
+        func accept(_ n: Int, _ command: ControlRuntimeCommand) throws -> ControlOperationID {
+            let admission = core.submit(try RuntimeServiceFixtures.request(n, command, in: host.incarnation))
+            guard case .accepted(let operation) = admission else {
+                XCTFail("The test needs a fresh admission for request \(n) to exercise supersession (#463).")
+                throw UnplannedFakeEffect(effect: "unexpected admission")
+            }
+            return operation
+        }
+        func lookup(_ operation: ControlOperationID) -> ControlOperationLookup {
+            core.operationLookup(ControlOperationQuery(expectedIncarnation: host.incarnation, operationID: operation))
+        }
+
+        locations.refuseWrites(true)
+        let hold = harness.hold
+        defer { hold.releaseAll(); locations.refuseWrites(false) }
+        hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == "dns-restore" }
+        locations.beforeNextWrite { hold.pass("dns-restore", []) }
+        let first = try accept(1, .stop(.dns))
+        let held = await hold.waitUntilReached(within: .seconds(5))
+        XCTAssertTrue(held, "The first Stop must be at its physical restore before it is superseded (#463).")
+        let revision = try XCTUnwrap(ControlLifecycleRevision(rawValue: host.workflow.revisions.dns))
+        _ = try accept(2, .start(.dns, ifModuleRevision: revision))
+        let latest = try accept(3, .stop(.dns))
+        XCTAssertEqual(lookup(first), .finished(.superseded(by: latest)))
+        hold.release()
+        let limit = ContinuousClock.now.advanced(by: .seconds(5))
+        while core.liveOperationCount > 0 && ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertEqual(lookup(latest), .finished(.failed(.cleanupIncomplete)))
+        XCTAssertEqual(files.replacementCount, before,
+                       "Only the latest Stop may persist its intent, after restore. A temporary disable can survive a failed correction (#463).")
+        XCTAssertTrue(host.workflow.dnsIntent.configured)
+        XCTAssertEqual(harness.savedDNSEnabled, true)
+        XCTAssertTrue(harness.machine.dnsRelayRunning)
+        locations.refuseWrites(false)
+        let restored = await host.stopDNS()
+        XCTAssertEqual(restored.dnsSave, .saved)
+        XCTAssertEqual(files.replacementCount, before + 1, "The Stop that restored DNS writes the disable exactly once (#463).")
+        XCTAssertEqual(harness.savedDNSEnabled, false)
+    }
+
     /// A session DNS Stop whose own save did not run owes its disable. A proxy Start admitted after it stages that same false in the
     /// shared write; once the write verifies the obligation ends and the fence stays. Through the actual workflow and store.
     @RuntimeActor func testAVerifiedSharedWriteOfTheOwedDisableEndsTheObligationAndKeepsTheFence() async throws {
@@ -1462,14 +1523,14 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(older.dnsStaged, true)
         let stop = intents.stop([.dns], reason: .session)
         intents.recordVerifiedDNSWrite(true, for: older)
-        XCTAssertTrue(intents.stopSaveIsCurrent(revision: stop), "a late older write leaves the newer Stop's disable owed")
+        XCTAssertEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: stop), "a late older write leaves the newer Stop's disable owed")
         XCTAssertFalse(intents.dnsConfigured, "and does not overturn it")
 
         let newerTicket = try intents.admit(proxyOnly).get()
         let newer = try XCTUnwrap(intents.capture(newerTicket, observedDNS: true))
         XCTAssertEqual(newer.dnsStaged, false, "a group admitted after the Stop stages its disable")
         intents.recordVerifiedDNSWrite(false, for: newer)
-        XCTAssertFalse(intents.stopSaveIsCurrent(revision: stop), "whose verified write ends the obligation")
+        XCTAssertNotEqual(intents.pendingDNSStop, RuntimeDNSStop(revision: stop), "whose verified write ends the obligation")
         XCTAssertTrue(intents.modules.dns.fenced, "the fence stays")
     }
 
