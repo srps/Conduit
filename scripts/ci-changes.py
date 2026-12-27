@@ -44,7 +44,8 @@ def planned(files):
     with contextlib.redirect_stdout(sys.stderr):
         for job, names in check.plan(files, is_documentation).items():
             if job != 'checks':  # It always runs.
-                jobs.setdefault('tests' if job.startswith('tests-') else job, []).extend(names)
+                key = 'tests' if job == 'build-tests' or job.startswith('tests-') else job
+                jobs.setdefault(key, []).extend(names)
     return jobs
 
 
