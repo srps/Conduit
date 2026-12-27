@@ -60,7 +60,6 @@ final class DirectModeCauseTests: XCTestCase {
     }
 
     func testIsExpectedClassifiesCausesCorrectly() {
-        // Expected: silent, fast, no error-rate alarm, no escalation.
         XCTAssertTrue(DirectModeCause.transientNetworkChange.isExpected)
         XCTAssertTrue(DirectModeCause.vpnDisconnected.isExpected)
         XCTAssertTrue(DirectModeCause.noUpstreamsConfigured.isExpected)

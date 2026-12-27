@@ -38,8 +38,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
         XCTAssertEqual(RuntimeServiceFixtures.lookup(harness.core, stopB), .finished(.superseded(by: stopC)))
         harness.scheduling.drainAll()
 
-        XCTAssertEqual(harness.owner.startedOperations, [stopA, restart], "only the running stop and the restart have launched")
-        XCTAssertFalse(harness.owner.startedOperations.contains(stopB), "a superseded queued stop never launches")
+        XCTAssertEqual(harness.owner.startedOperations, [stopA, restart], "only the running stop and the restart launch, never the superseded queued stop")
         XCTAssertEqual(harness.core.stopSlotState(.dns).active, true, "the old effect still holds the module's active slot")
         XCTAssertEqual(harness.core.stopSlotState(.dns).queued, true, "only the newest stop waits behind it")
         XCTAssertEqual(harness.core.runningOperationCount, 2, "the old stop and the restart are still physically running")

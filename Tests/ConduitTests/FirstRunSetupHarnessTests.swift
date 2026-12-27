@@ -213,7 +213,6 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         let harness = try makeHarness()
         let port = try reserveLoopbackPort()
         let state = await harness.ready()
-        await harness.settle("the ticket was read") { state.setup.flow.kerberosTicket != nil || state.setup.flow.step == .welcome }
 
         await runManualSetup(state, port: port)
         XCTAssertEqual(state.setup.flow.test, .passed(url: AppPreferences.defaultBrowserTestURL, status: 200))

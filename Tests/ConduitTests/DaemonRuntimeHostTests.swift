@@ -3556,7 +3556,6 @@ final class DaemonRuntimeHostTests: XCTestCase {
             XCTFail("the newer start threw \(error); state=\(host.orchestrator.snapshot.runtimeStatus.state) proxyError=\(host.orchestrator.snapshot.proxyError ?? "none")")
         }
         let listenerPort = host.orchestrator.snapshot.bindings.proxyPort
-        XCTAssertNotNil(listenerPort, "the newer start binds a listener")
         XCTAssertEqual(listenerPort, configured, "on the configured port")
         await assertSuperseded(older, "the stop and the newer start overtook the older start")
 

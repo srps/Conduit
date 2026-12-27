@@ -166,11 +166,6 @@ private enum Op: CaseIterable {
     }
 }
 
-private struct Delivery: Equatable {
-    let at: TimeInterval
-    let state: VPNObservedState
-}
-
 /// One reading a session took and could read.
 private struct Observation {
     let at: TimeInterval
@@ -271,8 +266,6 @@ private struct LevelSession {
 
     private(set) var timer = VPNFlapTimer()
     private(set) var detection: VPNDetection
-    /// State changes with the time they were concluded, oldest first.
-    private var deliveries: [Delivery]
     /// Every reading that succeeded, oldest first.
     private(set) var history: [Observation] = []
     /// The detection of the last reading that succeeded.
@@ -292,18 +285,14 @@ private struct LevelSession {
 
     init(_ store: StoreModel, now: TimeInterval, window: VPNFlapWindow = Windows.standard, readable: Bool = true) {
         detection = VPNDetection(phase: .down(.unknown), carrying: [], live: [], deadline: nil)
-        deliveries = []
         reconcile(store, now: now, window: window, readable: readable)
-        deliveries = [Delivery(at: now, state: detection.state)]
     }
 
     mutating func reconcile(
         _ store: StoreModel, now: TimeInterval, window: VPNFlapWindow = Windows.standard, readable: Bool = true
     ) {
-        let previous = detection.state
         let memory = timer
         detection = timer.reconcile(readable ? store.reading : .failed(Self.readFailure), now: now, window: window)
-        if detection.state != previous { deliveries.append(Delivery(at: now, state: detection.state)) }
         recoveredUnderANewWindow = false
 
         guard readable else {
@@ -390,11 +379,6 @@ private struct LevelSession {
             wakes += 1
         }
         return wakes
-    }
-
-    mutating func takeDeliveries() -> [Delivery] {
-        defer { deliveries = [] }
-        return deliveries
     }
 }
 

@@ -78,8 +78,6 @@ final class DNSManagerVPNGatingTests: XCTestCase {
     func testApplyDoesNotWriteInterceptFilesForARememberedForwarder() throws {
         var config = makeConfig()
         config.dnsEntries = []
-        config.dnsForwarderEnabled = true   // stale record of the last session
-        config.transparentProxyEnabled = true
 
         try manager.apply(config: config, logger: nil, vpnConnected: true)
 

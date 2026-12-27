@@ -420,7 +420,6 @@ final class FakeCommandOwner: ControlCommandOwner {
         operation: ControlOperationID,
         candidate: ControlOperationID?
     ) -> ControlOwnerFenceResult {
-        _ = (request, operation)
         fenceLog.append((command, candidate))
         return answer(command, candidate)
     }

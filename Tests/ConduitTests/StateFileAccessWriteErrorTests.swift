@@ -20,18 +20,15 @@ final class StateFileAccessWriteErrorTests: XCTestCase {
         NSError(domain: NSPOSIXErrorDomain, code: code)
     }
 
-    /// A POSIX error is kept as its errno.
     func testAPOSIXErrorIsKeptAsItsErrno() {
         XCTAssertEqual(classify(posix(Int(ENOSPC))), .writeFailed(errno: ENOSPC))
     }
 
-    /// A Cocoa error with no POSIX cause keeps its own Cocoa code. It is not reported as `EIO`.
     func testACocoaErrorWithoutAPOSIXCauseKeepsItsCocoaCode() {
         let error = NSError(domain: NSCocoaErrorDomain, code: Self.cocoaWriteNoPermission)
         XCTAssertEqual(classify(error), .cocoaFailed(code: Self.cocoaWriteNoPermission))
     }
 
-    /// Foundation's Cocoa wrapper around a POSIX cause yields the cause's errno. The Cocoa code is not the answer then.
     func testACocoaErrorWithAPOSIXCauseIsKeptAsThatErrno() {
         let error = NSError(domain: NSCocoaErrorDomain, code: Self.cocoaWriteOutOfSpace, userInfo: [NSUnderlyingErrorKey: posix(Int(ENOSPC))])
         XCTAssertEqual(classify(error), .writeFailed(errno: ENOSPC))
@@ -51,7 +48,6 @@ final class StateFileAccessWriteErrorTests: XCTestCase {
         XCTAssertEqual(classify(error), .unclassified)
     }
 
-    /// A POSIX cause still counts under an unknown outer domain, because it is the real errno.
     func testAPOSIXCauseUnderAnUnknownDomainIsKept() {
         let error = NSError(domain: "io.example.synthetic-wrapper", code: 3, userInfo: [NSUnderlyingErrorKey: posix(Int(EACCES))])
         XCTAssertEqual(classify(error), .writeFailed(errno: EACCES))
@@ -65,7 +61,6 @@ final class StateFileAccessWriteErrorTests: XCTestCase {
         }
     }
 
-    /// A Cocoa error whose POSIX cause is unusable keeps the outer Cocoa code. No errno is invented from the unusable cause.
     func testAnUnusablePOSIXCauseUnderACocoaErrorKeepsItsCocoaCode() {
         let cause = posix(Int(Int32.max) + 1)
         let error = NSError(domain: NSCocoaErrorDomain, code: Self.cocoaWriteOutOfSpace, userInfo: [NSUnderlyingErrorKey: cause])
@@ -80,7 +75,6 @@ final class StateFileAccessWriteErrorTests: XCTestCase {
         XCTAssertEqual(classify(chain(hops: cap + 1)), .cocoaFailed(code: Self.cocoaWriteOutOfSpace))
     }
 
-    /// A Cocoa outer error with `hops` underlying links to a POSIX leaf with `ENOSPC`.
     private func chain(hops: Int) -> NSError {
         var error = posix(Int(ENOSPC))
         for _ in 0..<hops {

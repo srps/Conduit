@@ -402,7 +402,6 @@ final class DNSTransportRecoveryTests: XCTestCase {
 
         await orchestrator.handleSystemWake()
         await orchestrator.handleVPNStateChange(.reasserting)
-        try await Task.sleep(for: .milliseconds(20))
         await orchestrator.handleVPNStateChange(.connected)
         await orchestrator.handleVPNStateChange(.disconnected(reason: .networkLost))
         await orchestrator.handleVPNStateChange(.connected)
