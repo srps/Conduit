@@ -33,6 +33,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   lookups went to the servers the VPN client had set, and with `networksetup`
   the log claimed the interface was re-pinned. The next repair that lands
   clears the error (#398).
+- Conduit could quit unexpectedly when upstream connections finished
+  connecting together or while the connection limit changed. The pool now
+  counts each connection once, including while it connects (#429).
 
 ## 0.8.0
 

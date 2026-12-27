@@ -111,12 +111,36 @@ enum OrchestratorScenarios {
             connectedLines.contains("Connected to upstream proxy \(upstream.endpoint).")
         }
         let active = server.activeUpstream() ?? "-"
+        // Start both dials in one loop turn. Their connect callbacks run
+        // after the limit has changed twice, with both slots reserved (#429).
+        let loop = group.next()
+        let limit = NIOLockedValueBox(1)
+        let pool = ConnectionPool(group: loop, logger: logger, configProvider: {
+            var current = capturedConfig
+            current.upstreams = [capturedConfig.upstreams[0]]
+            current.maxConnections = limit.withLockedValue { $0 }
+            return current
+        }, authenticatorProvider: { _ in MockAuthenticator() })
+        defer { pool.closeAll() }
+        try await loop.flatSubmit {
+            let first = pool.prewarmConnections()
+            limit.withLockedValue { $0 = 2 }
+            let second = pool.prewarmConnections()
+            limit.withLockedValue { $0 = 1 }
+            return first.and(second).map { _ in }
+        }.get()
+        try await pool.prewarmConnections().get()
+        let admitted = pool.closeAll()
+        try await pool.prewarmConnections(perUpstream: 2).get()
+        let readmitted = pool.closeAll()
         return ScenarioResult(
             name: name, clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0, clientsClosedEarly: 0,
             totalBytes: 0, durationSeconds: Date().timeIntervalSince(start), aggregateMBps: 0,
             minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [
                 .init("startup prewarm completes", prewarmed),
+                .init("the two admitted dials survive the limit drop and a third is refused", admitted == 2),
+                .init("after a drain only one fresh dial fits the reduced limit", readmitted == 1),
                 .init("prewarm dials every upstream", dialed.allSatisfy { $0 }),
                 .init("the active upstream is still the first by priority", active == capturedConfig.upstreams[0].endpoint),
             ],
