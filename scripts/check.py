@@ -49,7 +49,8 @@ APPS = ('Sources/Conduit/', 'Sources/ConduitDaemon/', 'Sources/ConduitHelper/', 
 UNTESTED = ('Sources/ConduitHelper/', 'Sources/ConduitUpdater/', 'Sources/pm-auth-check/', 'Sources/pm-dns/',
             'Sources/pm-proxy/', 'Sources/pm-sim/', 'Sources/pm-tls-check/', 'Sources/pm-tunnel/', 'Sources/pmctl/')
 # A change to how CI runs or picks checks is judged by running them all there.
-CI_ITSELF = ('.github/', 'scripts/check.py', 'scripts/ci-changes.py', 'scripts/ci-verdict.py', 'scripts/saved-build.py')
+CI_ITSELF = ('.github/', 'scripts/check.py', 'scripts/ci-changes.py', 'scripts/ci-verdict.py', 'scripts/saved-build.py',
+             'scripts/xctest-shard.py')
 
 
 class Check(NamedTuple):
@@ -92,6 +93,7 @@ CHECKS = [
     Check('ci-verdict', 'checks', (script('test-ci-verdict.py'),)),
     Check('ci-changes', 'checks', (script('test-ci-changes.py'),)),
     Check('saved-build', 'checks', (script('test-saved-build.py'),)),
+    Check('xctest-shard', 'checks', (script('test-xctest-shard.py'),)),
     Check('check-list', 'checks', (script('test-check.py'),)),
     Check('appcast-notes', 'checks', (script('test-appcast-notes.py'),)),
 
@@ -138,6 +140,11 @@ CHECKS = [
           paths=('scripts/create-release-identity.sh', 'scripts/test-create-release-identity.sh',
                  'scripts/ed25519-keygen.swift', 'scripts/ed25519-public.swift', 'scripts/ed25519-verify.swift')),
 
+    # build-tests: CI builds ConduitTests once and hands the bundle to tests-1..3 (decision 0069).
+    Check('build-tests', 'build-tests',
+          (('xcrun', 'swift', 'build', '--build-tests'), script('xctest-shard.py', 'pack', '.build/test-bundle.tar')),
+          paths=(*SWIFT, 'scripts/xctest-shard.py'), but_not=UNTESTED, minutes=30),
+
     # tests: ConduitTests in parts. The last skips what the others select, so every test runs in exactly one of them.
     tests('tests-1', '--filter', PARTS[0]),
     tests('tests-2', '--filter', PARTS[1]),
@@ -166,7 +173,8 @@ CHECKS = [
          paths=('Sources/', *PACKAGE, 'scripts/test-dns-shutdown.py', 'scripts/test-status-stream.py')),
 ]
 JOBS = tuple(dict.fromkeys(check.job for check in CHECKS))
-BUILDS = ('build', 'simulator-build')
+BUILDS = ('build', 'simulator-build', 'build-tests')
+CI_ONLY_BUILDS = ('simulator-build', 'build-tests')
 
 
 def load(path):
@@ -207,7 +215,8 @@ def select(files, is_documentation):
 # The scripts of the `checks` job, which always runs.
 REPOSITORY_SCRIPTS = {argument for check in CHECKS if not check.paths for command in check.commands
                       for argument in command if argument.startswith('scripts/')} | {
-    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/saved-build.py', 'scripts/appcast-notes.py',
+    'scripts/ci-verdict.py', 'scripts/ci-changes.py', 'scripts/check.py', 'scripts/saved-build.py',
+    'scripts/xctest-shard.py', 'scripts/appcast-notes.py',
     'scripts/test-vpn-model-selection.py', 'scripts/test-vpn-model-engine.py'}
 
 
@@ -217,7 +226,7 @@ def plan(files, is_documentation):
         files = None
     names = {check.name for check in select(files, is_documentation)[0]}
     code = [path for path in files or () if not is_documentation(path)]
-    everything = files is None or names >= {check.name for check in CHECKS if not check.ci_only and check.name != 'simulator-build'}
+    everything = files is None or names >= {check.name for check in CHECKS if not check.ci_only and check.name not in CI_ONLY_BUILDS}
     jobs = {}
     for job in JOBS:
         chosen = [check for check in CHECKS if check.job == job and (
@@ -231,10 +240,10 @@ def plan(files, is_documentation):
 
 
 def with_build(chosen):
-    """One build serves every chosen check here; CI's simulator job makes its own."""
+    """One build serves every chosen check here; CI's simulator and build-tests jobs make their own."""
     names = {check.name for check in chosen}
     needs = any(check.built or check.name in BUILDS or check.job.startswith('tests') for check in chosen)
-    return [check for check in CHECKS if (check.name in names and check.name != 'simulator-build')
+    return [check for check in CHECKS if (check.name in names and check.name not in CI_ONLY_BUILDS)
             or (check.name == 'build' and needs)]
 
 
@@ -270,6 +279,10 @@ class Runner:
             words = words[:words.index('--build-log')]
         if check.name == 'build' and not self.stream:
             words = (*words, '--build-tests')
+        if check.job.startswith('tests') and self.stream and os.environ.get('CONDUIT_TEST_BUNDLE'):
+            # CI built ConduitTests.xctest once in `build-tests`; run this shard directly through xctest.
+            return [sys.executable, str(ROOT / 'scripts' / 'xctest-shard.py'), 'run',
+                    os.environ['CONDUIT_TEST_BUNDLE'], *words[4:]]
         if check.job.startswith('tests') and not self.stream:
             # `build` built them. The lock guards builds, and would run the two halves one after the other.
             words = (*words[:3], '--skip-build', '--ignore-lock', *words[3:])

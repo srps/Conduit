@@ -15,6 +15,7 @@ import sys
 SKIPPABLE = {
     'build': ('changes', 'build', 'none'),
     'packaging': ('changes', 'packaging', 'none'),
+    'build-tests': ('changes', 'tests', 'none'),
     'tests': ('changes', 'tests', 'none'),
     'simulator': ('changes', 'simulator', 'none'),
     'vpn-model-shard': ('vpn-model-plan', 'detection', 'false'),
