@@ -7,7 +7,7 @@
 
 `formal/vpn-detection/coverage.json` names the covered code: whole files ("*"), or in a file shared with other work the
 declarations the model describes. An entry with a dot is a statement to find by its text, such as a callback's
-registration. Comments and spacing do not count as changes.
+registration. Comments, and spacing outside strings, do not count as changes.
 """
 import json
 import re
@@ -70,7 +70,7 @@ def scan(text):
         if found[2]:
             end = string_end(text, at, found[1], found[2])
             code.append(text[until:end])
-            shape.append(re.sub(r'[^\n]', '_', text[until:end]))
+            shape.append('_' * (end - until))
             at = end
         elif found[0] == '/*':
             depth = 1
@@ -100,15 +100,19 @@ def extent(shape, start):
 
 
 def covered(text, names):
-    """name -> the text of every declaration or statement of that name, spacing removed."""
+    """name -> the text of every declaration or statement of that name, without the spacing outside its strings."""
     code, shape = scan(text)
+
+    def packed(start, end):
+        return ''.join(code[at] for at in range(start, end) if not shape[at].isspace())
+
     if names == '*':
-        return {'*': re.sub(r'\s+', '', code)}
+        return {'*': packed(0, len(code))}
     parts = {}
     for name in names:
         pattern = re.escape(name) if '.' in name else rf'\b(?:func|var|let|init)\s+{re.escape(name)}\b'
-        found = [code[m.start():extent(shape, m.start())] for m in re.finditer(pattern, shape)]
-        parts[name] = re.sub(r'\s+', '', '\n'.join(found)) if found else None
+        found = [packed(m.start(), extent(shape, m.start())) for m in re.finditer(pattern, shape)]
+        parts[name] = '\n'.join(found) if found else None
     return parts
 
 

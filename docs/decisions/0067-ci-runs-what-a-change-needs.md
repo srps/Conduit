@@ -25,7 +25,7 @@ The owner asked for CI that knows which modules a change touches, for the models
 - **`main` runs every Mac job.** A push to `main` and a manual run do not choose. That run catches a wrong path in the list.
 - **The unit tests run in three parts**, of about equal length. They do not run for a change to an executable they do not link.
 - **A model is checked when it changes.** On a pull request or push, tlx, the TLC reference and the platform jobs run for a model whose `.tla` file, or whose checks in `check.py`, changed. This replaces the gating and reference triggers of 0057. The nightly run still checks a model at its full tier when its covered code or the model changed since the last green one, and a release checks both.
-- **A change to covered code must reach the model.** `scripts/check-model-drift.py` fails when covered code changed and neither the model nor its coverage record did. When no modelled step changed, the record says so and why. Comments and spacing do not count.
+- **A change to covered code must reach the model.** `scripts/check-model-drift.py` fails when covered code changed and neither the model nor its coverage record did. When no modelled step changed, the record says so and why. Comments, and spacing outside strings, do not count.
 - **Coverage names functions.** `formal/vpn-detection/coverage.json` lists whole files, or the functions a model describes in a file shared with other work.
 
 ## Alternatives
@@ -58,4 +58,4 @@ Does not prove: how long pull requests take in practice.
 
 ## Open questions
 
-- Whether caching the build is worth its complexity. Each Mac job still builds from nothing, which takes two to five minutes.
+- Whether caching the build is worth its complexity. Each Mac job still builds from nothing. On the pull request for this record, each test job took about ten minutes, of which the tests were a little over four; most of the rest was the build.

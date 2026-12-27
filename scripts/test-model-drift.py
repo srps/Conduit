@@ -35,7 +35,7 @@ CODE = '''final class Host {
     func other() { work() }
 }
 '''
-FILES = {SHARED: CODE, 'Whole.swift': 'let bound = 3 // three\n', MODULE: 'Init == TRUE\n',
+FILES = {SHARED: CODE, 'Whole.swift': 'let bound = 3 // three\nlet name = "a b"\n', MODULE: 'Init == TRUE\n',
          SKILL: '## Run it\n\nrun\n\n## Coverage record\n\nSynced.\n\n## Bounds\n\nnone\n'}
 
 
@@ -60,6 +60,8 @@ failing = {
     'a covered function': (edit(BODY), f'{SHARED}: handle'),
     'the signature of a covered function': (edit((SHARED, 'async -> Bool', 'async throws -> Bool')), f'{SHARED}: handle'),
     'a string in a covered function': (edit((SHARED, 'brace }', 'brace {')), f'{SHARED}: handle'),
+    'spacing in a string of a covered function': (edit((SHARED, 'brace }', 'brace  }')), f'{SHARED}: handle'),
+    'spacing in a string of a file covered whole': (edit(('Whole.swift', '"a b"', '"ab"')), 'Whole.swift'),
     'a covered statement': (edit((SHARED, 'self?.take(report)', 'self?.drop(report)')), f'{SHARED}: monitor.setOnChange'),
     'a file covered whole': (edit(('Whole.swift', '3 ', '4 ')), 'Whole.swift'),
     'a covered function and another section of the guide': (edit(BODY, (SKILL, 'none', 'some')), f'{SHARED}: handle'),
