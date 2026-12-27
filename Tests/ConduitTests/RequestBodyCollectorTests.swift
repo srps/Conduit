@@ -242,7 +242,7 @@ final class RequestBodyCollectorTests: XCTestCase {
 
         let channel = EmbeddedChannel(loop: loop)
         try channel.pipeline.syncOperations.addHandler(
-            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil),
             name: ProxyPipelineNames.serverDecoder
         )
         try channel.pipeline.syncOperations.addHandler(
@@ -331,7 +331,7 @@ final class RequestBodyCollectorTests: XCTestCase {
             let channel = EmbeddedChannel(loop: loop)
             defer { _ = try? channel.finish(acceptAlreadyClosed: true) }
             try channel.pipeline.syncOperations.addHandler(
-                ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes))
+                ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil)
             )
             try channel.pipeline.syncOperations.addHandler(
                 CollectorBridgeHandler(collector: collector, maxBuffered: 4, maxSpooled: 32) { uri, outcome in

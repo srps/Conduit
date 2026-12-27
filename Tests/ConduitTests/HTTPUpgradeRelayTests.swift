@@ -98,7 +98,7 @@ final class HTTPUpgradeRelayTests: XCTestCase {
         let loop = EmbeddedEventLoop()
         let client = EmbeddedChannel(loop: loop)
         try client.pipeline.syncOperations.addHandler(
-            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil),
             name: ProxyPipelineNames.serverDecoder)
         try client.pipeline.syncOperations.addHandler(
             HTTPResponseEncoder(), name: ProxyPipelineNames.serverEncoder)
@@ -111,7 +111,7 @@ final class HTTPUpgradeRelayTests: XCTestCase {
         try upstream.pipeline.syncOperations.addHandler(
             HTTPRequestEncoder(), name: UpgradePipelineNames.upstreamEncoder)
         try upstream.pipeline.syncOperations.addHandler(
-            ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)),
+            ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil),
             name: UpgradePipelineNames.upstreamDecoder)
         let relay = HTTPUpgradeResponseRelay(
             clientChannel: client,
