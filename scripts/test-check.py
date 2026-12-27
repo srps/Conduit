@@ -119,14 +119,33 @@ class Selection(RuleTest):
             self.assertRegex(package, rf'\.executableTarget\(\s*name: "{re.escape(name)}"',
                              f'{name} is not an executable target, so pm-sim can depend on it\nfix: take it out of APPS{WHY}')
 
-    def test_nothing_the_unit_tests_link_is_excepted(self):
+    def linked(self, *targets):
+        """These targets and every target they depend on, from Package.swift."""
         package = (ROOT / 'Package.swift').read_text()
-        linked = re.search(r'name: "ConduitTests",\s*dependencies: \[(.*?)\n            \]', package, re.DOTALL)[1]
-        for path in check.UNTESTED:
-            name = path.split('/')[1]
-            self.assertRegex(package, rf'\.executableTarget\(\s*name: "{re.escape(name)}"',
-                             f'{name} is not an executable target, so a library can depend on it\nfix: take it out of UNTESTED{WHY}')
-            self.assertNotIn(f'"{name}"', linked, f'ConduitTests links {name}\nfix: take it out of UNTESTED{WHY}')
+        graph = {}
+        for name, rest in re.findall(r'arget\(\s*name: "([^"]+)",(.*?)(?=\n        \.\w*[tT]arget\(|\Z)', package, re.DOTALL):
+            listed = re.search(r'dependencies: \[((?:[^\[\]]|\[[^\]]*\])*)\]', rest)
+            graph[name] = re.findall(r'"([^"]+)"', re.sub(r'\.product\([^)]*\)', '', listed[1])) if listed else []
+        found, waiting = set(), list(targets)
+        while waiting:
+            name = waiting.pop()
+            self.assertIn(name, graph, f'Package.swift has no target {name}, or this test cannot read it{WHY}')
+            if name not in found:
+                found.add(name)
+                waiting += graph[name]
+        return found
+
+    def test_a_check_runs_when_anything_it_links_changes(self):
+        builds = {'kernel-imports': ['ProxyKernel'], 'handler-isolation': ['ProxyKernel'],
+                  'updater': ['ConduitUpdater'], 'updater-signed': ['ConduitUpdater'],
+                  'tests-1': ['ConduitTests'], 'tests-2': ['ConduitTests'], 'tests-3': ['ConduitTests'], 'perf-gate': ['pm-sim']}
+        self.assertLessEqual({'ProxyKernel', 'PlatformMac', 'HelperSupport', 'ConduitShared', 'RuntimeEvents'}, self.linked('ConduitUpdater'))
+        for item in check.CHECKS:
+            run = [word.removeprefix('{bin}/') for command in item.commands for word in command if word.startswith('{bin}/')]
+            for name in self.linked(*run, *builds.get(item.name, [])):
+                path = 'Tests/ConduitTests/x.swift' if name == 'ConduitTests' else f'Sources/{name}/x.swift'
+                self.assertTrue(check.judges(item, path), f'{item.name} links {name}, but a change to {path} does not run it\n'
+                                f'fix: add the target to its paths, or take it out of its exceptions{WHY}')
 
     def test_each_test_class_runs_in_one_part(self):
         classes = {f'ConduitTests.{name}/test' for path in (ROOT / 'Tests').rglob('*.swift')

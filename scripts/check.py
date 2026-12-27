@@ -38,7 +38,9 @@ ERROR = re.compile(r'\S+:\d+: (fatal )?error: |FAIL|\s*\[FAIL\]')
 
 PACKAGE = ('Package.swift', 'Package.resolved')
 SWIFT = ('Sources/', 'Tests/', *PACKAGE)
-KERNEL = ('Sources/ProxyKernel/', 'Sources/RuntimeEvents/', *PACKAGE)
+KERNEL = ('Sources/ProxyKernel/', 'Sources/ConduitShared/', 'Sources/RuntimeEvents/', *PACKAGE)
+# What the updater links: its own target and all it depends on.
+UPDATER = ('Sources/ConduitUpdater/', 'Sources/PlatformMac/', 'Sources/HelperSupport/', *KERNEL)
 # What the command-line tools can link: every target but the executables they are not.
 APPS = ('Sources/Conduit/', 'Sources/ConduitDaemon/', 'Sources/ConduitHelper/', 'Sources/ConduitUpdater/',
         'Sources/pm-tunnel/', 'Sources/pmctl/', 'Sources/pm-vpn-check/', 'Sources/pm-auth-check/', 'Sources/pm-tls-check/')
@@ -117,21 +119,21 @@ CHECKS = [
           paths=('scripts/validate-trusted-network.sh', 'scripts/test-validate-trusted-network.sh')),
     Check('dev-bundle', 'build', (script('test-dev-bundle.sh'),),
           paths=('bundle-app.sh', 'install-helper.sh', 'uninstall-helper.sh', 'VERSION', 'LICENSE', 'NOTICE', 'Resources/',
-                 'scripts/test-dev-bundle.sh')),
+                 'scripts/package-release.sh', 'scripts/test-dev-bundle.sh')),
     Check('bundle-version-order', 'build', (('zsh', 'scripts/test-bundle-version-order.sh'),),
           paths=(*PACKAGE, 'bundle-app.sh', 'VERSION', 'scripts/test-bundle-version-order.sh'), built=True),
     Check('signing-identity', 'build', (script('test-create-signing-identity.sh'),),
           paths=('scripts/create-signing-identity.sh', 'scripts/test-create-signing-identity.sh')),
     Check('updater', 'build', (('zsh', 'scripts/test-updater-e2e.sh'),),
-          paths=(*PACKAGE, 'Sources/ConduitUpdater/', 'bundle-app.sh', 'scripts/test-updater-e2e.sh',
+          paths=(*UPDATER, 'bundle-app.sh', 'scripts/test-updater-e2e.sh',
                  'scripts/ed25519-keygen.swift'), built=True),
     Check('updater-signed', 'build', (('zsh', 'scripts/test-updater-e2e.sh', '--signed'),),
-          paths=(*PACKAGE, 'Sources/ConduitUpdater/', 'Resources/ConduitUpdater.entitlements', 'bundle-app.sh',
+          paths=(*UPDATER, 'Resources/ConduitUpdater.entitlements', 'bundle-app.sh',
                  'scripts/test-updater-e2e.sh', 'scripts/ed25519-keygen.swift'), built=True,
           ci_only='it adds a temporary keychain to your keychain search list while it runs'),
     Check('release-identity', 'build', (script('test-create-release-identity.sh'),),
           paths=('scripts/create-release-identity.sh', 'scripts/test-create-release-identity.sh',
-                 'scripts/ed25519-public.swift', 'scripts/ed25519-verify.swift')),
+                 'scripts/ed25519-keygen.swift', 'scripts/ed25519-public.swift', 'scripts/ed25519-verify.swift')),
 
     # tests: ConduitTests in parts. The last skips what the others select, so every test runs in exactly one of them.
     tests('tests-1', '--filter', PARTS[0]),

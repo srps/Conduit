@@ -44,7 +44,7 @@ The owner asked for CI that knows which modules a change touches, for the models
 
 ## Invariants and verification
 
-- `scripts/test-check.py`: what CI plans for each kind of change, that it runs everything when it cannot tell, that each test class runs in one part, and that nothing the unit tests link is excepted.
+- `scripts/test-check.py`: what CI plans for each kind of change, that it runs everything when it cannot tell, that each test class runs in one part, and that a check runs when any target it links changes, read from `Package.swift`.
 - `scripts/test-ci-verdict.py`: a job skipped without a plan that says so fails the verdict.
 - `scripts/test-model-drift.py`: which changes are stopped and which are let through.
 - What would disprove the design: `main` failing a check that the pull request skipped, more than rarely; or a model bug found to come from drift the check let through.
