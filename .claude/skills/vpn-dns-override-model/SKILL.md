@@ -12,7 +12,7 @@ Decision 0049, as revised in #330, makes the helper's relay resolver #1 on a ful
 It does if it changes the behaviour of any function in the coverage record below, or adds a path that publishes or removes Conduit's key, writes any VPN key, changes where the relay forwards, feeds the override policy, or orders a disarm against a split-DNS set update.
 
 ```sh
-python3 formal/vpn-detection/check.py --full-for 7199264
+python3 formal/vpn-detection/check.py --full-for bbaf9775
 ```
 
 prints `override` when covered code's file, the spec or this skill changed since the sync commit; `--changed REF` lists the files. `formal/vpn-detection/coverage.json` is the one list of covered code: whole files, or the functions the spec describes in a shared file.
@@ -25,9 +25,11 @@ prints `override` when covered code's file, the spec or this skill changed since
 python3 formal/vpn-detection/check.py --spec override --mutants
 ```
 
-That runs the five checks and every mutant at the default bounds (times in **Bounds**). `--full=override` runs the larger bounds; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0057; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
+That runs the six checks and every mutant at the default bounds (times in **Bounds**). `--full=override` runs the larger bounds; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0057; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
 
-CI runs it with tlx in the `vpn-model (override)` job of `.github/workflows/swift.yml`, in parallel with the detection spec's shards: pull requests and pushes check this spec's default tier. `vpn-model reference (override, <shard>)` runs the same tier, one job per shard (`rest`, `liveness`, `helper-faults`: the two slowest TLC checks of the full tier each run beside the rest, with the liveness mutants in `liveness` and every other mutant in `rest`; `check.py --matrix override --full` lists them), with `--engine both` when a pull request or push changes this spec's covered or model files, and `vpn-model platform (...)` runs it on macOS arm64 and Linux arm64. The full tier runs nightly on main when the spec's covered or model files changed since the last green nightly run, with the TLC reference beside it, when the workflow is started by hand, and in `release.yml` on a tag, where it gates the draft release with both engines compared. CI does not run it for a pull request, so run `--full=override` yourself when `check.py --full-for origin/main` names this spec.
+Decision 0067 selects this spec on pull requests and pushes that change `VPNDNSOverride.tla` or `check.py`. Run `--full=override --mutants` locally when `--full-for origin/main` names it. Scheduled runs use the last green nightly for that comparison. Manual and tag builds run both full tiers. See the [verification log](../../../formal/CHANGELOG.md) for the release checks and their bounds.
+
+The Swift workflow runs the selected override checks together on tlx. Its reference jobs split them across `rest`, `liveness` and `helper-faults`. Run `check.py --matrix override --full` to see the shards. The macOS arm64 and Linux arm64 platform jobs also compare the override spec at default bounds.
 
 Read every result with the `/statechart` skill: give it the spec and the config from `.out/<name>/`, and it shows a violation as its shortest path in plain words. Replay a path against the Swift, one step per action, in a publisher test over the fake session store and probe, a relay test, or a pm-sim scenario over `FakeMachine`.
 
@@ -103,7 +105,11 @@ On a four-core GitHub runner the nightly full-tier reference took TLC 111 s for 
 
 ## Coverage record
 
-Synced at 7199264 (origin/main at 0.7.0): since 50808a30 the kept Stop (8395495, 8a29485, c9bfbd1, fa381f0) is modelled as `dns = "kept"`, `RuntimeHost.swift`, `RuntimeHostLifecycle.swift` and `SystemDNSManager.swift` joined `OVERRIDE_COVERED`, and the relay's recheck fixes (420d7ac to f914a10) were checked and left `RecheckOver` and `LosesOn` as they were. Before that, synced at 50808a30, the combined design with the #330 review follow-ups (pending cleanup, bounded verification, the probe through the relay; then the sticky real-query failure, the deferred relay stop owned by the publisher, and the age gate with its watchdog; then the failure per half, the arm that reads the relay's counts, and the watchdog bound to the loop's steps). Move it forward only after you confirm, function by function, that the model still describes the code at the new commit.
+Reviewed through `bbaf9775` for 0.8.1. Compare every covered declaration before advancing the reference above.
+
+- A kept Stop remains disarmed with the relay serving (`dns = "kept"`). A later Start reconciles that relay. `AppTdRelay` describes the physical outcome. The Stop's permission to save the resulting value belongs to the Swift workflow. `RuntimeModuleIntentTests.testStopSaveClaimsAndReceiptsAgreeWithAdmissionOrderAcrossQuit` checks both owners and both values across Quit and counter exhaustion (#463, decision 0053).
+- `AppFollowOff` stops new arms even when the network observer still reads resolvers for trusted-network matching. The override consumes `followedReading`. Only a permitted pass can arm again. `RestartLeavesPass` checks that a DNS edit's rebind requests a fresh pass (#403).
+- Reporting a failed DNS repair (#398) changes the host's diagnostic state. It leaves `SystemDNSManager.clear`, relay ownership and the override's arm conditions unchanged.
 
 In #435, `ProxyOrchestrator.applyConfigChange` rejects duplicate enabled tunnel IDs before it publishes a configuration or restarts DNS. A rejected edit leaves the forwarder and the override unchanged. Accepted DNS edits still take `AppRestartBegin` and `AppRestartEnd` and request the same pass after the rebind.
 
