@@ -11,168 +11,14 @@ import ProxyKernel
 /// and a pull beyond the stream lane is refused as busy without ending its stream. No latency threshold is asserted, and nothing here is a
 /// resource or RSS claim.
 final class RuntimeServicePressureMetricsTests: XCTestCase {
-    private let frameLimits = try! ControlFrameLimits(maxFrameBytes: 64 * 1024)
-
-    /// How many calls of one kind were answered, and how many were refused as busy before they reached the owner.
-    final class Tally: @unchecked Sendable {
-        var answered = 0
-        var refused = 0
-    }
-
-    /// One measured row. Each count is what the transport did with the calls of one kind.
-    struct PressureRow {
-        let label: String
-        let ordinaryAttempted: Int
-        let ordinaryAnswered: Int
-        let streamHeld: Int
-        let stopModules: Int
-        let stopAnswered: Int
-        let statusAttempted: Int
-        let statusAnswered: Int
-
-        var line: String {
-            "PRESSURE \(label): streams held=\(streamHeld)"
-                + " | ordinary attempted=\(ordinaryAttempted) answered=\(ordinaryAnswered) refused=\(ordinaryAttempted - ordinaryAnswered)"
-                + " | stop modules answered=\(stopAnswered)/\(stopModules)"
-                + " | status attempted=\(statusAttempted) answered=\(statusAnswered) refused=\(statusAttempted - statusAnswered)"
-        }
-    }
-
-    @RuntimeActor private func encoded(_ id: Int, _ call: ControlRuntimeCall) throws -> Data {
-        try ControlRuntimeCodec.encodeFrame(
-            ControlRuntimeMessage(
-                correlation: RuntimeServiceFixtures.requestID(id),
-                body: .request(ControlRuntimeRequest(budget: try ControlWireBudget(1_000), call: call))
-            ),
-            limits: frameLimits
-        )
-    }
-
-    /// One caller call through the production transport, tallied when it resolves.
-    @RuntimeActor private func launch(
-        _ transport: RuntimeInMemoryTransport,
-        _ request: Data,
-        deadline: RuntimeDeadline,
-        tally: Tally
-    ) -> Task<Void, Never> {
-        let limits = frameLimits
-        return Task {
-            do {
-                _ = try await transport.exchange(request, limits: limits, deadline: deadline)
-                tally.answered += 1
-            } catch {
-                tally.refused += 1
-            }
-        }
-    }
-
-    /// Opens one live subscription through the production transport, and consumes its buffered baseline.
-    @RuntimeActor private func openStream(_ harness: RuntimeServiceHarness, _ transport: RuntimeInMemoryTransport, id: Int) async throws -> ControlRuntimeStream {
-        let frame = try ControlRuntimeCodec.encodeFrame(
-            ControlRuntimeMessage(
-                correlation: RuntimeServiceFixtures.requestID(id),
-                body: .request(ControlRuntimeRequest(budget: try ControlWireBudget(1_000), call: .subscribe(.live)))
-            ),
-            limits: frameLimits
-        )
-        let deadline = RuntimeDeadline.after(.seconds(60), from: harness.timing.now)
-        let limits = frameLimits
-        let stream = try await runCall(harness.scheduling) {
-            try await transport.openStream(frame, limits: limits, deadline: deadline)
-        }
-        _ = try await stream.next(deadline)
-        return stream
-    }
-
-    /// Parks one pull on each of `count` subscriptions. Each parked pull holds one stream-lane reservation, as a live stream does. The
-    /// pulls are queued first, so the test drains them once and then waits until every reservation is held.
-    @RuntimeActor private func parkStreamPulls(
-        _ harness: RuntimeServiceHarness,
-        _ transport: RuntimeInMemoryTransport,
-        count: Int
-    ) async throws -> [ControlRuntimeStream] {
-        let deadline = RuntimeDeadline.after(.seconds(60), from: harness.timing.now)
-        var streams: [ControlRuntimeStream] = []
-        for n in 0..<count {
-            streams.append(try await openStream(harness, transport, id: 600 + n))
-        }
-        for stream in streams {
-            _ = Task { try await stream.next(deadline) }
-        }
-        let queued = await awaitState { harness.scheduling.pendingCount == count }
-        XCTAssertTrue(queued, "each stream queued one pull")
-        harness.scheduling.drainAll()
-        let held = await awaitState { transport.lanes.inFlight(.stream) == count }
-        XCTAssertTrue(held, "each parked pull holds one stream-lane reservation")
-        return streams
-    }
-
-    /// Measures one row: the stream lane is either empty or full of parked pulls, then an ordinary flood, one Stop per module and status
-    /// reads run through the production transport. Each stage waits for the observable state it expects, with a bounded wait.
-    @RuntimeActor private func measure(_ label: String, streamPressure: Bool) async throws -> PressureRow {
-        let harness = try RuntimeServiceHarness(subscribers: 3)
-        let transport = harness.transport()
-        let deadline = RuntimeDeadline.after(.seconds(60), from: harness.timing.now)
-        let streamsHeld = streamPressure ? harness.limits.streamLaneCapacity : 0
-        _ = try await parkStreamPulls(harness, transport, count: streamsHeld)
-
-        let ordinaryAttempts = 6
-        let ordinary = Tally()
-        for n in 0..<ordinaryAttempts {
-            let request = try encoded(300 + n, .submit(try RuntimeServiceFixtures.request(300 + n, .testDNS)))
-            _ = launch(transport, request, deadline: deadline, tally: ordinary)
-        }
-        let ordinaryAdmitted = harness.limits.ordinaryLaneCapacity
-        let ordinaryRefused = await awaitState { ordinary.refused == ordinaryAttempts - ordinaryAdmitted }
-        XCTAssertTrue(ordinaryRefused, "the ordinary lane admits its own capacity")
-
-        let modules = ControlModule.allCases
-        let stops = Tally()
-        for (index, module) in modules.enumerated() {
-            let request = try encoded(400 + index, .submit(try RuntimeServiceFixtures.request(400 + index, .stop(module))))
-            _ = launch(transport, request, deadline: deadline, tally: stops)
-        }
-        let stopsReserved = await awaitState { modules.allSatisfy { transport.lanes.inFlight(.stop($0)) == 1 } }
-        XCTAssertTrue(stopsReserved, "every module's Stop reserves its own lane under the ordinary flood")
-
-        let statusAttempts = 4
-        let status = Tally()
-        for n in 0..<statusAttempts {
-            _ = launch(transport, try encoded(500 + n, .readSnapshot), deadline: deadline, tally: status)
-        }
-        let readFree = harness.limits.readLaneCapacity
-        let statusRefused = await awaitState { status.refused == statusAttempts - readFree }
-        XCTAssertTrue(statusRefused, "the read lane admits only its own free slots, whatever the stream lane holds")
-
-        harness.scheduling.drainAll()
-        let resolved = await awaitState {
-            ordinary.answered + ordinary.refused == ordinaryAttempts
-                && stops.answered == modules.count
-                && status.answered + status.refused == statusAttempts
-        }
-        XCTAssertTrue(resolved, "every call resolves once the owner drains")
-        let row = PressureRow(
-            label: label,
-            ordinaryAttempted: ordinaryAttempts,
-            ordinaryAnswered: ordinary.answered,
-            streamHeld: streamsHeld,
-            stopModules: modules.count,
-            stopAnswered: stops.answered,
-            statusAttempted: statusAttempts,
-            statusAnswered: status.answered
-        )
-        XCTAssertEqual(row.stopAnswered, modules.count, "a Stop for each module is answered despite the flood and the stream pressure")
-        XCTAssertEqual(row.ordinaryAnswered, ordinaryAdmitted, "the ordinary lane answers exactly its capacity")
-        XCTAssertEqual(row.statusAnswered, readFree, "a read is answered from the read lane's own free slots")
-        print(row.line)
-        return row
-    }
-
     /// Stop admission and status answers with an ordinary flood alone, and with the stream lane full of parked pulls. Full stream pressure
     /// does not change either answer, so the stream lane is independent of the read lane, the ordinary lane and each module's stop.
     @RuntimeActor func testStopAndStatusAnswersAreTheSameWithAFullStreamLane() async throws {
-        let flood = try await measure("ordinary-flood", streamPressure: false)
-        let streams = try await measure("ordinary-flood+stream-lane-full", streamPressure: true)
+        let limits = try RuntimeServiceFixtures.limits(subscribers: 3)
+        let flood = try await RuntimeServicePressure.measure("PRESSURE ordinary-flood", limits: limits, streamPressure: false, excessReads: 2)
+        let streams = try await RuntimeServicePressure.measure(
+            "PRESSURE ordinary-flood+stream-lane-full", limits: limits, streamPressure: true, excessReads: 2
+        )
         XCTAssertEqual(flood.stopAnswered, streams.stopAnswered, "Stop is independent of stream pressure")
         XCTAssertEqual(flood.statusAnswered, streams.statusAnswered, "status is independent of stream pressure")
     }
@@ -180,28 +26,58 @@ final class RuntimeServicePressureMetricsTests: XCTestCase {
     /// A pull beyond the stream lane is refused as `transportBusy`, which consumes nothing and ends no stream. The other subscriptions keep
     /// their parked pulls, and the refused subscription stays open.
     @RuntimeActor func testAPullBeyondTheStreamLaneIsBusyAndNonTerminal() async throws {
-        let harness = try RuntimeServiceHarness(subscribers: 3)
-        let transport = harness.transport()
-        _ = try await parkStreamPulls(harness, transport, count: harness.limits.streamLaneCapacity)
-        let extra = try await openStream(harness, transport, id: 700)
-        let deadline = RuntimeDeadline.after(.seconds(60), from: harness.timing.now)
-        guard transport.lanes.inFlight(.stream) == harness.limits.streamLaneCapacity else {
-            return XCTFail("the stream lane is full of parked pulls before the extra pull")
+        let limits = try RuntimeServiceFixtures.limits(subscribers: 3)
+        try await RuntimeServicePressure.run(limits: limits, parking: limits.streamLaneCapacity) { fixture in
+            let extra = try await fixture.openStream(700)
+            guard fixture.transport.lanes.inFlight(.stream) == limits.streamLaneCapacity else {
+                return XCTFail("the stream lane is full of parked pulls before the extra pull")
+            }
+            do {
+                _ = try await extra.next(fixture.deadline)
+                XCTFail("a pull beyond the stream lane must be refused")
+            } catch {
+                XCTAssertEqual(error as? RuntimeWaitEnd, .transportBusy)
+            }
+            XCTAssertEqual(fixture.harness.core.openSubscriberCount, 3, "a busy pull ends no subscription")
+            XCTAssertEqual(fixture.transport.lanes.inFlight(.stream), limits.streamLaneCapacity)
         }
+    }
+
+    @RuntimeActor func testRejectedStopAndInvalidSnapshotAreHostFailures() async throws {
+        try await RuntimeServicePressure.run(limits: RuntimeServiceFixtures.limits()) { fixture in
+            fixture.harness.owner.answer = { _, _ in .rejected(.hostStopping) }
+            fixture.harness.owner.snapshotValue = try RuntimeServiceFixtures.snapshot(incarnation: 2)
+            let calls = RuntimeServicePressure.Tally()
+            try fixture.launch(1, .submit(RuntimeServiceFixtures.request(1, .stop(.dns))), tally: calls)
+            try fixture.launch(2, .readSnapshot, tally: calls)
+            try await fixture.drain(rounds: 2, stage: "host refusals")
+            let resolved = await awaitState { calls.resolved == 2 }
+            XCTAssertTrue(resolved, "Both calls must reach the refusing host before checking the pressure metric (#511).")
+            XCTAssertEqual(calls.hostFailures.count, 2, "Count both the rejected admission and wire failure separately from busy lanes (#511).")
+            XCTAssertEqual(calls.answered, 0, "A decoded refusal must never inflate the pressure success count (#511).")
+            XCTAssertTrue(fixture.harness.owner.startedOperations.isEmpty, "A refused Stop cannot launch an effect (#511).")
+        }
+    }
+
+    @RuntimeActor func testThrowingAfterParkingAndLaunchingReleasesTheFixture() async throws {
+        enum Exit: Error { case afterLaunch }
+        weak var core: RuntimeServiceCore?
         do {
-            _ = try await extra.next(deadline)
-            XCTFail("a pull beyond the stream lane must be refused")
-        } catch {
-            XCTAssertEqual(error as? RuntimeWaitEnd, .transportBusy)
+            try await RuntimeServicePressure.run(limits: RuntimeServiceFixtures.limits(), parking: 2) { fixture in
+                core = fixture.harness.core
+                try fixture.launch(1, .readSnapshot, tally: RuntimeServicePressure.Tally())
+                throw Exit.afterLaunch
+            }
+        } catch Exit.afterLaunch {
+            XCTAssertNil(core, "A thrown setup must join its tasks and drain subscriber releases before leaving the fixture (#499).")
         }
-        XCTAssertEqual(harness.core.openSubscriberCount, 3, "a busy pull ends no subscription")
-        XCTAssertEqual(transport.lanes.inFlight(.stream), harness.limits.streamLaneCapacity)
     }
 
     /// The retained window and the held snapshot stay bounded under an event flood and a snapshot flood, and a Stop is admitted during both.
     /// The ingress holds its own bound, so a flood with no drain becomes one loss marker, and the window moves only by its ring bound.
     @RuntimeActor func testAnEventAndSnapshotFloodKeepsTheRetainedStateBoundedAndAStopAdmitted() async throws {
         let harness = try RuntimeServiceHarness()
+        defer { harness.finishOwnerHops() }
         for _ in 0..<40 {
             harness.core.ingest(ControlRuntimeEvent(timestamp: Date(timeIntervalSince1970: 1), kind: "proxy", event: "test.event"))
             harness.scheduling.drainAll()

@@ -254,6 +254,10 @@ final class RuntimeServiceReplayTests: XCTestCase {
         let client = try makeClient(harness, frame: try ControlFrameLimits(maxFrameBytes: 2048))
         let deadline = RuntimeDeadline.after(.seconds(5), from: harness.timing.now)
         let subscription = try await runCall(harness.scheduling) { try await client.subscribe(.live, deadline: deadline) }
+        defer {
+            subscription.cancel()
+            harness.finishOwnerHops()
+        }
         _ = try await subscription.next(deadline)
         harness.owner.settle(operation, with: try upstreamOutcome(harness, name: "probe", endpoint: "https://example.test"))
         let frame = try await runCall(harness.scheduling) { try await subscription.next(deadline) }
@@ -400,6 +404,10 @@ final class RuntimeServiceReplayTests: XCTestCase {
             from: try XCTUnwrap(ControlEventCursor(rawValue: 1))
         )
         let subscription = try await runCall(harness.scheduling) { try await client.subscribe(resume, deadline: deadline) }
+        defer {
+            subscription.cancel()
+            harness.finishOwnerHops()
+        }
         let first = try await subscription.next(deadline)
         guard case .baseline(let baseline) = first else {
             return XCTFail("the first frame is the baseline, got \(first.kind)")

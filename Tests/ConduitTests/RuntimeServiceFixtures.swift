@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import XCTest
 import NIOConcurrencyHelpers
 @testable import ConduitRuntime
 import ConduitShared
@@ -430,7 +431,7 @@ final class FakeCommandOwner: ControlCommandOwner {
         reports[operation] = report
         if completesSynchronously {
             report.settled(.failed(.effectFailed))
-            report.quiesced()
+            quiesce(operation)
         }
     }
 
@@ -447,8 +448,9 @@ final class FakeCommandOwner: ControlCommandOwner {
 
     /// Reports that an operation's physical work has ended. The owner reports it once, and a repeat is a second report.
     func quiesce(_ operation: ControlOperationID) {
+        guard let report = reports[operation] else { return }
         quiesced.insert(operation)
-        reports[operation]?.quiesced()
+        report.quiesced()
     }
 
     /// Launched effects whose quiescence the owner has not reported.
@@ -499,6 +501,18 @@ struct RuntimeServiceHarness {
             positionSeed: positionSeed,
             snapshotGenerationSeed: snapshotGenerationSeed
         )
+    }
+
+    /// Admitted launches deliberately hold the core strongly. Run them after the last observation, including on an early exit (#499).
+    func finishOwnerHops(file: StaticString = #filePath, line: UInt = #line) {
+        scheduling.drainAll()
+        if scheduling.pendingCount != 0 || core.parkedWaiterCount != 0 || core.openSubscriberCount != 0 {
+            XCTFail(
+                "Fixture still owns \(scheduling.pendingCount) hops, \(core.parkedWaiterCount) waits, \(core.openSubscriberCount) subscribers. "
+                    + "Cancel pulls and unregister subscriptions before the last drain so the manual queue releases the service (#499).",
+                file: file, line: line
+            )
+        }
     }
 
     /// A transport over this harness's service, with the same clock and hops.
