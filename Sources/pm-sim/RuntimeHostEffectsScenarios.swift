@@ -1937,8 +1937,28 @@ enum RuntimeHostEffectsScenario {
             check("no entry file outlives the tunnel or the Stop", machine.resolverFile(for: "corp.example") == nil)
             check("the reload reports its pass not current", seen.reload == .adopted(.reconcileAttempted(currentAtEnd: false)))
 
-            // The process quit ends the composed service before the root is released.
-            await host.shutdown()
+            // The same declared editor save that succeeds in the module exercise must be refused at the cutoff (#464).
+            let deadline = RuntimeDeadline.after(.seconds(30), from: .now)
+            let incarnation = try await clients.control.readSnapshot(deadline: deadline).stamp.incarnation
+            let observation = try await clients.editor.read(
+                requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
+                budget: try ControlWireBudget(1_000), deadline: deadline
+            )
+            guard case .observation(let observed) = observation, let baseline = observed.components.preferences.baseline else {
+                throw RuntimeClientError.unexpectedReply
+            }
+            let before = try PrivateConfigurationBridge.makeValues(from: observed).preferences
+            var late = before
+            late.showMenuBarIcon.toggle()
+            let save = ControlRequestID(rawValue: UUID())
+            let request = try PrivateConfigurationBridge.makePreferencesRequest(
+                preferences: late, requestID: save, incarnation: incarnation,
+                budget: try ControlWireBudget(1_000), preferencesBaseline: baseline
+            )
+            await host.shutdown(reservingFlushUntil: .now, flushing: try ControlQuitFlush(configuration: nil, preferences: save))
+            let admission = try await clients.editor.submitPreferences(requestID: save, deadline: deadline) { request }
+            check("the declared preferences save is refused at the Quit deadline", admission == .rejected(.hostStopping))
+            check("the expired flush leaves preferences unchanged", try AppPreferencesPersistence.load(in: environment) == before)
             let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
             check("the flag host settles before its root is released", settled == .settled)
             let flush = await host.flushEvents()
