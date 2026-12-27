@@ -580,7 +580,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
                     return channel.close().flatMap { channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
                 }
 
-                let decoder = ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes))
+                let decoder = ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil)
                 let encoder = HTTPResponseEncoder()
                 let handler = HTTPProxyHandler(
                     pool: pool,

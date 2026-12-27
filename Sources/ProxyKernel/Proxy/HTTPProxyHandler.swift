@@ -30,18 +30,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private let connectFailureLog: ConnectFailureLog
 
     private let configProvider: () -> ProxyConfig
-    private var requestHead: HTTPRequestHead?
-    private var requestBody = ByteBufferAllocator().buffer(capacity: 0)
-    private var requestSpool: SpooledHTTPRequestBody?
-    /// Set when the body crosses into the spool. The spool itself arrives
-    /// asynchronously, so chunks read before it exists must queue behind its
-    /// creation instead of starting a spool of their own.
-    private var spooling = false
-    /// Bytes accepted for this body so far, in memory or spooled or queued.
-    private var storedBodyBytes = 0
-    private var requestBodyWriteFuture: EventLoopFuture<Void>?
-    private var bodyTooLarge = false
-    private var bodyStorageError: Error?
+    private let bodyCollector: HTTPRequestBodyCollector
 
     init(
         pool: ConnectionPool,
@@ -58,10 +47,12 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void,
         onRequestCompleted: @Sendable @escaping (RequestOutcome, String?) -> Void,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
-        connectFailureLog: ConnectFailureLog? = nil
+        connectFailureLog: ConnectFailureLog? = nil,
+        spoolFactory: @escaping RequestBodySpoolFactory = HTTPRequestBodyCollector.defaultSpoolFactory
     ) {
         self.pool = pool
-        self.connectFailureLog = connectFailureLog ?? ConnectFailureLog(logger: logger, eventSink: eventSink)
+        let failureLog = connectFailureLog ?? ConnectFailureLog(logger: logger, eventSink: eventSink)
+        self.connectFailureLog = failureLog
         self.connectCoordinator = connectCoordinator
         self.logger = logger
         self.eventSink = eventSink
@@ -75,14 +66,30 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
         self.onRequestCompleted = onRequestCompleted
-    }
-
-    deinit {
-        requestSpool?.cleanup()
+        self.bodyCollector = HTTPRequestBodyCollector(
+            spoolFactory: spoolFactory,
+            onWriteFailure: { target, error, channel in
+                let wasActive = channel.isActive
+                failureLog.report(
+                    "request.body_spool_failed", level: .warning, target: target, error: error,
+                    message: "Could not store the request body for \(target) on disk (\(error.displayDescription)); closing the client connection."
+                )
+                if wasActive {
+                    onRequestCompleted(.failed(.local), nil)
+                }
+                channel.close(promise: nil)
+            },
+            onHousekeepingFailure: { failure in
+                failureLog.report(
+                    "request.body_spool_cleanup_failed", level: .warning, target: "request-body-spool",
+                    error: failure, message: failure.message
+                )
+            }
+        )
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        abandonRequestBodyStorage()
+        bodyCollector.cancelCurrentRequest()
         context.fireChannelInactive()
     }
 
@@ -90,16 +97,22 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let head):
-            requestHead = head
-            resetRequestBodyState()
-        case .body(var buffer):
-            appendRequestBody(&buffer, context: context)
+            bodyCollector.beginRequest(head: head)
+        case .body(let buffer):
+            let config = configProvider()
+            bodyCollector.appendBody(
+                buffer,
+                maxBufferedBytes: config.maxBufferedBodyBytes,
+                maxSpooledBytes: config.maxSpooledBodyBytes,
+                channel: context.channel,
+                eventLoop: context.eventLoop
+            )
         case .end:
-            guard let head = requestHead else { return }
+            guard var request = bodyCollector.takeCurrentRequest() else { return }
+            let head = request.head
             guard let target = HTTPRequestTarget.parse(head) else {
+                request.cancel()
                 writeError(status: .badRequest, message: "Invalid request target: \(SensitiveValueSanitizer.observableTarget(head.uri))", context: context)
-                requestHead = nil
-                resetRequestBodyState()
                 return
             }
             let targetHost = target.host
@@ -116,58 +129,80 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             // Only unconditional direct states bypass PAC/upstreams. VPN-connected
             // degraded states keep PAC policy active for split-DNS safety.
             let shouldEvaluatePAC = Self.shouldEvaluatePAC(isDirectMode: directModeBypass, forceProxy: forceProxy)
-            requestHead = nil
-            nonisolated(unsafe) let ctx = context
-            finalizeRequestBody(context: ctx).whenComplete { bodyResult in
-                guard ctx.channel.isActive else { return }
-                let completedBody: CompletedRequestBody
-                switch bodyResult {
-                case .success(let body):
-                    completedBody = body
-                case .failure(let error):
-                    // A write that failed was reported when it failed; what is
-                    // left is finalizing the spool (closing its file).
-                    if self.bodyStorageError == nil {
-                        let target = SensitiveValueSanitizer.observableTarget(head.uri)
+            let eventLoop = context.eventLoop
+            let channel = context.channel
+            let boundContext = context.loopBound
+            bodyCollector.finalize(request, eventLoop: eventLoop)
+                .hop(to: eventLoop)
+                .assumeIsolated()
+                .whenSuccess { outcome in
+                    let ctx = boundContext.value
+                    switch outcome {
+                    case .writeFailed:
+                        return
+                    case .finalizeFailed(let error):
+                        guard channel.isActive else { return }
+                        let observableTarget = SensitiveValueSanitizer.observableTarget(head.uri)
                         self.connectFailureLog.report(
-                            "request.body_spool_failed", level: .warning, target: target, error: error,
-                            message: "Could not finish storing the request body for \(target) on disk (\(error.displayDescription)); answering 500."
+                            "request.body_spool_failed", level: .warning, target: observableTarget, error: error,
+                            message: "Could not finish storing the request body for \(observableTarget) on disk (\(error.displayDescription)); answering 500."
                         )
-                    }
-                    self.onRequestCompleted(.failed(.local), nil)
-                    self.writeError(status: .internalServerError, message: "Request body could not be stored for replay.", context: ctx)
-                        .whenComplete { _ in ctx.close(promise: nil) }
-                    return
-                }
-
-                if completedBody.tooLarge {
-                    self.logger.log(.warning, "Request body for \(SensitiveValueSanitizer.observableTarget(head.uri)) exceeded spool limit; rejecting.", category: .proxy)
-                    self.onRequestCompleted(.failed(.local), nil)
-                    completedBody.body?.cleanup()
-                    self.writeError(status: .payloadTooLarge, message: "Request body exceeds configured spool limit.", context: ctx)
-                        .whenComplete { _ in ctx.close(promise: nil) }
-                    return
-                }
-
-            if shouldEvaluatePAC,
-               let engine = self.pacRoutingEngine,
-               let pacURL = target.pacURL {
-                // Design note: this proxy does not provide strict HTTP/1.1 pipelined
-                // response ordering. That was already true once a request entered
-                // async exchange/tunnel setup; async PAC only makes the routing step
-                // visibly async too. Modern clients do not pipeline, and supporting it
-                // correctly would require a per-client response serializer.
-                engine.decisionFuture(for: pacURL.absoluteString, host: targetHost, on: ctx.eventLoop)
-                    .whenComplete { result in
-                        guard ctx.channel.isActive else { return }
-                        let pacPlan = Self.pacPlan(
-                            for: result, config: currentConfig,
-                            directFallbackAllowed: self.directFallbackAllowedByCurrentMode(),
-                            host: targetHost, engine: engine
-                        )
+                        self.onRequestCompleted(.failed(.local), nil)
+                        self.writeError(status: .internalServerError, message: "Request body could not be stored for replay.", context: ctx)
+                            .whenComplete { _ in channel.close(promise: nil) }
+                        return
+                    case .tooLarge:
+                        guard channel.isActive else { return }
+                        self.logger.log(.warning, "Request body for \(SensitiveValueSanitizer.observableTarget(head.uri)) exceeded spool limit; rejecting.", category: .proxy)
+                        self.onRequestCompleted(.failed(.local), nil)
+                        self.writeError(status: .payloadTooLarge, message: "Request body exceeds configured spool limit.", context: ctx)
+                            .whenComplete { _ in channel.close(promise: nil) }
+                        return
+                    case .body(let completedBody):
+                        guard ctx.channel.isActive else {
+                            completedBody?.cleanup()
+                            return
+                        }
+                        if shouldEvaluatePAC,
+                           let engine = self.pacRoutingEngine,
+                           let pacURL = target.pacURL {
+                            // Design note: this proxy does not provide strict HTTP/1.1 pipelined
+                            // response ordering. That was already true once a request entered
+                            // async exchange/tunnel setup; async PAC only makes the routing step
+                            // visibly async too. Modern clients do not pipeline, and supporting it
+                            // correctly would require a per-client response serializer.
+                            engine.decisionFuture(for: pacURL.absoluteString, host: targetHost, on: eventLoop)
+                                .hop(to: eventLoop)
+                                .assumeIsolated()
+                                .whenComplete { result in
+                                    let ctx = boundContext.value
+                                    guard ctx.channel.isActive else {
+                                        completedBody?.cleanup()
+                                        return
+                                    }
+                                    let pacPlan = Self.pacPlan(
+                                        for: result, config: currentConfig,
+                                        directFallbackAllowed: self.directFallbackAllowedByCurrentMode(),
+                                        host: targetHost, engine: engine
+                                    )
+                                    self.routeCompletedRequest(
+                                        head: head,
+                                        body: completedBody,
+                                        target: target,
+                                        context: ctx,
+                                        currentConfig: currentConfig,
+                                        forceProxyPatterns: forceProxyPatterns,
+                                        forceProxy: forceProxy,
+                                        directModeBypass: directModeBypass,
+                                        directCause: directCause,
+                                        pacPlan: pacPlan
+                                    )
+                                }
+                            return
+                        }
                         self.routeCompletedRequest(
                             head: head,
-                            body: completedBody.body,
+                            body: completedBody,
                             target: target,
                             context: ctx,
                             currentConfig: currentConfig,
@@ -175,24 +210,10 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             forceProxy: forceProxy,
                             directModeBypass: directModeBypass,
                             directCause: directCause,
-                            pacPlan: pacPlan
+                            pacPlan: .noOpinion
                         )
                     }
-                return
-            }
-            self.routeCompletedRequest(
-                head: head,
-                body: completedBody.body,
-                target: target,
-                context: ctx,
-                currentConfig: currentConfig,
-                forceProxyPatterns: forceProxyPatterns,
-                forceProxy: forceProxy,
-                directModeBypass: directModeBypass,
-                directCause: directCause,
-                pacPlan: .noOpinion
-            )
-            }
+                }
         }
     }
 
@@ -240,160 +261,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             directCause: directCause,
             pacPlan: pacPlan
         )
-    }
-
-    private struct CompletedRequestBody {
-        var body: HTTPRequestBody?
-        var tooLarge: Bool
-    }
-
-    private func resetRequestBodyState() {
-        requestSpool?.cleanup()
-        requestSpool = nil
-        spooling = false
-        storedBodyBytes = 0
-        requestBodyWriteFuture = nil
-        requestBody.clear()
-        bodyTooLarge = false
-        bodyStorageError = nil
-    }
-
-    private func abandonRequestBodyStorage() {
-        requestBody.clear()
-        spooling = false
-        storedBodyBytes = 0
-        bodyTooLarge = false
-        bodyStorageError = nil
-        let pendingWrite = requestBodyWriteFuture
-        requestBodyWriteFuture = nil
-
-        guard let pendingWrite else {
-            requestSpool?.cleanup()
-            requestSpool = nil
-            return
-        }
-
-        pendingWrite.whenComplete { _ in
-            self.requestSpool?.cleanup()
-            self.requestSpool = nil
-        }
-    }
-
-    private func appendRequestBody(_ buffer: inout ByteBuffer, context: ChannelHandlerContext) {
-        // Body-state fields (requestBody/requestSpool/bodyTooLarge/…) are
-        // loop-confined by convention; the spool path threads them through
-        // future callbacks, so verify in debug builds.
-        context.eventLoop.assertInEventLoop()
-        guard buffer.readableBytes > 0, !bodyTooLarge else { return }
-
-        let readableBytes = buffer.readableBytes
-        let config = configProvider()
-        guard storedBodyBytes + readableBytes <= config.maxSpooledBodyBytes else {
-            bodyTooLarge = true
-            return
-        }
-        storedBodyBytes += readableBytes
-
-        if spooling {
-            // Chained after the spool's creation, so by the time this runs
-            // the spool is set, even when this chunk was read before it was.
-            // Deciding on `requestSpool` here instead started a second spool
-            // for a chunk read in the same batch as the one that crossed the
-            // threshold, and the body lost everything before it.
-            let chunk = buffer
-            chainBodyStorage(context: context) { eventLoop in
-                guard let spool = self.requestSpool else {
-                    return eventLoop.makeFailedFuture(RequestBodySpoolError.spoolMissing)
-                }
-                return spool.append(chunk, eventLoop: eventLoop)
-            }
-            return
-        }
-
-        if requestBody.readableBytes + readableBytes <= config.maxBufferedBodyBytes {
-            requestBody.writeBuffer(&buffer)
-            return
-        }
-
-        spooling = true
-        var initial = requestBody
-        initial.writeBuffer(&buffer)
-        let initialBody = initial
-        requestBody.clear()
-        // The spool keeps this reporter until it is cleaned up, so it
-        // captures the log, not `self`.
-        let failureLog = connectFailureLog
-        chainBodyStorage(context: context) { eventLoop in
-            SpooledHTTPRequestBody.create(initialBody: initialBody, eventLoop: eventLoop) { failure in
-                failureLog.report(
-                    "request.body_spool_cleanup_failed", level: .warning, target: "request-body-spool",
-                    error: failure, message: failure.message
-                )
-            }.map { spool in
-                self.requestSpool = spool
-            }
-        }
-    }
-
-    private func chainBodyStorage(
-        context: ChannelHandlerContext,
-        operation: @escaping @Sendable (EventLoop) -> EventLoopFuture<Void>
-    ) {
-        context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
-        // Taken now: a write can fail after `.end` has cleared `requestHead`.
-        let target = requestHead.map { SensitiveValueSanitizer.observableTarget($0.uri) } ?? "unknown"
-        nonisolated(unsafe) let ctx = context
-        let previous = requestBodyWriteFuture ?? ctx.eventLoop.makeSucceededVoidFuture()
-        let chained = previous.flatMap {
-            operation(ctx.eventLoop)
-        }
-        requestBodyWriteFuture = chained
-        chained.whenComplete { result in
-            ctx.eventLoop.assertInEventLoop()
-            switch result {
-            case .success:
-                if ctx.channel.isActive {
-                    ctx.channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
-                }
-            case .failure(let error):
-                // Every write queued behind a failed one fails the same
-                // way; the body's first failure is the one to report.
-                guard self.bodyStorageError == nil else { return }
-                self.bodyStorageError = error
-                self.connectFailureLog.report(
-                    "request.body_spool_failed", level: .warning, target: target, error: error,
-                    message: "Could not store the request body for \(target) on disk (\(error.displayDescription)); closing the client connection."
-                )
-                ctx.close(promise: nil)
-            }
-        }
-    }
-
-    private func finalizeRequestBody(context: ChannelHandlerContext) -> EventLoopFuture<CompletedRequestBody> {
-        nonisolated(unsafe) let ctx = context
-        let pending = requestBodyWriteFuture ?? ctx.eventLoop.makeSucceededVoidFuture()
-        return pending.flatMap {
-            ctx.eventLoop.assertInEventLoop()
-            if let error = self.bodyStorageError {
-                return ctx.eventLoop.makeFailedFuture(error)
-            }
-            if self.bodyTooLarge {
-                let body = self.requestSpool.map { HTTPRequestBody.spooled($0) }
-                self.requestSpool = nil
-                self.requestBody.clear()
-                return ctx.eventLoop.makeSucceededFuture(CompletedRequestBody(body: body, tooLarge: true))
-            }
-            if let spool = self.requestSpool {
-                self.requestSpool = nil
-                self.requestBody.clear()
-                return spool.finalize(eventLoop: ctx.eventLoop).map {
-                    CompletedRequestBody(body: $0, tooLarge: false)
-                }
-            }
-            let body = self.requestBody.readableBytes > 0 ? HTTPRequestBody.memory(self.requestBody) : nil
-            self.requestBody.clear()
-            return ctx.eventLoop.makeSucceededFuture(CompletedRequestBody(body: body, tooLarge: false))
-        }
     }
 
     /// Strict mode sent this request to the upstream, and the upstream path
@@ -826,7 +693,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             channelInitializer: { channel in
                 do {
                     try channel.pipeline.syncOperations.addHandler(HTTPRequestEncoder())
-                    try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)))
+                    try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil))
                     return channel.eventLoop.makeSucceededVoidFuture()
                 } catch {
                     return channel.eventLoop.makeFailedFuture(error)
@@ -943,7 +810,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     try channel.pipeline.syncOperations.addHandler(
                         HTTPRequestEncoder(), name: UpgradePipelineNames.upstreamEncoder)
                     try channel.pipeline.syncOperations.addHandler(
-                        ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)),
+                        ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil),
                         name: UpgradePipelineNames.upstreamDecoder)
                     return channel.eventLoop.makeSucceededVoidFuture()
                 } catch {

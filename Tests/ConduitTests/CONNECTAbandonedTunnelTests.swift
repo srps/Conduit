@@ -43,7 +43,7 @@ final class CONNECTAbandonedTunnelTests: XCTestCase {
                 channel.closeFuture.whenComplete { _ in clientsGone.withLockedValue { $0 += 1 } }
                 do {
                     let sync = channel.pipeline.syncOperations
-                    try sync.addHandler(ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)), name: ProxyPipelineNames.serverDecoder)
+                    try sync.addHandler(ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes), maximumBufferSize: nil), name: ProxyPipelineNames.serverDecoder)
                     try sync.addHandler(HTTPResponseEncoder(), name: ProxyPipelineNames.serverEncoder)
                     try sync.addHandler(HTTPExpectContinueHandler(), name: ProxyPipelineNames.serverExpectContinue)
                     try sync.addHandler(handler, name: ProxyPipelineNames.serverHandler)
