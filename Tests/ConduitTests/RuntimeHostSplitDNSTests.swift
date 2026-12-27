@@ -242,14 +242,14 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     @RuntimeActor func testAfterAWakeNoNameGoesToTheNetworkBeforeTheWakesReadingLandsAndTrustReturnsWhenItMatches() async throws {
         let running = try await startTrustedOfficeAfterWake()
         let port = running.port
-        let lookup = Task { try await SplitDNSProbe.resolve("www.example.com", port: port) }
+        async let lookup = SplitDNSProbe.resolve("www.example.com", port: port)
         try await waitForAWaitingLookup(running)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(running.network.totalQueries, 0, "no query reaches the network's server before its fresh reading")
         XCTAssertEqual(running.doh.requestCount(), 0, "the lookup waits rather than going on untrusted")
 
         running.harness.pushedResolvers.completeHeldRead(nil)
-        let answer = try await lookup.value
+        let answer = try await lookup
         await running.host.deliveries.drain()
 
         XCTAssertEqual(answer, networkIP, "the unchanged reading keeps the match, so the office is asked first")
@@ -264,13 +264,13 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     @RuntimeActor func testAfterAWakeOnAnotherNetworkTheOldNetworksServerIsNeverAsked() async throws {
         let running = try await startTrustedOfficeAfterWake()
         let port = running.port
-        let lookup = Task { try await SplitDNSProbe.resolve("www.example.com", port: port) }
+        async let lookup = SplitDNSProbe.resolve("www.example.com", port: port)
         try await waitForAWaitingLookup(running)
 
         running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(network: NetworkResolver(
             serviceID: "wifi", interface: "en0", servers: ["198.51.100.1"], domains: []
         )))
-        let answer = try await lookup.value
+        let answer = try await lookup
         await running.host.deliveries.drain()
 
         XCTAssertEqual(answer, publicIP, "untrusted, the public name took DoH")
@@ -328,13 +328,13 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     /// When the 0049 pass holds the ending reading's set, the hold stays until that pass applies the set, so a released
     /// lookup never routes on the table from before the reading.
     @RuntimeActor func testAHoldEndedByAReadingWhoseSetThe0049PassHoldsOpensOnlyOnceThatSetIsApplied() async throws {
-        let running = try await startTrustedOfficeAfterWake(trustHoldWait: .seconds(30)) {
+        let running = try await startTrustedOfficeAfterWake {
             $0.upstreams[0].host = "proxy.corp.example"
         }
         await running.report(.connected, live: ["utun6"])
         running.host.vpnDNSOverrideRunning = true
         let port = running.port
-        let lookup = Task { try await SplitDNSProbe.resolve("proxy.corp.example", port: port) }
+        async let lookup = SplitDNSProbe.resolve("proxy.corp.example", port: port)
         try await waitForAWaitingLookup(running)
 
         running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
@@ -345,7 +345,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
 
         running.host.vpnDNSOverrideRunning = false
         await running.host.runVPNDNSOverride(pollStatus: false)
-        let answer = try await lookup.value
+        let answer = try await lookup
 
         XCTAssertNil(running.host.vpnDNSOverrideHeldSet)
         XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
@@ -359,11 +359,11 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     @RuntimeActor private func resolveWhileTheEndingReadingPushes(_ name: String, _ running: Running) async throws -> String? {
         await running.report(.connected, live: ["utun6"])
         let port = running.port
-        let lookup = Task { try await SplitDNSProbe.resolve(name, port: port) }
+        async let lookup = SplitDNSProbe.resolve(name, port: port)
         try await waitForAWaitingLookup(running)
 
         running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
-        let answer = try await lookup.value
+        let answer = try await lookup
         await running.host.deliveries.drain()
         return answer
     }
@@ -376,8 +376,10 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
     }
 
     /// A host trusted by the office network with trust-first-after-wake on, just woken, the wake's reading held.
+    /// Give the test time to submit the lookup and release the reading even on a busy runner. The expiry test supplies
+    /// its own short deadline. The production two-second hold can expire before a delayed lookup reaches it (#505).
     @RuntimeActor private func startTrustedOfficeAfterWake(
-        trustHoldWait: TimeAmount? = nil, configure: (inout ProxyConfig) -> Void = { _ in }
+        trustHoldWait: TimeAmount = .seconds(30), configure: (inout ProxyConfig) -> Void = { _ in }
     ) async throws -> Running {
         let running = try await start(primed: PushedResolverReading(network: office), trustHoldWait: trustHoldWait) {
             $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: ["192.0.2.1"], domains: ["corp.example"])]
