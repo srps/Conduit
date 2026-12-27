@@ -1,56 +1,62 @@
-Download the **arm64** disk image. Conduit runs on Apple Silicon Macs (M1 or
-later) with macOS 26 or later; Intel Macs are no longer supported.
+## Install Conduit
 
-Open the `.dmg`, drag **Conduit.app** into **Applications**, and launch it from
-Applications. The `.zip` contains the same app if you prefer an archive.
-No Xcode, Swift installation, or local bundling is required.
+Use an Apple Silicon Mac with macOS 26 or later. No Xcode or Swift installation
+is needed. If Conduit is already serving your Mac, use **Check for Updates…**
+in its menu. See [update compatibility](#update-compatibility-and-limits)
+before replacing an older copy by hand.
 
-These packages are signed with Conduit's self-signed release certificate
-([release signing](release-signing.md)) and are not notarized. If macOS blocks
-the first launch, go to **System Settings → Privacy & Security → Open Anyway**.
-The privileged helper is not installed by dragging the app. Helper v5 is required
-for **Manage macOS proxy settings** and **Manage system DNS**. Install or reinstall
-it from Conduit's Settings before using those integrations. Other functionality
-can run without the helper.
+1. Download `Conduit-<version>-macOS26-arm64.dmg`. The ZIP contains the same app.
+   To verify either download, get the matching `.sha256` file and follow the
+   [checksum instructions](https://github.com/srps/Conduit/blob/main/docs/quick-start.md#verify-a-download).
+2. Open the disk image and drag **Conduit.app** into **Applications**.
+3. Launch Conduit from Applications. If macOS blocks it, open **System Settings >
+   Privacy & Security** and choose **Open Anyway**. Published packages carry
+   [Conduit's self-signed release certificate](https://github.com/srps/Conduit/blob/main/docs/release-signing.md)
+   and are not notarized.
+4. Follow **Set Up Conduit**. See the [quick start](https://github.com/srps/Conduit/blob/main/docs/quick-start.md)
+   for sign-in, port conflicts and a test request.
 
-The helper installer is also included in the downloaded app. If an old helper
-refuses the app because its caller-signing pin does not accept this build, use
-this explicit administrator installation after copying the app to Applications:
+## Privileged helper
+
+The app can serve a local proxy without the helper. **Manage macOS proxy
+settings** and **Manage system DNS** require helper v5. Dragging the app to
+Applications updates only the app. In **Settings > General**, choose
+**Install Helper** for a new installation, **Update Helper** for an
+outdated service or **Reinstall Helper** if the service refuses the new
+app. Reinstalling also replaces the helper binary when its protocol
+version stays the same.
+
+If an old helper refuses the new app because of its signing pin, an
+administrator can also run the installer bundled in the installed app.
 
 ```sh
 sudo /Applications/Conduit.app/Contents/Resources/install-helper.sh --source installed
 ```
 
-Both ways of installing the helper enforce caller identity: the command above
-and **Install Helper** in Settings, which runs the same bundled installer for
-the app it is running from. Either pins the release certificate, so later
-releases keep working without reinstalling the helper. A helper pinned to a
-locally signed build refuses this app until it is reinstalled once; Settings
-then offers **Reinstall Helper** and shows the new pin. Locally signed builds
-stay admitted beside releases, because the pin includes the release
-certificate too. The app does not have to be in Applications: the pin names
-certificates and bundle identifiers, not a path.
-
-From 0.5, Conduit updates itself: **Check for Updates…** in the Conduit menu
-or the menu bar popover, or turn on **Check for updates automatically** in
-General → Updates. Each update is verified against Conduit's update key before
-it is unpacked, and nothing installs until you choose to. Installing quits
-Conduit, which restores your proxy and DNS settings, then relaunches the new
-version. macOS may ask you to approve the updated app once, as on first launch.
-Releases before 0.5 cannot update themselves; install 0.5 by hand.
+The bundled installer and the Settings button use the same policy. The pin
+identifies certificates and bundle identifiers, so moving the app does not
+change who is admitted. A helper pinned only to a local build can refuse a
+release until reinstalled. Once the release certificate is pinned, later
+releases signed with it remain admitted.
 
 After installing the helper, Conduit retries failed managed proxy application
 when it detects helper availability or receives a VPN/path report. The macOS PAC
 URL should point at Conduit's **Currently serving** local PAC URL when adaptive
 local PAC is enabled.
 
-For rollback, stop Conduit and allow proxy/DNS restoration to complete before
-installing an older app. Keep the recovery journal when troubleshooting; older
-clients do not understand location-scoped records.
+## Updates and rollback
 
-SHA-256 checksum files are included for both the ZIP and disk image.
+Use **Check for Updates…** in the Conduit menu or menu bar popover.
+**General > Updates** also offers automatic checks. You choose when to
+install. Installing quits the app, restores the proxy and DNS settings it
+managed and relaunches the new version. Versions before 0.5 need a manual
+install.
 
-## Update compatibility and limits (0.5.3 onward)
+For a manual replacement or rollback, quit Conduit and let it restore the
+network settings first. Keep the configuration and recovery journal. Older
+clients may not understand location-scoped records.
+
+## Update compatibility and limits
 
 Choosing Install first downloads and authenticates a preflight copy of the
 candidate. It verifies the actual bundle identifier/version, arm64 executable,
@@ -75,19 +81,14 @@ callbacks can exceed a byte ceiling by one callback's data before cancellation.
 Sparkle independently downloads and authenticates the same signed archive;
 Conduit uses public APIs and does not depend on Sparkle's private staging paths.
 
-The updater in 0.5.2 cannot retroactively run this new preflight. The first
-0.5.2→0.5.3 update therefore uses the existing Sparkle flow. A later update
-started from 0.5.3 gains the checks; candidates without the early-worker
-capability are refused rather than launched as an app during preflight.
+These checks run in the updater shipped with 0.5.3 and later. An update
+started from 0.5.2 still uses that version's Sparkle flow.
 
-After preflight passes, Sparkle owns replacement/relaunch. A late disk failure,
-helper-policy change or new Gatekeeper block can still occur. Before retrying,
-check the installed bundle version and `lifecycle.version_changed`; do not assume
-a downloaded archive means the update installed. If relaunch/startup fails,
-proxy/DNS termination cleanup should have restored previous settings. Preserve
-the recovery journal and configuration, launch the verified installed bundle
-manually, and review readiness before enabling integrations. If replacement
-failed, manually reinstall the last known working signed archive. Durable-state
-rollback across future migrations is not promised; 0.5.3 introduces no config or
-journal migration. Actual power-loss/relaunch/Gatekeeper/managed-Mac outcomes and
-macOS 26/27 coverage must be recorded during installed validation.
+After preflight passes, Sparkle replaces and relaunches the app. Disk
+errors, a changed helper policy or Gatekeeper can still interrupt the update.
+Before retrying, check the installed version and `lifecycle.version_changed`.
+If relaunch fails, preserve the recovery journal and configuration. Launch
+the installed bundle manually and check that the proxy and DNS are ready
+before enabling integrations. If replacement failed, reinstall the last
+known working signed archive. Check the older version's support for your
+saved configuration and journal before rolling back.

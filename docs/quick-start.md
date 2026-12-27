@@ -6,8 +6,21 @@ If you build Conduit from source, see [Getting started](getting-started.md) inst
 
 ## 1. Install
 
-1. Download the arm64 `.dmg` from [Releases](https://github.com/srps/Conduit/releases/latest). With Homebrew, run `brew install --cask srps/tap/conduit` instead and go to step 2.
-2. Open the `.dmg` and drag **Conduit** into **Applications**.
+With Homebrew, run `brew install --cask srps/tap/conduit` and go to step 2.
+
+For a manual install, download the arm64 `.dmg` from [Releases](https://github.com/srps/Conduit/releases/latest). You can [check the download](#verify-a-download) before opening it. Then open the disk image and drag **Conduit** into **Applications**.
+
+### Verify a download
+
+If you want to check the disk image before opening it, download the `.sha256` file from the same release. Put both files in Downloads. In Terminal, replace `<version>` with the release number without the leading `v`.
+
+```sh
+cd "$HOME/Downloads"
+base='Conduit-<version>-macOS26-arm64'
+test -f "$base.dmg" && shasum -a 256 --check --ignore-missing "$base.sha256"
+```
+
+Look for `OK` next to the exact disk image name. The checksum file lists both the ZIP and the disk image. The command skips the ZIP if you only downloaded the image.
 
 ## 2. Open Conduit the first time
 
@@ -18,7 +31,7 @@ Conduit's releases are signed but not notarized, so macOS asks once. [Release si
 
 ## 3. Follow the setup
 
-Conduit opens **Set Up Conduit** when it has no proxy configured. To open it again later, click the Conduit icon in the menu bar and choose **Set Up Conduit…**.
+On first launch, Conduit opens **Set Up Conduit** if it has no enabled upstream and no PAC URL. To open it again later, click the Conduit icon in the menu bar and choose **Set Up Conduit…**.
 
 1. **Start.** Choose **Import a Configuration File…** if a colleague gave you a Conduit file, or **Set Up Manually**.
 2. **Your organization's proxy.** Enter the proxy's host and port. A local proxy helper usually lists it as its parent or upstream proxy in its configuration file. If your organization gives you a PAC file instead, choose **PAC file** and enter its address.
@@ -47,16 +60,16 @@ Conduit opens **Set Up Conduit** when it has no proxy configured. To open it aga
 
 ## Do you need the privileged helper?
 
-Not for the usual switch. If your apps already use `127.0.0.1:3128`, Conduit needs no helper: it serves that address on its own.
+If your apps already use `127.0.0.1:3128`, Conduit can serve that address without a helper.
 
-The helper is a small system service that changes network settings for Conduit. These features need it:
+The helper is a small system service for these network settings.
 
 - **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
 - **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
 - **Manage /etc/resolver split DNS**.
 - **DNS Intercept + Transparent Proxy**, and names for tunnels.
 
-To install it, open Conduit's **Settings > General** and click **Install Helper**. macOS asks for an administrator password once. To remove it, click **Uninstall Helper** in the same place.
+Open **Settings > General** and click **Install Helper**. macOS asks for an administrator password. If the helper is outdated, choose **Update Helper**. If it refuses the new app, choose **Reinstall Helper**. To remove it, click **Uninstall Helper** in the same place. See [release installation](release-installation.md#privileged-helper) for compatibility and recovery.
 
 ## Switching from another local proxy on port 3128
 
