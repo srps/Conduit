@@ -29,7 +29,7 @@ final class RuntimeEditorSession {
     /// How long one exchange, its admission lookup or its settlement read may take. Not the quit's budget.
     nonisolated static let exchangeBudget: Duration = .seconds(30)
     /// Refusals that recorded nothing (a stale revision, a full queue, a busy transport) in a row before a group is left for the next
-    /// explicit trigger. Each retry waits for a new snapshot.
+    /// explicit trigger. Each retry needs a snapshot newer than the refused attempt.
     static let staleRetryLimit = 3
 
     private let control: any RuntimeClient
@@ -49,6 +49,8 @@ final class RuntimeEditorSession {
     private var staleRetries: [RuntimeEditorLedger.Group: Int] = [:]
     /// Groups the host recorded nothing for, tried again when the next snapshot arrives.
     private var retryOnSnapshot: Set<RuntimeEditorLedger.Group> = []
+    /// A snapshot arrived since the operation in flight read its revisions. If that operation is refused, no later snapshot may come.
+    private var snapshotSinceFrozen = false
     private var drive: Task<Void, Never>?
     /// The operation a kick chose whose task has not run yet.
     private var starting: Operation?
@@ -102,8 +104,10 @@ final class RuntimeEditorSession {
         return true
     }
 
-    /// A snapshot arrived: a save refused for a stale revision may be tried once more under the new one.
+    /// A snapshot arrived: a save refused for a stale revision may be tried once more under the new one, and so may the one in flight if
+    /// it is refused.
     func revisionsMayHaveMoved() {
+        snapshotSinceFrozen = true
         guard !retryOnSnapshot.isEmpty else { return }
         wanted.formUnion(retryOnSnapshot)
         retryOnSnapshot = []
@@ -198,6 +202,7 @@ final class RuntimeEditorSession {
     }
 
     private func run(_ operation: Operation) async {
+        snapshotSinceFrozen = false
         switch operation {
         case .launchAtLogin(let enabled):
             await runLaunchAtLogin(enabled)
@@ -366,11 +371,12 @@ final class RuntimeEditorSession {
         case .notAdmitted(let code):
             ledger.notAdmitted(submission.requestID)
             if let group, code == .staleRevision || code == .queueFull || code == nil {
-                // The host recorded nothing. The draft stays wanted until the next snapshot, a bounded number of times in a row.
+                // The host recorded nothing. The draft goes again under a snapshot newer than this attempt, now if one already arrived,
+                // a bounded number of times in a row.
                 let tries = staleRetries[group, default: 0] + 1
                 if tries <= Self.staleRetryLimit {
                     staleRetries[group] = tries
-                    retryOnSnapshot.insert(group)
+                    if snapshotSinceFrozen { wanted.insert(group) } else { retryOnSnapshot.insert(group) }
                 } else {
                     staleRetries[group] = nil
                 }

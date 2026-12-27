@@ -915,6 +915,122 @@ final class RuntimeEditorSessionChainTests: XCTestCase {
         }
     }
 
+    /// A save refused for a stale revision goes again once the app has a newer snapshot, on either side of the refusal: the host publishes
+    /// nothing more while it is idle, so a snapshot that arrived while the save was out is the only trigger there will be.
+    func testASaveRefusedForAStaleRevisionGoesAgainWhicheverSideOfTheRefusalTheSnapshotArrives() async throws {
+        for snapshotFirst in [true, false] {
+            let context = "snapshotFirst=\(snapshotFirst)"
+            let harness = try await makeInteractiveHarness(platform: PlatformIntegrationConfig(), dnsForwarderEnabled: false)
+            self.harness = harness
+            let (control, transport) = try await Self.compose(harness)
+            let held = HeldPrivateTransport(inner: transport)
+            defer { held.release() }
+            let snapshot = try await control.readSnapshot(deadline: deadline())
+            let incarnation = snapshot.stamp.incarnation
+            let observed = try XCTUnwrap(snapshot.stamp.modules).tunnels
+            var revision = observed
+            var ends: [String] = []
+            let (session, drafts, observer) = try await makeSession(
+                control: control, transport: held, incarnation: incarnation, tunnels: { revision }, ends: { ends.append($0) }
+            )
+            let edited = drafts.config.health.checkInterval + 7
+            drafts.config.health.checkInterval = edited
+            session.edited(.configuration)
+            held.arm(.beforeSend)
+            session.save(.configuration)
+            await held.waitUntilHeld()
+
+            guard case .accepted(let stop) = try await control.submit(
+                .stop(.tunnels), requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation, deadline: deadline()
+            ) else { return XCTFail("the Stop was admitted, \(context)") }
+            _ = await observer.settlement(of: stop)
+            let moved = try await control.readSnapshot(deadline: deadline())
+            revision = try XCTUnwrap(moved.stamp.modules).tunnels
+            XCTAssertNotEqual(revision, observed, "the Stop moved the revision the held save names, \(context)")
+            if snapshotFirst { session.revisionsMayHaveMoved() }
+
+            held.release()
+            await session.settle()
+            if !snapshotFirst {
+                XCTAssertEqual(ends, ["stale_revision"], "with no newer snapshot the refused save waits for one")
+                session.revisionsMayHaveMoved()
+                await session.settle()
+            }
+            XCTAssertEqual(ends, ["stale_revision", "settled"], "the refused save went again once, \(context)")
+            XCTAssertEqual(
+                try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false).health.checkInterval, edited, context
+            )
+            XCTAssertFalse(session.ledger.isDirty(.configuration), context)
+            observer.stop()
+            self.observer = nil
+            await harness.tearDown()
+            self.harness = nil
+        }
+    }
+
+    /// A snapshot during every attempt does not lift the bound: a save the host keeps refusing stops after its retries.
+    func testASaveTheHostKeepsRefusingStopsAtTheRetryLimitThoughASnapshotArrivesDuringEachAttempt() async throws {
+        let harness = try await makeInteractiveHarness(platform: PlatformIntegrationConfig(), dnsForwarderEnabled: false)
+        self.harness = harness
+        let (control, transport) = try await Self.compose(harness)
+        let snapshot = try await control.readSnapshot(deadline: deadline())
+        let current = try XCTUnwrap(snapshot.stamp.modules).tunnels
+        let never = try XCTUnwrap(ControlLifecycleRevision(rawValue: current.rawValue + 100))
+        var ends: [String] = []
+        var onSubmitted: () -> Void = {}
+        let (session, drafts, observer) = try await makeSession(
+            control: control, transport: transport, incarnation: snapshot.stamp.incarnation, tunnels: { never },
+            submitted: { onSubmitted() }, ends: { ends.append($0) }
+        )
+        onSubmitted = { [weak session] in session?.revisionsMayHaveMoved() }
+        drafts.config.health.checkInterval += 7
+        session.edited(.configuration)
+        session.save(.configuration)
+        await session.settle()
+        XCTAssertEqual(ends, Array(repeating: "stale_revision", count: 1 + RuntimeEditorSession.staleRetryLimit))
+        XCTAssertTrue(session.ledger.isDirty(.configuration), "the draft is kept for the next explicit save")
+        observer.stop()
+    }
+
+    /// A session over `transport` whose saves apply to the tunnels at the revision `tunnels` names. `ends` gets how each attempt ended.
+    private func makeSession(
+        control: any RuntimeClient, transport: any PrivateEditorTransport, incarnation: ControlHostIncarnation,
+        tunnels: @escaping () -> ControlLifecycleRevision, submitted: @escaping () -> Void = {}, ends: @escaping (String) -> Void
+    ) async throws -> (RuntimeEditorSession, Drafts, RuntimeObserver) {
+        let editor = PrivateEditorClient(transport: transport)
+        let reading = deadline()
+        guard case .observation(let observation) = try await editor.read(
+            requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: incarnation,
+            budget: try reading.wireBudget(at: .now, cappedAt: .seconds(30)), deadline: reading
+        ) else { throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "the editor read no observation"]) }
+        let drafts = Drafts(try PrivateConfigurationBridge.makeValues(from: observation))
+        let observer = RuntimeObserver(
+            control: control, presentation: RuntimePresentationAdapter(), incarnation: incarnation,
+            rowBudget: ControlRowBudget(maxRows: 10, maxBytes: 1_024)
+        )
+        self.observer = observer
+        observer.start()
+        let session = RuntimeEditorSession(
+            control: control, editor: editor, observer: observer, incarnation: incarnation,
+            ledger: RuntimeEditorLedger(
+                observation: observation, config: drafts.config, platform: drafts.platform, preferences: drafts.preferences
+            ),
+            drafts: { (drafts.config, drafts.platform, drafts.preferences) },
+            moduleIntents: { _ in
+                PrivateModuleSlots(proxy: .saveOnly, dns: .saveOnly, tunnels: .applyWhileRunning(ifLifecycleRevision: tunnels()))
+            },
+            report: { report in
+                switch report {
+                case .submitted: submitted()
+                case .settled: ends("settled")
+                case .notAdmitted(_, let code): ends(code?.rawValue ?? "not_sent")
+                default: ends("\(report)")
+                }
+            }
+        )
+        return (session, drafts, observer)
+    }
+
     /// The session's operation in flight outlives the app that owns the drafts, whose closures hold it weakly as `AppState.connect`'s do.
     /// The save frozen before the app went is still sent and settled as frozen. A later trigger then reads no draft and makes none up,
     /// asks for no module intent, sends nothing, and closes the session, so no write starts after it.
