@@ -212,18 +212,6 @@ package enum MenuBarPresentation {
         }
     }
 
-    /// Whether restart should call the stop path before calling start. A failed
-    /// runtime still gets stopped first so stale listeners, errors, and
-    /// platform side effects are cleared before the new start attempt.
-    package static func shouldStopBeforeRestart(for state: ProxyConnectionState) -> Bool {
-        switch state {
-        case .running, .degraded, .recovering, .failed:
-            return true
-        case .starting, .stopped:
-            return false
-        }
-    }
-
     // MARK: - Formatting
 
     package static func endpoint(host: String?, port: Int?) -> String {

@@ -26,7 +26,6 @@ final class AppState: ObservableObject {
         case ready
         /// The configuration could not be opened. Nothing was overwritten, and only a restart after a repair opens it.
         case refused
-        /// The quit has begun.
         case quitting
     }
 
@@ -191,16 +190,13 @@ final class AppState: ObservableObject {
         opening = Task { @MainActor [weak self] in await self?.open() }
     }
 
-    /// Whether the controls may act now.
     var controlsEnabled: Bool { phase == .ready && runtime.isLive }
 
-    /// Whether an edit has not been saved yet.
     var hasUnsavedEdit: Bool {
         guard let editor else { return false }
         return editor.ledger.isDirty(.configuration) || editor.ledger.isDirty(.preferences)
     }
 
-    /// Where file logging appends when it is on.
     var logFileURL: URL { stateSession.environment.logFile }
 
     // MARK: - Opening

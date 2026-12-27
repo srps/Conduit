@@ -194,8 +194,7 @@ struct DNSSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Remove DNS entry")
-                .accessibilityLabel("Delete DNS entry \(name)")
+                .accessibilityLabel(entry.wrappedValue.domain.isEmpty ? "Delete DNS entry" : "Delete DNS entry \(name)")
                 .help("Delete this DNS entry")
             }
             LabeledContent("Domain") {

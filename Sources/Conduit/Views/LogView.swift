@@ -9,7 +9,6 @@ struct LogView: View {
     @State private var searchText = ""
     @State private var selectedCategories: Set<LogCategory> = Set(LogCategory.allCases)
     @State private var minimumLevel: LogLevel = .debug
-    @State private var copiedFeedback = false
 
     // Cached filter result. Filtering 2000 ring-buffer entries 3× per body
     // refresh (header counter + Copy Filtered button + List) was the dominant
@@ -235,15 +234,6 @@ struct LogView: View {
     private func copyToClipboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-
-        withAnimation {
-            copiedFeedback = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            withAnimation {
-                copiedFeedback = false
-            }
-        }
     }
 
     // MARK: - Colors
@@ -270,4 +260,3 @@ struct LogView: View {
         }
     }
 }
-

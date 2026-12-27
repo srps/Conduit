@@ -11,7 +11,6 @@ import ProxyPAC
 /// the app opens; the rest are the app's own administration: helper install, credential enrollment, the login item, the PAC preview's
 /// evaluator and the updater. Production, the dev instance and the harness each build one value; nothing is chosen by omission.
 struct AppComposition {
-    /// The host's machine effects.
     let effects: RuntimeHostEffects
     /// What the app's file log is judged by, over the authoritative protected-destination guard.
     let appLogGuard: AppLogGuardEffect
@@ -102,7 +101,6 @@ struct AppLaunchOverrides: Equatable {
         return overrides
     }
 
-    /// The drafts with the overrides applied.
     func applied(to config: ProxyConfig, _ platform: PlatformIntegrationConfig) -> (ProxyConfig, PlatformIntegrationConfig) {
         var config = config
         var platform = platform
