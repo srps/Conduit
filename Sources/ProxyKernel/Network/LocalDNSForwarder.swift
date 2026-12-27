@@ -1858,34 +1858,26 @@ final class DNSResolutionCore: @unchecked Sendable {
 
         let refusalsBefore = proxyChallengeDelegate.refusalCount
 
-        // `withTaskGroup` awaits all children before returning (including
-        // after the early-exit `cancelAll`), so no fetch outlives the use
-        // window closed by the `defer` above.
-        let answer: [UInt8]? = await withTaskGroup(of: [UInt8]?.self) { group -> [UInt8]? in
+        // The group joins even cancelled fetches before this lookup releases its sessions.
+        let answer: [UInt8]? = await withTaskGroup(of: DoHFetch.self) { group -> [UInt8]? in
             for provider in providers {
                 let dohURL = "\(provider)?name=\(encodedDomain)&type=\(typeName)"
                 for (session, proxy) in sessions {
                     group.addTask {
-                        await Self.tryDoHJSONFetch(
+                        .completed(await Self.tryDoHJSONFetch(
                             dohURL: dohURL, session: session, proxy: proxy, query: query,
                             queryType: qtype, observed: observed
-                        )
+                        ))
                     }
                     group.addTask {
-                        await Self.tryDoHWireFetch(
+                        .completed(await Self.tryDoHWireFetch(
                             provider: provider, session: session, proxy: proxy, query: query,
                             observed: observed
-                        )
+                        ))
                     }
                 }
             }
-            for await result in group {
-                if let result {
-                    group.cancelAll()
-                    return result
-                }
-            }
-            return nil
+            return await Self.firstAnswer(in: &group, attempts: providers.count * sessions.count * 2)
         }
 
         if let answer { return .answered(answer) }
@@ -1917,6 +1909,34 @@ final class DNSResolutionCore: @unchecked Sendable {
         }
 
         return .unanswered
+    }
+
+    enum DoHFetch: Sendable {
+        case completed([UInt8]?)
+        case drainEnded
+    }
+
+    /// Keep the first answer. On macOS 27, cancelling peers as CFNetwork finishes them can leave tasks and their
+    /// sessions alive (#543). Join peers that are finishing now. A stalled route gets at most one millisecond,
+    /// shared by all peers, before cancellation. A reset still cancels the entire group at once.
+    static func firstAnswer(in group: inout TaskGroup<DoHFetch>, attempts: Int) async -> [UInt8]? {
+        var outstanding = attempts
+        var first: [UInt8]?
+        defer { group.cancelAll() }
+        for await event in group {
+            guard case .completed(let reply) = event else { break }
+            outstanding -= 1
+            if outstanding == 0 { return first ?? reply }
+            guard first == nil, let reply else { continue }
+            first = reply
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(1))
+            group.addTask {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { /* Cancellation also ends the drain. */ }
+                return .drainEnded
+            }
+        }
+        return first
     }
 
     /// One request. A thrown error is a route that did not answer, a cancelled fetch included; `observed` keeps what it says
