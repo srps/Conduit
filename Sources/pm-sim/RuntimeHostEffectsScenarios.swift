@@ -270,6 +270,8 @@ enum RuntimeHostEffectsScenario {
         var notes: [String] = []
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         let host: RuntimeHost
+        let memory = MemoryCheckSchedule.scripted(footprintsMB: [40, 95])
+        let samples = NIOLockedValueBox(0)
         let logger = HeldFileLogger(directory: home.appendingPathComponent("held-logger", isDirectory: true))
         do {
             host = try await RuntimeHost.open(
@@ -279,7 +281,10 @@ enum RuntimeHostEffectsScenario {
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
                 effects: effects(fakes, home: home),
-                memoryCheck: .scripted(footprintsMB: [40, 95])
+                memoryCheck: MemoryCheckSchedule(interval: memory.interval) {
+                    samples.withLockedValue { $0 += 1 }
+                    return try memory.read()
+                }
             )
         } catch {
             notes.append("workflow host did not open: \(error.localizedDescription)")
@@ -336,6 +341,9 @@ enum RuntimeHostEffectsScenario {
             check("the blocking-edit step completed", false)
         }
 
+        // A retained host must stop sampling even when repeated failures no longer emit events (#465).
+        await host.shutdown()
+        let atQuit = samples.withLockedValue { $0 }
         // Released only when the settlement and the physical flush both confirm; otherwise the host and root stay pinned.
         let settlement = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
         check("the workflow host settles before its root is released", settlement == .settled)
@@ -347,6 +355,7 @@ enum RuntimeHostEffectsScenario {
         logger.log(.notice, "held logger witness")
         check("the logger's file open is held", logger.joinHeld())
         let held = await host.flushEvents()
+        check("the retained host took no memory samples during the held drain after Quit", samples.withLockedValue { $0 } == atQuit)
         check("a held logger drain ends at its bounded wait", held.logger == .timedOut)
         check("the held logger leaves the artifact confirmation alone", held.allConfirmed)
         let capStarted = ContinuousClock.now

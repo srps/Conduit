@@ -122,6 +122,8 @@ Each atomic step and why it is one:
 - `Prompt`: `requestReconcile` reads the generation under the lifecycle lock and queues its block. A Stop between the two is the same as a Stop after the queueing: the block's checks drop it (`DropObsolete`).
 - `Retry`: `retrySplitDNSEntryFiles`' decision turn (`planRetry` and the queueing). `observeHelperForSplitDNS` checked and set `splitDNSRetryInFlight` earlier; the model takes both at the decision, which is where the gate and `runtimeStarted` are read.
 
+- Terminal process Quit (#465). The model's whole Stop is restartable and keeps the host alive to retry a failed clear under the fairness assumption on `Retry`. The Quit latch retires helper observations and queued retries, records the terminal clear in `recordSplitDNS` and leaves any residue for recovery by the next owner. The gate, queue order and retry decision for a live host are unchanged. `DaemonRuntimeHostTests` covers the latch before delivery, before the physical lock and after a failed clear with the host retained.
+
 ## What it leaves out
 
 - The two-tunnel timer, Settings window changes, names (`connectedInterfaceName`, `liveInterfaceNames`), disconnect reasons and malformed keys: `VPNFlapTimerModelCheckTests` and `VPNStatusMonitorTests`.

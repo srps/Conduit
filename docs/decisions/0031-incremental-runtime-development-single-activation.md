@@ -264,6 +264,11 @@ This validates the single activation for normal use on the owner's machine. It
 does not cover heavy load, a slow helper, release-certificate packaging,
 publication or production daemon ownership.
 
+The terminal Quit latch also retires the shared host's memory sampling, drift timers and split-DNS helper retry work (#465).
+[DaemonRuntimeHostTests](../../Tests/ConduitTests/DaemonRuntimeHostTests.swift) retains the host across a failed resolver clear
+and checks both queued and newly requested retries. An ordinary Stop can still retry. The `runtime-host-effects` simulator
+counts reads while a diagnostic drain is held after Quit. These checks use injected effects and scratch state.
+
 ## Open questions
 
 The workflow freshness/private-editor observation API, private reply ceiling
