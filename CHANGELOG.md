@@ -30,6 +30,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - Turning DNS, the proxy or tunnels on right after turning them off could
   do nothing: the settings store was still saving the Stop, and the Start was
   refused. It now waits for the store, for up to five seconds (#419).
+- A refused split-DNS write could let Conduit delete someone else's resolver
+  when management was switched off. Conduit now records ownership before
+  writing, releases a refused first claim and leaves untouched files alone.
+  Tunnel cleanup also checks the full resolver file before removal (#443).
 - On macOS 27, Conduit could close a healthy new connection and answer 502
   with "A VPN transition closed the upstream connection", mostly on a busy
   Mac. macOS can report no local address while a connection is still being

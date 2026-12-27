@@ -142,7 +142,8 @@ package final class RuntimeHost {
     lazy var dnsManager = DNSManager(
         privilegeClient: auditedPrivilegeClient,
         resolverDirectory: resolverDirectory,
-        journal: platformStateJournal
+        journal: platformStateJournal,
+        eventSink: { [eventLog = orchestrator.eventLog] event in eventLog.append(event) }
     )
     lazy var systemDNSManager = SystemDNSManager(
         privilegeClient: auditedPrivilegeClient,

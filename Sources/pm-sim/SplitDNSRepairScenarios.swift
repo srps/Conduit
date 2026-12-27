@@ -25,7 +25,9 @@ enum SplitDNSRepairScenarios {
         }
         let machine = FakeMachine(resolverDirectory: directory.appendingPathComponent("resolver"))
         let journal = PlatformStateJournal(fileURL: directory.appendingPathComponent("platform-state.json"))
-        let dns = DNSManager(privilegeClient: machine, resolverDirectory: machine.resolverDirectory.path, journal: journal)
+        let cleanupLog = RuntimeEventLog()
+        let dns = DNSManager(privilegeClient: machine, resolverDirectory: machine.resolverDirectory.path, journal: journal,
+                             eventSink: { cleanupLog.append($0) })
         var config = GenericDefaults.shared.makeConfig()
         config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["10.0.0.53"])]
         var events: [RuntimeEvent] = []
@@ -80,6 +82,8 @@ enum SplitDNSRepairScenarios {
 
         // Phase 5: a failure the helper is not behind stays pending, and the
         // helper check backs off up to its limit.
+        let foreign = "nameserver 192.0.2.2\nsearch home.example\n"
+        try foreign.write(to: machine.resolverDirectory.appendingPathComponent("corp.example"), atomically: true, encoding: .utf8)
         _ = gate.update(.connected)
         machine.privilege.failingDomains = ["corp.example"]
         if let outcome = gate.reconcileEntryFiles(config: config, dnsManager: dns, logger: logger, runtimeStarted: true) {
@@ -94,11 +98,26 @@ enum SplitDNSRepairScenarios {
         let backedOff = repair.pending?.attempts == 9 && firstDelay == base
             && repair.helperCheckDelay(base: base) == base * SplitDNSEntryFileRepair.helperCheckBackoffLimit
 
+        // A refusal before a first write must not give switch-off cleanup
+        // ownership of another program's file (#443).
+        machine.privilege.failingDomains = []
+        let before = machine.privilege.commands(matching: .removeDNS).count
+        try dns.clearRecorded(configs: [config], logger: logger)
+        let untouched = machine.resolverFile(for: "corp.example") == foreign
+            && machine.privilege.commands(matching: .removeDNS).count == before
+
+        let outcomes = cleanupLog.events.filter { $0.event == "platform.resolver_cleanup" }.compactMap(\.detail)
+        let accounted = outcomes.contains("source=vpn_disconnected removed=0 skipped=0 failed=1")
+            && outcomes.contains("source=vpn_disconnected removed=1 skipped=0 failed=0")
+            && !outcomes.contains { $0.hasPrefix("source=switch_off ") }
+
         return ScenarioResult(
             name: "split-dns-helper-retry", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0,
             clientsClosedEarly: 0, totalBytes: 0, durationSeconds: Date().timeIntervalSince(began),
             aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [
+                .init("the removal failure and its successful retry have separate cleanup events", accounted),
+                .init("a refused first write leaves a foreign resolver alone at switch-off", untouched),
                 .init("a refused removal on a VPN drop leaves the entry file and reports it", strandedAndReported),
                 .init("nothing is retried while the helper still refuses", quietWhileRefused),
                 .init("the first observation of the helper available removes the file, with its events", repaired),

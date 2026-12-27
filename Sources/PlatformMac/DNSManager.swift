@@ -72,25 +72,20 @@ package final class DNSManager: @unchecked Sendable {
     /// stale-file repair in `apply`) against a temporary directory instead of
     /// needing to write to the real `/etc/resolver`.
     private let resolverDirectory: String
-    /// Which resolver files are ours, one `resolverFile` scope per domain we
-    /// wrote. No prior contents are recorded: the files are written by the
-    /// helper and are ours or nobody's, so a scope means "we added this,
-    /// remove it" and is forgotten once the removal lands. Two hosts' questions
-    /// hang on that list. A host whose user has turned resolver management
-    /// *off* needs to tell our file from one they maintain by hand for the
-    /// same domain, which disk presence alone cannot. And every teardown
-    /// derives its domains from the *current* config, so a domain edited out
-    /// of the config file by hand, or one whose removal failed last time,
-    /// would otherwise be left overridden with nothing naming it. Optional
-    /// because the daemon and the tests do not ask; without one
-    /// `hasManagedState()` is `false` and teardown works from the config alone.
+    /// One scope per managed domain, including files still outstanding
+    /// after a config edit. A first write over an existing file records its
+    /// identity, never its contents. A refused write cannot authorize deleting
+    /// that unchanged file even if persisting the refusal fails (#443).
     private let journal: PlatformStateJournal?
+    private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
 
     package init(
         privilegeClient: PrivilegeClient = AppleScriptPrivilegeClient(),
         resolverDirectory: String = "/etc/resolver",
-        journal: PlatformStateJournal? = nil
+        journal: PlatformStateJournal? = nil,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil
     ) {
+        self.eventSink = eventSink
         self.privilegeClient = privilegeClient
         self.resolverDirectory = resolverDirectory
         self.journal = journal
@@ -115,17 +110,49 @@ package final class DNSManager: @unchecked Sendable {
         try operations.withLock(body)
     }
 
-    /// Records one domain as ours, immediately before its own write. Not
-    /// after: a crash between the write and the record would strand a file
-    /// with nothing naming it. Not for the whole batch up front either: the
-    /// writers fail fast, and a failure on an early domain would leave later,
-    /// never-written domains claimed — and a switch-off teardown, which
-    /// removes exactly what is claimed, would then delete a file the user
-    /// maintains under one of those names. Per domain, the window is one
-    /// write wide. `recordPrior` is first-write-wins, so a rewrite of a domain
-    /// we already hold changes nothing.
-    private func recordManaged(_ domain: String) {
-        journal?.recordPrior(surface: .resolverFile, scope: domain, value: nil)
+    /// The helper replaces a file atomically. The AppleScript fallback
+    /// truncates in place, following any symlink, so capture both identities.
+    private func resolverIdentity(_ domain: String) throws -> String? {
+        func fingerprint(_ info: stat) -> String {
+            let modified = info.st_mtimespec
+            return "\(info.st_dev):\(info.st_ino):\(info.st_size):\(modified.tv_sec):\(modified.tv_nsec)"
+        }
+
+        let path = resolverFilePath(for: domain)
+        var entry = stat()
+        guard lstat(path, &entry) == 0 else {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        let identity = fingerprint(entry)
+        guard entry.st_mode & S_IFMT == S_IFLNK else { return identity }
+        var target = stat()
+        guard stat(path, &target) == 0 else {
+            let code = errno
+            if code == ENOENT { return identity + "/absent" }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        return identity + "/" + fingerprint(target)
+    }
+
+    /// Claim one domain immediately before its write. A crash or lost reply
+    /// can leave a file to clean up. A definitive refusal cannot, and must
+    /// not let switch-off remove a file we never touched (#443).
+    private func writeResolver(domain: String, servers: String, port: Int? = nil) throws {
+        let claimed = try journal?.capturePriorBeforeWrite(
+            surface: .resolverFile, scope: domain, value: try resolverIdentity(domain).map { ["resolverIdentity": $0] }
+        )
+        var values = [domain, servers]
+        if let port { values.append(String(port)) }
+        do {
+            try privilegeClient.execute(.applyDNS, values: values)
+        } catch {
+            if claimed == true, (error as? PrivilegeOperationFailure)?.refusedBeforeExecution == true {
+                journal?.forget(surface: .resolverFile, scope: domain)
+            }
+            throw error
+        }
     }
 
     /// Removes only the resolver files the journal names as ours, whatever
@@ -155,8 +182,7 @@ package final class DNSManager: @unchecked Sendable {
         }
         let recorded = journal.scopes(for: .resolverFile)
         guard !recorded.isEmpty else { return }
-        try removeAll(recorded, logger: logger)
-        logger?.log(.notice, "Removed \(recorded.count) resolver file(s) this app had written.", category: .system)
+        try removeAll(recorded, source: "switch_off", logger: logger)
     }
 
     /// Records the entry files a start found already in place.
@@ -175,7 +201,7 @@ package final class DNSManager: @unchecked Sendable {
         guard journal != nil else { return }
         for entry in getEntries(from: config, vpnConnected: vpnConnected)
         where FileManager.default.fileExists(atPath: resolverFilePath(for: entry.domain)) {
-            recordManaged(entry.domain)
+            journal?.recordPrior(surface: .resolverFile, scope: entry.domain, value: nil)
         }
     }
 
@@ -528,8 +554,7 @@ package final class DNSManager: @unchecked Sendable {
 
         try journal?.requireReadableForApply()
         for entry in enabledEntries {
-            recordManaged(entry.domain)
-            try privilegeClient.execute(.applyDNS, values: [entry.domain, entry.servers.joined(separator: ",")])
+            try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
         }
 
         logger?.log(.notice, "Applied split-DNS resolver files for \(enabledEntries.count) domain(s).", category: .system)
@@ -548,9 +573,7 @@ package final class DNSManager: @unchecked Sendable {
 
         guard !domains.isEmpty else { return }
 
-        try removeAll(domains, logger: logger)
-
-        logger?.log(.notice, "Removed managed split-DNS resolver files and intercept rules.", category: .system)
+        try removeAll(domains, source: "clear", logger: logger)
     }
 
     // MARK: - Reconcile (config edits while running)
@@ -586,19 +609,10 @@ package final class DNSManager: @unchecked Sendable {
         let stale = oldDomains.subtracting(newDomains).sorted()
         var removalError: Error?
         do {
-            try removeAll(stale, logger: logger)
+            try removeAll(stale, source: "config_change", logger: logger)
         } catch {
             removalError = error
         }
-        if !stale.isEmpty {
-            let failed = (removalError as? DNSRemovalError)?.failures.count ?? 0
-            logger?.log(
-                .notice,
-                "Removed \(stale.count - failed) of \(stale.count) stale resolver file(s) after config change.",
-                category: .system
-            )
-        }
-
         guard !newDomains.isEmpty else {
             if let removalError { throw removalError }
             return
@@ -663,8 +677,7 @@ package final class DNSManager: @unchecked Sendable {
         }
         try journal?.requireReadableForApply()
         for entry in entries {
-            recordManaged(entry.domain)
-            try privilegeClient.execute(.applyDNS, values: [entry.domain, entry.servers.joined(separator: ",")])
+            try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
         }
         logger?.log(.notice, "Applied \(entries.count) split-DNS entry file(s) now that the VPN is connected.", category: .system)
     }
@@ -679,8 +692,7 @@ package final class DNSManager: @unchecked Sendable {
         defer { operations.unlock() }
         let entries = config.dnsEntries.filter(\.enabled)
         guard !entries.isEmpty else { return }
-        try removeAll(entries.map(\.domain), logger: logger)
-        logger?.log(.notice, "Removed \(entries.count) split-DNS entry file(s) while the VPN is disconnected.", category: .system)
+        try removeAll(entries.map(\.domain), source: "vpn_disconnected", logger: logger)
     }
 
     /// Removes the resolver files the journal names as ours whose domain the
@@ -695,8 +707,7 @@ package final class DNSManager: @unchecked Sendable {
         defer { operations.unlock() }
         let unconfigured = unconfiguredRecordedDomains(config: config)
         guard !unconfigured.isEmpty else { return }
-        try removeAll(unconfigured, logger: logger)
-        logger?.log(.notice, "Removed \(unconfigured.count) resolver file(s) this app had written for domains no longer configured.", category: .system)
+        try removeAll(unconfigured, source: "unconfigured", logger: logger)
     }
 
     /// Whether a file `clearUnconfiguredRecordedFiles` would remove is still
@@ -770,8 +781,7 @@ package final class DNSManager: @unchecked Sendable {
         }
         try journal?.requireReadableForApply()
         for domain in interceptDomains {
-            recordManaged(domain)
-            try privilegeClient.execute(.applyDNS, values: [domain, "127.0.0.1", String(config.dnsForwarderPort)])
+            try writeResolver(domain: domain, servers: "127.0.0.1", port: config.dnsForwarderPort)
         }
         logger?.log(.notice, "Applied \(interceptDomains.count) intercept resolver file(s) for the DNS forwarder.", category: .system)
     }
@@ -833,8 +843,7 @@ package final class DNSManager: @unchecked Sendable {
         defer { operations.unlock() }
         let interceptDomains = getInterceptDomains(from: config, forCleanup: true)
         guard !interceptDomains.isEmpty else { return }
-        try removeAll(interceptDomains, logger: logger)
-        logger?.log(.notice, "Cleared intercept resolver files for \(interceptDomains.count) rule(s).", category: .system)
+        try removeAll(interceptDomains, source: "intercept", logger: logger)
     }
 
     // MARK: - Removal
@@ -869,7 +878,7 @@ package final class DNSManager: @unchecked Sendable {
     /// used to be the example here. It no longer is — `DomainNameSyntax`
     /// accepts underscores — but the shape survives, which is why the
     /// interleaving stays.)
-    private func removeAll(_ domains: [String], logger: (any LogSink)?) throws {
+    private func removeAll(_ domains: [String], source: String, logger: (any LogSink)?) throws {
         // Deduplicated, order preserved. `clear` concatenates the entry domains
         // and the intercept domains, and a domain configured as both would
         // otherwise be counted twice in the aggregate — "failed to remove 2
@@ -878,6 +887,7 @@ package final class DNSManager: @unchecked Sendable {
         var seen = Set<String>()
         let unique = domains.filter { seen.insert($0).inserted }
 
+        var removed = 0
         var failures: [DNSRemovalError.Failure] = []
         for domain in unique {
             // An unusable name is warned about but is *not* a removal failure.
@@ -901,7 +911,13 @@ package final class DNSManager: @unchecked Sendable {
             }
 
             do {
+                if case .wasPresent(let prior) = journal?.prior(surface: .resolverFile, scope: domain),
+                   let original = prior["resolverIdentity"], try resolverIdentity(domain) == original {
+                    journal?.forget(surface: .resolverFile, scope: domain)
+                    continue
+                }
                 try privilegeClient.execute(.removeDNS, values: [domain])
+                removed += 1
                 // Only after the file is gone. A record dropped over a failed
                 // removal is a file we wrote with nothing left saying so.
                 journal?.forget(surface: .resolverFile, scope: domain)
@@ -920,6 +936,13 @@ package final class DNSManager: @unchecked Sendable {
         // failed removal keeps its record, so this never releases over one.
         if let journal, !journal.hasRecords(for: .resolverFile) {
             journal.markReleased(surface: .resolverFile)
+        }
+        if !unique.isEmpty {
+            let skipped = unique.count - removed - failures.count
+            let event = RuntimeEvent(kind: .config, event: "platform.resolver_cleanup",
+                                     detail: "source=\(source) removed=\(removed) skipped=\(skipped) failed=\(failures.count)")
+            eventSink?(event)
+            logger?.log(.notice, "Resolver cleanup: \(event.detail ?? "")", category: .system)
         }
         guard failures.isEmpty else { throw DNSRemovalError(failures: failures) }
     }

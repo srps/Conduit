@@ -8,6 +8,21 @@ import Foundation
 import ProxyKernel
 import ConduitShared
 
+/// A negative reply before execution is conclusive. A timeout, a lost
+/// reply or a script that failed halfway through can leave changes behind.
+protocol PrivilegeOperationFailure: Error {
+    var refusedBeforeExecution: Bool { get }
+}
+
+extension PrivilegeClientError: PrivilegeOperationFailure {
+    var refusedBeforeExecution: Bool {
+        switch self {
+        case .refused, .helperNotInstalled: true
+        case .communicationFailed, .timedOut, .executionFailed: false
+        }
+    }
+}
+
 /// Uses osascript "do shell script ... with administrator privileges" for elevation.
 /// Maps each typed privileged operation to the equivalent networksetup / filesystem operation.
 package final class AppleScriptPrivilegeClient: PrivilegeClient, @unchecked Sendable {
