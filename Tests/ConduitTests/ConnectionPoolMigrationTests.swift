@@ -30,11 +30,19 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         )
     }
 
-    private func makePool(_ transitions: OutboundSocketRegistry) -> ConnectionPool {
-        let config = ProxyConfig.testFixture()
+    private func makePool(
+        _ transitions: OutboundSocketRegistry, logger: any LogSink = DiscardingLogSink(),
+        limit: NIOLockedValueBox<Int> = NIOLockedValueBox(2)
+    ) -> ConnectionPool {
+        var config = ProxyConfig.testFixture()
+        config.upstreams = [proxy]
         let events = self.events
-        return ConnectionPool(group: MultiThreadedEventLoopGroup.singleton, logger: DiscardingLogSink(),
-                              configProvider: { config },
+        return ConnectionPool(group: MultiThreadedEventLoopGroup.singleton, logger: logger,
+                              configProvider: {
+                                  var current = config
+                                  current.maxConnections = limit.withLockedValue { $0 }
+                                  return current
+                              },
                               authenticatorProvider: { _ in MockAuthenticator(scheme: "Basic", token: "fixture") },
                               eventSink: { event in events.withLockedValue { $0.append(event) } },
                               sockets: transitions)
@@ -57,12 +65,20 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         dialedChannels.removeAll()
     }
 
-    private func dialed(local: String? = nil) throws -> PooledUpstreamConnection {
+    private func dialed(local: String? = nil) throws -> EmbeddedChannel {
         let channel = EmbeddedChannel()
         dialedChannels.append(channel)
         if let local { channel.localAddress = try SocketAddress(ipAddress: local, port: 50_000) }
         try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
-        return PooledUpstreamConnection(proxy: proxy, channel: channel)
+        return channel
+    }
+
+    private func acquire(
+        _ channel: EmbeddedChannel, in pool: ConnectionPool, target: String = "origin.test:443"
+    ) throws -> PooledUpstreamConnection {
+        try pool.acquireConnection(for: proxy, target: target, mode: .freshHTTP) {
+            channel.eventLoop.makeSucceededFuture(channel)
+        }.wait()
     }
 
     private func settle(_ connections: PooledUpstreamConnection...) {
@@ -76,11 +92,11 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         let late = try dialed(local: "10.20.30.40")           // dialed over the VPN
         gone.withLockedValue { _ = $0.insert("10.20.30.40") } // which went away as it connected
 
-        XCTAssertThrowsError(try pool.insertDialedConnection(late, target: "http://origin.test/a?q=1")) { error in
+        XCTAssertThrowsError(try acquire(late, in: pool, target: "http://origin.test/a?q=1")) { error in
             XCTAssertEqual(error as? ConnectionPoolError, .vpnTransitionDuringConnect)
             XCTAssertTrue(ConnectionPoolError.isLocalNonUpstreamFailure(error), "never a breaker signal")
         }
-        XCTAssertFalse(late.channel.isActive)
+        XCTAssertFalse(late.isActive)
         XCTAssertTrue(pool.allConnectionSnapshot.isEmpty, "never handed to a request")
         XCTAssertEqual(retirements.count, 1, "reported when it happens, not at the next sweep")
         let detail = try XCTUnwrap(retirements.first)
@@ -93,8 +109,7 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         defer { finishDialed() }
         let transitions = makeRegistry()
         let pool = makePool(transitions)
-        let fresh = try dialed()
-        XCTAssertNoThrow(try pool.insertDialedConnection(fresh, target: "origin.test:443"))
+        let fresh = try acquire(dialed(), in: pool)
         XCTAssertEqual(pool.allConnectionSnapshot.count, 1)
         XCTAssertEqual(transitions.count, 1)
         XCTAssertTrue(fresh.inUse)
@@ -106,9 +121,78 @@ final class ConnectionPoolMigrationTests: XCTestCase {
     func testADialOutlivingItsPoolIsClosed() throws {
         defer { finishDialed() }
         let orphan = try dialed()
-        XCTAssertThrowsError(try ConnectionPool.insert(orphan.channel, proxy: proxy, target: "origin.test:443", into: nil))
-        settle(orphan)
-        XCTAssertFalse(orphan.channel.isActive)
+        let dial = orphan.eventLoop.makePromise(of: Channel.self)
+        var pool: ConnectionPool? = makePool(makeRegistry())
+        let pending = try XCTUnwrap(pool).acquireConnection(for: proxy, target: "origin.test:443", mode: .freshHTTP) {
+            dial.futureResult
+        }
+        pool = nil
+        dial.succeed(orphan)
+        XCTAssertThrowsError(try pending.wait()) { XCTAssertEqual($0 as? ChannelError, .ioOnClosedChannel) }
+        orphan.embeddedEventLoop.run()
+        XCTAssertFalse(orphan.isActive)
+    }
+
+    /// Complete a second dial inside the first's publication callback.
+    /// Both connections must fit even before the first future returns (#429).
+    func testOverlappingHTTPAndDedicatedCompletionsConsumeOneSlotEach() throws {
+        defer { finishDialed() }
+        let raw: Channel = try dialed()
+        let second = raw.eventLoop.makePromise(of: Channel.self)
+        let logger = FirstPublication { second.succeed(raw) }
+        defer { logger.runIfPending() }
+        let pool = makePool(makeRegistry(), logger: logger)
+        defer { pool.closeAll() }
+        let tunnel = pool.acquireConnection(for: proxy, target: "origin.test:443", mode: .dedicatedTunnel) {
+            second.futureResult
+        }
+        let http = try acquire(dialed(), in: pool)
+        XCTAssertEqual(pool.allConnectionSnapshot.count, 2, "both sockets must be published before the HTTP dial returns")
+        // Settle the promise even if the publication hook goes away.
+        logger.runIfPending()
+        XCTAssertFalse(http.isDedicatedTunnel)
+        XCTAssertTrue(try tunnel.wait().isDedicatedTunnel)
+        XCTAssertThrowsError(try acquire(dialed(), in: pool)) { XCTAssertEqual($0 as? ConnectionPoolError, .poolExhausted) }
+    }
+
+    func testLiveLimitChangesOnlyAffectNewReservations() throws {
+        defer { finishDialed() }
+        let limit = NIOLockedValueBox(1)
+        let pool = makePool(makeRegistry(), limit: limit)
+        defer { pool.closeAll() }
+        let a = try dialed(), b = try dialed()
+        let first = a.eventLoop.makePromise(of: Channel.self)
+        let second = b.eventLoop.makePromise(of: Channel.self)
+        let one = pool.acquireConnection(for: proxy, target: "a:443", mode: .freshHTTP) { first.futureResult }
+        XCTAssertThrowsError(try acquire(dialed(), in: pool)) { XCTAssertEqual($0 as? ConnectionPoolError, .poolExhausted) }
+        limit.withLockedValue { $0 = 2 }
+        let two = pool.acquireConnection(for: proxy, target: "b:443", mode: .dedicatedTunnel) { second.futureResult }
+        first.succeed(a)
+        XCTAssertTrue(try one.wait().channel === a)
+        limit.withLockedValue { $0 = 1 }
+        second.succeed(b)
+        XCTAssertTrue(try two.wait().channel === b)
+        XCTAssertThrowsError(try acquire(dialed(), in: pool)) { XCTAssertEqual($0 as? ConnectionPoolError, .poolExhausted) }
+        XCTAssertEqual(pool.closeAll(), 2, "both previously admitted slots survive a decrease")
+        XCTAssertNoThrow(try acquire(dialed(), in: pool))
+        XCTAssertThrowsError(try acquire(dialed(), in: pool)) { XCTAssertEqual($0 as? ConnectionPoolError, .poolExhausted) }
+    }
+
+    func testCancellationAndFailedRegistrationFreeTheOnlySlot() throws {
+        defer { finishDialed() }
+        let pool = makePool(makeRegistry(), limit: NIOLockedValueBox(1))
+        defer { pool.closeAll() }
+        let loop = EmbeddedEventLoop()
+        let cancelled = pool.acquireConnection(for: proxy, target: "a:443", mode: .dedicatedTunnel) {
+            loop.makeFailedFuture(CancellationError())
+        }
+        XCTAssertThrowsError(try cancelled.wait()) { XCTAssertTrue($0 is CancellationError) }
+        gone.withLockedValue { _ = $0.insert("10.20.30.40") }
+        XCTAssertThrowsError(try acquire(dialed(local: "10.20.30.40"), in: pool)) {
+            XCTAssertEqual($0 as? ConnectionPoolError, .vpnTransitionDuringConnect)
+        }
+        XCTAssertNoThrow(try acquire(dialed(), in: pool))
+        XCTAssertEqual(pool.allConnectionSnapshot.count, 1)
     }
 
     /// An idempotent buffered GET whose connection the routing sweep closed
@@ -157,9 +241,8 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         defer { finishDialed() }
         let transitions = makeRegistry()
         let pool = makePool(transitions)
-        let overVPN = try dialed(local: "10.20.30.40"), overWiFi = try dialed(local: "192.168.2.20")
-        try pool.insertDialedConnection(overVPN, target: "origin.test:443")
-        try pool.insertDialedConnection(overWiFi, target: "origin.test:443")
+        let overVPN = try acquire(dialed(local: "10.20.30.40"), in: pool)
+        let overWiFi = try acquire(dialed(local: "192.168.2.20"), in: pool)
         gone.withLockedValue { _ = $0.insert("10.20.30.40") }
 
         XCTAssertEqual(transitions.closeStranded().upstream, 1)
@@ -213,5 +296,27 @@ final class ConnectionPoolMigrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(accepted.withLockedValue { $0 }, 1, "not retried on the next upstream")
         try await server.close().get()
+    }
+}
+
+/// The connection log is emitted after publication and before handoff.
+private struct FirstPublication: LogSink {
+    let minLevel = LogLevel.info
+    private let action: NIOLockedValueBox<(@Sendable () -> Void)?>
+
+    init(_ action: @escaping @Sendable () -> Void) {
+        self.action = NIOLockedValueBox(action)
+    }
+
+    func logImpl(_ level: LogLevel, _ message: String, category: LogCategory) {
+        if level == .info, category == .proxy { runIfPending() }
+    }
+
+    func runIfPending() {
+        let run = action.withLockedValue { callback in
+            defer { callback = nil }
+            return callback
+        }
+        run?()
     }
 }
