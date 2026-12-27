@@ -43,6 +43,34 @@ final class HelperRefusalTests: XCTestCase {
 
     // MARK: - Client against a stand-in helper
 
+    func testAnOldHelpersSuccessCannotReleaseOwnershipWhileTheFileRemains() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("helper-remove-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { removeScratch([directory]) }
+        let name = "corp.example", file = directory.appendingPathComponent(name)
+        try Data("nameserver 192.0.2.1".utf8).write(to: file)
+        let helper = try FakeHelper(replies: [.ok(), .ok()])
+        defer { helper.stop() }
+        let client = HelperToolPrivilegeClient(
+            socketPath: helper.path, resolverDirectory: directory.path,
+            fallback: AppleScriptPrivilegeClient(runner: { _ in
+                XCTFail("an unconfirmed removal must not trigger an elevation prompt (#444)")
+                throw PrivilegeClientError.executionFailed("unexpected fallback")
+            })
+        )
+        let journal = PlatformStateJournal(fileURL: directory.appendingPathComponent("state.json"))
+        journal.recordPrior(surface: .resolverFile, scope: name, value: nil)
+        let dns = DNSManager(privilegeClient: client, resolverDirectory: directory.path, journal: journal)
+        XCTAssertThrowsError(try dns.clearRecorded(configs: [], logger: nil)) {
+            XCTAssertEqual(($0 as? DNSRemovalError)?.domains, [name])
+        }
+        XCTAssertEqual(journal.scopes(for: .resolverFile), [name])
+        try FileManager.default.removeItem(at: file)
+        try dns.clearRecorded(configs: [], logger: nil)
+        XCTAssertFalse(dns.hasManagedState())
+        XCTAssertEqual(helper.commandsSeen, [.removeDNS, .removeDNS])
+    }
+
     func testAnUnauthorizedRefusalThrowsRefusedAndNeverReachesTheFallback() throws {
         let helper = try FakeHelper(replies: [.refused(.unauthorized, "peer is not the console user")])
         defer { helper.stop() }

@@ -57,11 +57,14 @@ enum HelperTool {
             try content.write(toFile: "/etc/resolver/\(domain)", atomically: true, encoding: .utf8)
 
         case .removeDNS:
-            guard let domain = arguments.values.first else { return }
-            guard HelperInputValidator.validateDomain(domain) else {
-                throw HelperToolError.invalidInput("invalid domain: \(domain)")
+            guard let domain = arguments.values.first, HelperInputValidator.validateDomain(domain) else {
+                throw HelperToolError.invalidInput("removeDNS requires a valid domain")
             }
-            try? FileManager.default.removeItem(atPath: "/etc/resolver/\(domain)")
+            // Remove one name only. An absent resolver is already cleared.
+            if unlink("/etc/resolver/\(domain)") != 0 {
+                let code = errno
+                if code != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+            }
 
         case .applySystemProxy:
             guard arguments.values.count >= 3 else {

@@ -167,6 +167,7 @@ enum PMSim {
               config-file-conditional-replacement  Conditional config replacement: conflict before write on every observed change, pre-read failure, exact sidecar budget, after-check race not excluded (0021, 0026, 0027)
               config-session-replacement  Session-held config replacement: component map, stale baseline kept, each file persists alone, journal untouched, root busy while held (0015, 0021, 0027, 0031)
               runtime-service-wire    v2 representations of the service's answers: changed-incarnation and conflict rejections, subscriber limit, observation loss, revision-free unavailable page (0014)
+              tunnel-resolver-cleanup Retry only a failed tunnel resolver removal through a scratch directory (#444)
               split-dns-helper-retry  A refused split-DNS entry-file removal is retried once the helper is available, against the VPN state then (#165)
               lifecycle-stop-overtakes-start  A stop issued during a start's platform work lands last; repeats join it
               settings-retry-request  A refused settings action is retried from its own save, not a later edit (#176)
@@ -417,6 +418,7 @@ enum PMSim {
         "config-file-conditional-replacement",
         "config-session-replacement",
         "runtime-service-wire",
+        "tunnel-resolver-cleanup",
         "split-dns-helper-retry",
         "lifecycle-stop-overtakes-start",
         "settings-retry-request",
@@ -735,6 +737,8 @@ enum PMSim {
             return [try ConfigSessionReplacementScenario.run()]
         case "runtime-service-wire":
             return [try await RuntimeServiceWireScenario.run()]
+        case "tunnel-resolver-cleanup":
+            return [try await TunnelResolverCleanupScenario.run()]
         case "split-dns-helper-retry":
             return [try SplitDNSRepairScenarios.run()]
         case "lifecycle-stop-overtakes-start":
