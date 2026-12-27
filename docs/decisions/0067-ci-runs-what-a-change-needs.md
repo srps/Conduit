@@ -1,7 +1,7 @@
 # 0067: CI runs what a change needs, and code cannot leave its model behind
 
 - Date: 2026-12-27
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-27, [#426](https://github.com/srps/Conduit/pull/426))
 - Implementation: implemented
 - Validation: none
 - Supersedes: none

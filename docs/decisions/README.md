@@ -90,4 +90,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0064](0064-one-list-of-checks.md) | One list of checks, run by CI and before a push | accepted | implemented | none |
 | [0065](0065-a-start-waits-for-the-store.md) | A saved Start waits briefly for the configuration store | accepted | implemented | none |
 | [0066](0066-verify-the-proxys-kerberos-proof.md) | Verify the proxy's Kerberos proof, and turn off the key exchange that leaks | accepted | implemented | pending |
-| [0067](0067-ci-runs-what-a-change-needs.md) | CI runs what a change needs, and code cannot leave its model behind | proposed | implemented | none |
+| [0067](0067-ci-runs-what-a-change-needs.md) | CI runs what a change needs, and code cannot leave its model behind | accepted | implemented | none |
