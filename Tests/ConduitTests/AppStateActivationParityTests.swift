@@ -552,11 +552,18 @@ final class AppStateActivationParityTests: XCTestCase {
                 harness.vpn.emit(report)
             }
             let wanted = last == .connected
-            await harness.settle("the entry file follows the burst's last report") {
-                (harness.machine.resolverFile(for: "corp.example") != nil) == wanted
+            // The burst passes through the wanted state on its way, so the state has to last. An earlier report landing after the last one
+            // would leave the other state for good.
+            var heldSince: ContinuousClock.Instant?
+            await harness.settle("the entry file follows the burst's last report and stays") {
+                guard (harness.machine.resolverFile(for: "corp.example") != nil) == wanted else {
+                    heldSince = nil
+                    return false
+                }
+                let since = heldSince ?? .now
+                heldSince = since
+                return since.duration(to: .now) >= .milliseconds(200)
             }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(harness.machine.resolverFile(for: "corp.example") != nil, wanted, "no earlier report of the burst lands after it")
         }
     }
 
@@ -633,7 +640,8 @@ final class AppStateActivationParityTests: XCTestCase {
         await harness.settle("the proxy stopped") { state.runtime.runtimeStatus.state == .stopped }
         await harness.settle("the DNS Stop reached the host and ran") { state.runtime.dnsRunState == .stopped }
         XCTAssertFalse(state.logStore.exportDiagnosticLog().contains("stop dropped"), "no Stop was dropped by the ordinary cap")
-        XCTAssertFalse(try harness.savedConfig.dnsForwarderEnabled, "the DNS Stop saved its disable")
+        // The Stop saves its disable after DNS has stopped.
+        await harness.settle("the DNS Stop saved its disable") { (try? harness.savedConfig.dnsForwarderEnabled) == false }
     }
 
     /// An edit another writer made to the file refuses the next save (decision 0027): nothing is overwritten and a reload is offered. The
