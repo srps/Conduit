@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Conduit is a macOS menu-bar corporate proxy manager in Swift 6.4 on SwiftNIO and AppKit/SwiftUI: upstream failover, Kerberos/NTLM, PAC, SOCKS5 and tunnels. It has to be reliable as a daily driver, observable through structured events rather than log grepping, and testable headless with no side effects on the machine.
+Conduit is a macOS menu-bar corporate proxy manager in Swift 6.3 on SwiftNIO and AppKit/SwiftUI: upstream failover, Kerberos/NTLM, PAC, SOCKS5 and tunnels. It has to be reliable as a daily driver, observable through structured events rather than log grepping, and testable headless with no side effects on the machine.
 
 Most targets under `Sources/` have their own `AGENTS.md` with the rules for that code. Those rules add to this file; where they conflict, the nearer file wins. If a rule can be enforced by a linter, a test or a type, move it there and delete it here.
 
