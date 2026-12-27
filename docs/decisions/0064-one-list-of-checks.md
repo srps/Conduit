@@ -17,7 +17,7 @@ The owner asked for a development process that suits agents, and approved one lo
 
 - **One list.** `CHECKS` in `scripts/check.py` holds every check: its command, its CI job, the paths it judges and its time limit. `swift.yml` runs it by job and no longer lists checks itself.
 - **Local runs pick by change.** With no argument it compares the working tree with the merge base of `origin/main` and runs the checks whose paths changed. A changed file that no check names runs everything. It says what it skipped.
-- **CI does not pick.** Each job runs all its checks. The only CI selection is the documentation skip of 0063.
+- **CI does not pick.** Each job runs all its checks. The only CI selection is the documentation skip of 0063. (0067 lets pull requests pick; `main` still runs everything.)
 - **Local runs overlap.** Checks that need no build run beside it. The two test halves, the simulator and the other checks of its products run together after it. The perf gate runs alone, because it measures time.
 - **A failed check does not stop the others,** in CI or here. Checks that need a failed build are reported as failed, not run on stale products.
 - **The VPN models stay in their own jobs** (0057). The command says when a change reaches them.

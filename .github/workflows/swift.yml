@@ -49,15 +49,17 @@ jobs:
       run: python3 scripts/check.py --job checks
 
   changes:
-    # Whether the Mac jobs run: a pull request that changes only documentation
-    # skips them (decision 0063). A push to main and a manual run always run
-    # them. No Mac job may read documentation; a check that does goes in
-    # `checks`.
+    # Which checks each Mac job runs: on a pull request those its changes
+    # need, and none for documentation alone (decisions 0063 and 0067). A push
+    # to main and a manual run always run them all. No Mac job may read
+    # documentation; a check that does goes in `checks`.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      mac: ${{ steps.changes.outputs.mac }}
+      build: ${{ steps.changes.outputs.build }}
+      tests: ${{ steps.changes.outputs.tests }}
+      simulator: ${{ steps.changes.outputs.simulator }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -79,53 +81,57 @@ jobs:
     # The clean, logged build with the checks that read it, and the packaging
     # and script tests.
     needs: changes
-    if: needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.build != 'none'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Build, and the checks that read it
-      run: python3 scripts/check.py --job build
+      env:
+        ONLY: ${{ needs.changes.outputs.build }}
+      run: python3 scripts/check.py --job build --only "$ONLY"
 
   tests:
-    # Two halves of ConduitTests, each on its own runner. They split the time
-    # about evenly.
+    # ConduitTests in three parts of about the same length, each on its own
+    # runner. With the two other Mac jobs that is five, the number of macOS
+    # runners GitHub gives a free account at once.
     needs: changes
-    if: needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.tests != 'none'
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - half: A-Q
-        - half: R-Z
-    name: tests (${{ matrix.half }})
+        part: [1, 2, 3]
+    name: tests (${{ matrix.part }})
     runs-on: macos-26
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Run tests
       env:
-        HALF: ${{ matrix.half }}
-      run: python3 scripts/check.py --job "tests-$HALF"
+        PART: ${{ matrix.part }}
+      run: python3 scripts/check.py --job "tests-$PART"
 
   simulator:
     # The command-line tools end to end: every pm-sim scenario, the pm-proxy
     # and pm-dns checks, and the perf gate.
     needs: changes
-    if: needs.changes.outputs.mac == 'true'
+    if: needs.changes.outputs.simulator != 'none'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Simulator, command-line tools and perf gate
-      run: python3 scripts/check.py --job simulator
+      env:
+        ONLY: ${{ needs.changes.outputs.simulator }}
+      run: python3 scripts/check.py --job simulator --only "$ONLY"
 
   vpn-model-plan:
     # Which TLA+ model jobs run, at which tier, and the detection spec's
     # shards, all from formal/vpn-detection/check.py, so a shard added
-    # there runs here with no edit to this file. tlx gates every tier; the
-    # TLC reference jobs run beside it when a model's covered or model
-    # files change (decision 0057).
+    # there runs here with no edit to this file. On a pull request or a push
+    # a model is checked, with tlx and the TLC reference, when the model or
+    # its checks change (decision 0067). `scripts/check-model-drift.py`, in
+    # `checks`, is what holds a change to the covered code against the model.
     name: vpn-model plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -177,10 +183,9 @@ jobs:
             python3 "$check" --changed "$last"
           fi
         fi
-        # The TLC reference: the specs whose covered or model files this
-        # pull request or push changes, every planned spec on the nightly
-        # and manual runs. Unknown history checks both.
-        reference="$run"
+        # On a pull request or push, the specs whose state machine or checks
+        # it changes; every planned spec on the nightly and manual runs.
+        # Unknown history checks both.
         if [ "$EVENT" = pull_request ]; then
           since="origin/$BASE_REF"
         elif [ "$EVENT" = push ]; then
@@ -190,10 +195,10 @@ jobs:
         fi
         if [ -n "$since" ]; then
           if git cat-file -e "$since^{commit}" 2>/dev/null; then
-            reference="$(python3 "$check" --full-for "$since")"
-            echo "Model files changed since $since, for: ${reference:-nothing}"
+            run="$(python3 "$check" --models-changed "$since")"
+            echo "Models changed since $since: ${run:-none}"
           else
-            echo "Cannot read $since; running the TLC reference for both specs"
+            echo "Cannot read $since; checking both models"
           fi
         fi
         tier=""
@@ -204,11 +209,9 @@ jobs:
         for spec in detection override; do
           if printf '%s' "$run" | tr ',' '\n' | grep -qx "$spec"; then
             echo "$spec=true" >> "$GITHUB_OUTPUT"
-            if printf '%s' "$reference" | tr ',' '\n' | grep -qx "$spec"; then
-              planned="$planned${planned:+,}$spec"
-            fi
+            planned="$planned${planned:+,}$spec"
           else
-            echo "Nothing $spec covers changed; skipping it"
+            echo "Skipping $spec"
             echo "$spec=false" >> "$GITHUB_OUTPUT"
           fi
         done
@@ -216,7 +219,7 @@ jobs:
           echo "TLC reference for: $planned"
           echo "reference-matrix=$(python3 "$check" --matrix "$planned" $tier --engine both)" >> "$GITHUB_OUTPUT"
         else
-          echo "No TLC reference: no model's covered or model files changed"
+          echo "No model to check"
           echo "reference-matrix=" >> "$GITHUB_OUTPUT"
         fi
 
@@ -336,10 +339,9 @@ jobs:
   vpn-model-reference:
     # The independent reference: TLC 1.7.4 beside tlx on the same tier and
     # shard, failing on any difference in verdict, mutant caught, or states
-    # and depth of a completed search. It runs when a model's covered or
-    # model files change, on the nightly run beside the full tier and by
-    # hand; a check only tlx finishes is skipped here and says so. Pull
-    # requests that touch no model take tlx alone (decision 0057).
+    # and depth of a completed search. It runs when a model changes, on the
+    # nightly run beside the full tier and by hand; a check only tlx finishes
+    # is skipped here and says so (decisions 0057 and 0067).
     needs: vpn-model-plan
     if: needs.vpn-model-plan.outputs.reference-matrix != ''
     strategy:

@@ -1,0 +1,54 @@
+{
+  "detection": {
+    "Sources/PlatformMac/VPNStatusMonitor.swift": "*",
+    "Sources/PlatformMac/ObserverStopBarrier.swift": "*",
+    "Sources/PlatformMac/StoreObserverClock.swift": "*",
+    "Sources/ProxyKernel/Network/StoreReadSchedule.swift": "*",
+    "Sources/ProxyKernel/Network/VPNFlapTimer.swift": "*",
+    "Sources/PlatformMac/SplitDNSVPNGate.swift": "*",
+    "Sources/PlatformMac/SplitDNSEntryFileRepair.swift": "*",
+    "Sources/ProxyKernel/Network/VPNObservationSequencer.swift": "*",
+    "Sources/ProxyKernel/Network/VPNReactionHistory.swift": "*",
+    "Sources/ConduitRuntime/RuntimeHost.swift": [
+      "vpnStatusMonitor.setOnChange", "handleVPNStateChange", "reconcileEntryFiles", "applyProxySurfaces", "recordSplitDNS",
+      "stopVPNMonitor", "observeHelperForSplitDNS", "retrySplitDNSEntryFiles", "settleNetworkPath", "receiveNetworkPath"
+    ],
+    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift": [
+      "runStartEffect", "runAdmittedStart", "startObservers", "tearDown", "tearDownProxy"
+    ],
+    "Sources/PlatformMac/PlatformWork.swift": "*",
+    "Sources/PlatformMac/ObserverDeliveries.swift": "*",
+    "Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift": [
+      "handleVPNStateChange", "startStrandedSweeps", "holdStrandedSweeps", "resumeStrandedSweeps", "handleSystemWake"
+    ],
+    "Sources/ConduitRuntime/RuntimeHostWake.swift": ["startWakeObserver", "repairAfterWake"]
+  },
+  "override": {
+    "Sources/HelperSupport/VPNDNSOverridePublisher.swift": "*",
+    "Sources/HelperSupport/VPNDNSOverrideExpiry.swift": "*",
+    "Sources/ConduitShared/VPNDNSOverrideValidation.swift": "*",
+    "Sources/HelperSupport/VPNDNSOverrideLegacyCheck.swift": "*",
+    "Sources/ConduitHelper/HelperDaemon.swift": [
+      "processRequest", "armVPNDNSOverride", "followOwner", "startDNSRelay", "startFailoverRelay", "stopDNSRelay",
+      "restartDeadFailoverHalves", "run"
+    ],
+    "Sources/ConduitHelper/HelperEventLoop.swift": "*",
+    "Sources/ConduitHelper/VPNDNSOverrideAdapters.swift": "*",
+    "Sources/ProxyKernel/Network/DNSFailoverRelay.swift": "*",
+    "Sources/PlatformMac/VPNResolverOverridePolicy.swift": "*",
+    "Sources/PlatformMac/VPNResolverOverrideController.swift": "*",
+    "Sources/PlatformMac/ResolverOrder.swift": "*",
+    "Sources/PlatformMac/PushedResolver.swift": "*",
+    "Sources/PlatformMac/PushedResolverMonitor.swift": "*",
+    "Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift": "*",
+    "Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift": [
+      "applyPendingSplitDNSDetection", "networkReadLanded", "reconcileSplitDNSDetection"
+    ],
+    "Sources/ConduitRuntime/RuntimeHost.swift": [
+      "handleDNSHealthResult", "startDNSHealthTimer", "stopDNSHealthTimer", "applyConfigChange"
+    ],
+    "Sources/ConduitRuntime/RuntimeHostLifecycle.swift": ["startDNSModule", "tearDownDNS"],
+    "Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift": ["applyConfigChange", "restartDNS"],
+    "Sources/PlatformMac/SystemDNSManager.swift": ["clear", "performRestore", "relayKept", "startRelay", "stopRelay"]
+  }
+}

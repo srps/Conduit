@@ -32,7 +32,9 @@ accepted = [
     ('no reference planned', run(tests='success', vpn_model_reference='skipped', vpn_model_platform='skipped')),
     ('detection not planned', run(outputs={'detection': 'false'}, vpn_model_shard='skipped')),
     ('Mac jobs a documentation change skips',
-     mac(outputs={'mac': 'false'}, build='skipped', tests='skipped', simulator='skipped')),
+     mac(outputs={'build': 'none', 'tests': 'none', 'simulator': 'none'}, build='skipped', tests='skipped', simulator='skipped')),
+    ('one Mac job the change does not need',
+     mac(outputs={'build': 'build', 'tests': 'none', 'simulator': 'none'}, build='success', tests='skipped', simulator='skipped')),
 ]
 rejected = [
     ('a failed job', run(tests='failure'), 'tests: failure'),
@@ -43,11 +45,11 @@ rejected = [
     ('a planned shard that was skipped', run(outputs={'detection': 'true'}, vpn_model_shard='skipped'),
      'vpn-model-shard: skipped'),
     ('skips under a failed plan', run(plan='failure', vpn_model_reference='skipped'), 'vpn-model-reference: skipped'),
-    ('a Mac job skipped though code changed', mac(outputs={'mac': 'true'}, build='skipped'), 'build: skipped'),
+    ('a Mac job skipped though code changed', mac(outputs={'build': 'build'}, build='skipped'), 'build: skipped'),
     ('a Mac job skipped with no answer from changes', mac(simulator='skipped'), 'simulator: skipped'),
-    ('Mac jobs skipped because changes failed', mac(changes='failure', outputs={'mac': 'false'}, tests='skipped'),
+    ('Mac jobs skipped because changes failed', mac(changes='failure', outputs={'tests': 'none'}, tests='skipped'),
      'tests: skipped'),
-    ('a failed Mac job on a documentation change', mac(outputs={'mac': 'false'}, tests='failure'), 'tests: failure'),
+    ('a failed Mac job on a documentation change', mac(outputs={'tests': 'none'}, tests='failure'), 'tests: failure'),
     ('no results at all', verdict({}), 'no job results'),
 ]
 WHY = (

@@ -13,9 +13,9 @@ import sys
 
 # Job -> the job that plans it, and the output and value that plan no work for it.
 SKIPPABLE = {
-    'build': ('changes', 'mac', 'false'),
-    'tests': ('changes', 'mac', 'false'),
-    'simulator': ('changes', 'mac', 'false'),
+    'build': ('changes', 'build', 'none'),
+    'tests': ('changes', 'tests', 'none'),
+    'simulator': ('changes', 'simulator', 'none'),
     'vpn-model-shard': ('vpn-model-plan', 'detection', 'false'),
     'vpn-model-reference': ('vpn-model-plan', 'reference-matrix', ''),
     'vpn-model-platform': ('vpn-model-plan', 'reference-matrix', ''),
