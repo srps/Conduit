@@ -474,8 +474,21 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         !isDirectMode && !forceProxy
     }
 
-    package static func shouldFallbackToDirectAfterProxyExchangeFailure(hasDirectFallback: Bool, error: Error) -> Bool {
-        hasDirectFallback && !ConnectionPoolError.isStreamingResponseInterrupted(error) && !isLocalRefusal(error)
+    /// Replaying a body is possible even when replaying the operation is unsafe (#430). A failed dial
+    /// leaves the request unsent. After acquisition use the pool's conservative method allowlist, and
+    /// only for transport failures before a response reached the client.
+    static func canTryNextPACRoute(method: HTTPMethod, failedBeforeExchange: Bool, error: Error) -> Bool {
+        guard !(error is CancellationError), !(error is any CredentialFailureClassifying) else { return false }
+        if let poolError = error as? ConnectionPoolError {
+            switch poolError {
+            case .invalidResponse, .upstreamResponseTimedOut:
+                return ConnectionPool.isIdempotentMethod(method)
+            default:
+                return false
+            }
+        }
+        if failedBeforeExchange { return true }
+        return ConnectionPool.isIdempotentMethod(method) && ConnectionPool.isConnectionReset(error)
     }
 
     /// The routing plan for a PAC decision, shared with the SOCKS5 listener.
@@ -633,16 +646,31 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             return
         }
 
-        let hasDirectFallback = pacPlan.hasDirectFallback
-        let upstreamFailureLevel = Self.upstreamFailureLogLevel(for: directCause)
-        nonisolated(unsafe) let ctx = context
-        let clientEL = ctx.eventLoop
+        forwardHTTP(
+            head: head, body: body, infoID: infoID, target: target, context: context,
+            proxies: pacPlan.proxyChain[...], directFallback: pacPlan.hasDirectFallback,
+            failureLevel: Self.upstreamFailureLogLevel(for: directCause)
+        )
+    }
+
+    private func forwardHTTP(
+        head: HTTPRequestHead,
+        body: HTTPRequestBody?,
+        infoID: UUID,
+        target: HTTPRequestTarget,
+        context: ChannelHandlerContext,
+        proxies: ArraySlice<UpstreamProxy>,
+        directFallback: Bool,
+        failureLevel: LogLevel
+    ) {
+        let clientEL = context.eventLoop
+        let bound = NIOLoopBound(context, eventLoop: clientEL)
         let attempt = pool.startStreamingExchange(
             head: head,
             requestBody: body,
-            clientChannel: ctx.channel,
+            clientChannel: context.channel,
             authSource: authSource,
-            forcedProxy: pacPlan.proxyChain.first
+            forcedProxy: proxies.first
         )
         // The upstream this exchange dials, fixed at selection: the pool's
         // last selection may belong to a concurrent request by the time a
@@ -651,6 +679,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         attempt.result
             .hop(to: clientEL)
             .whenComplete { result in
+                let ctx = bound.value
                 switch result {
                 case .success(let exchangeResult):
                     if let authMethod = exchangeResult.authMethod {
@@ -679,14 +708,28 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     let observedTarget = SensitiveValueSanitizer.observableTarget(head.uri)
                     let failedUpstream = Self.attributedUpstream(exchangeUpstream, for: error)
                     let message = Self.exchangeFailureMessage(target: observedTarget, upstream: failedUpstream, error: error)
-                    if Self.shouldFallbackToDirectAfterProxyExchangeFailure(
-                        hasDirectFallback: hasDirectFallback,
-                        error: error
-                    ) {
-                        self.logger.log(.warning, "\(message); falling back to DIRECT.", category: .proxy)
-                        self.handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: ctx)
+                    let remaining = proxies.dropFirst()
+                    let beforeExchange = attempt.failedBeforeExchange
+                    if ctx.channel.isActive, let previous = exchangeUpstream,
+                       remaining.first != nil || (directFallback && self.directFallbackAllowedByCurrentMode()),
+                       Self.canTryNextPACRoute(method: head.method, failedBeforeExchange: beforeExchange, error: error) {
+                        let next = remaining.first.map { SensitiveValueSanitizer.observableTarget($0.endpoint) } ?? "DIRECT"
+                        let event = RuntimeEvent(
+                            kind: .routing, event: "routing.http_pac_retry",
+                            detail: "target=\(observedTarget) upstream=\(previous) next=\(next) beforeExchange=\(beforeExchange)"
+                        )
+                        self.eventSink?(event)
+                        self.logger.log(.warning, "\(message). Trying \(next) (\(event.event)).", category: .proxy)
+                        if remaining.isEmpty {
+                            self.handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: ctx)
+                        } else {
+                            self.forwardHTTP(
+                                head: head, body: body, infoID: infoID, target: target, context: ctx, proxies: remaining,
+                                directFallback: directFallback, failureLevel: failureLevel
+                            )
+                        }
                     } else {
-                        let report = Self.upstreamFailureReport("upstream.exchange_failed", level: upstreamFailureLevel, for: error)
+                        let report = Self.upstreamFailureReport("upstream.exchange_failed", level: failureLevel, for: error)
                         self.connectFailureLog.report(
                             report.event, level: report.level,
                             target: observedTarget, upstream: failedUpstream, error: error,

@@ -44,6 +44,7 @@ enum PMSim {
               prewarm-selection       Startup prewarm of every upstream leaves the first one active
               flood-slow-drain        AE5F6815 repro: fast origin flood + slow client, verify no truncation
               forced-proxy-precedence Routing: force rules override PAC DIRECT across proxy protocols
+              pac-http-retry          PAC proxy failover before sending a POST and after a lost reply (#430)
               pac-unsupported-only    Routing: a PAC with no usable answer goes via the upstream, never direct
               strict-direct-reachable Routing: strict mode never goes direct to a reachable origin; hint on 502
               strict-hint-vpn-settle  Routing: no strict-mode hint during a VPN transition or flap; hint after the settle window
@@ -290,6 +291,7 @@ enum PMSim {
         "prewarm-selection",
         "flood-slow-drain",
         "forced-proxy-precedence",
+        "pac-http-retry",
         "pac-unsupported-only",
         "strict-direct-reachable",
         "strict-hint-vpn-settle",
@@ -481,6 +483,8 @@ enum PMSim {
             return [try await Scenarios.floodSlowDrain(verbose: verbose)]
         case "forced-proxy-precedence":
             return [try await ForcedRoutingScenarios.forcedProxyPrecedence(verbose: verbose)]
+        case "pac-http-retry":
+            return [try await PACHTTPRetryScenarios.run(verbose: verbose)]
         case "pac-unsupported-only":
             return [try await PACRoutingScenarios.unsupportedOnly(verbose: verbose)]
         case "strict-direct-reachable":

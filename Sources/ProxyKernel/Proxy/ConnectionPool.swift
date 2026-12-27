@@ -214,6 +214,11 @@ package struct StreamingExchangeResult {
 package struct StreamingExchangeAttempt {
     package let upstream: UpstreamProxy?
     package let result: EventLoopFuture<StreamingExchangeResult>
+    // An idle connection can belong to another loop. Once acquired, even a failed first write may
+    // have sent bytes. Only a failed acquisition proves a PAC alternative cannot duplicate a request.
+    fileprivate let acquired: NIOLockedValueBox<Bool>?
+
+    var failedBeforeExchange: Bool { acquired?.withLockedValue { !$0 } ?? false }
 }
 
 /// An upstream connection and the pool's bookkeeping for it.
@@ -476,14 +481,18 @@ package final class ConnectionPool: @unchecked Sendable {
         authSource: String? = nil,
         forcedProxy: UpstreamProxy? = nil
     ) -> StreamingExchangeAttempt {
+        let acquired = forcedProxy.map { _ in NIOLockedValueBox(false) }
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: ExchangeOrigin(head), { attempt in
-            streamingExchange(head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource, attempt: attempt)
+            streamingExchange(
+                head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource,
+                attempt: attempt, acquired: acquired
+            )
         }) else {
             return StreamingExchangeAttempt(
-                upstream: nil, result: group.next().makeFailedFuture(ConnectionPoolError.noUpstreamsConfigured)
+                upstream: nil, result: group.next().makeFailedFuture(ConnectionPoolError.noUpstreamsConfigured), acquired: nil
             )
         }
-        return StreamingExchangeAttempt(upstream: attempt.upstream, result: attempt.result)
+        return StreamingExchangeAttempt(upstream: attempt.upstream, result: attempt.result, acquired: acquired)
     }
 
     private func streamingExchange(
@@ -491,7 +500,8 @@ package final class ConnectionPool: @unchecked Sendable {
         requestBody: HTTPRequestBody?,
         clientChannel: Channel,
         authSource: String?,
-        attempt: UpstreamAttempt
+        attempt: UpstreamAttempt,
+        acquired: NIOLockedValueBox<Bool>?
     ) -> EventLoopFuture<StreamingExchangeResult> {
         let proxy = attempt.proxy
         let start = Date()
@@ -504,6 +514,7 @@ package final class ConnectionPool: @unchecked Sendable {
             guard let self else {
                 return connection.channel.eventLoop.makeFailedFuture(ConnectionPoolError.invalidResponse)
             }
+            acquired?.withLockedValue { $0 = true }
             return self.attributingRetirement(self.performStreamingExchange(
                 head: head,
                 requestBody: requestBody,
@@ -1843,7 +1854,7 @@ package final class ConnectionPool: @unchecked Sendable {
         )
     }
 
-    private static func isIdempotentMethod(_ method: HTTPMethod) -> Bool {
+    static func isIdempotentMethod(_ method: HTTPMethod) -> Bool {
         switch method {
         case .GET, .HEAD, .OPTIONS, .TRACE:
             return true
@@ -1857,28 +1868,22 @@ package final class ConnectionPool: @unchecked Sendable {
         // pool refused it locally; the message fallback below would
         // otherwise match a "closed".
         if ConnectionPoolError.isLocalNonUpstreamFailure(error) { return false }
-        if let channelError = error as? ChannelError {
-            switch channelError {
-            case .eof, .ioOnClosedChannel, .alreadyClosed:
-                return true
-            default:
-                break
-            }
-        }
-
-        if let ioError = error as? IOError {
-            switch ioError.errnoCode {
-            case ECONNRESET, EPIPE, ETIMEDOUT:
-                return true
-            default:
-                break
-            }
-        }
-
+        if isConnectionReset(error) { return true }
         let message = error.localizedDescription.lowercased()
         return message.contains("connection reset")
             || message.contains("broken pipe")
             || message.contains("closed")
+    }
+
+    /// PAC fallback must not turn a credential or policy refusal into a retry by matching its error text.
+    static func isConnectionReset(_ error: Error) -> Bool {
+        if let error = error as? IOError {
+            return [ECONNRESET, EPIPE, ETIMEDOUT].contains(error.errnoCode)
+        }
+        switch error as? ChannelError {
+        case .eof, .ioOnClosedChannel, .alreadyClosed: return true
+        default: return false
+        }
     }
 }
 

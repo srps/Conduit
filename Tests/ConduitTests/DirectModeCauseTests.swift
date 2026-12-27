@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOCore
+import NIOHTTP1
 import XCTest
 @testable import ProxyKernel
 
@@ -139,18 +141,34 @@ final class DirectModeCauseTests: XCTestCase {
     }
 
     func testStreamingInterruptionSuppressesDirectFallbackReplay() {
-        XCTAssertFalse(HTTPProxyHandler.shouldFallbackToDirectAfterProxyExchangeFailure(
-            hasDirectFallback: true,
-            error: ConnectionPoolError.streamingResponseInterrupted
-        ))
-        XCTAssertTrue(HTTPProxyHandler.shouldFallbackToDirectAfterProxyExchangeFailure(
-            hasDirectFallback: true,
-            error: ConnectionPoolError.invalidResponse
-        ))
-        XCTAssertFalse(HTTPProxyHandler.shouldFallbackToDirectAfterProxyExchangeFailure(
-            hasDirectFallback: false,
-            error: ConnectionPoolError.invalidResponse
-        ))
+        for error in [ConnectionPoolError.streamingResponseInterrupted, .clientClosedDuringResponse,
+                      .poolExhausted, .authHandshakeLimitExceeded, .authenticationRejected, .authenticationUnavailable,
+                      .vpnTransitionDuringConnect, .connectionTrackingFull, .bodyTooLargeForReplay, .noUpstreamsConfigured] {
+            for before in [true, false] {
+                XCTAssertFalse(
+                    HTTPProxyHandler.canTryNextPACRoute(method: .GET, failedBeforeExchange: before, error: error),
+                    "\(error) must terminate this exchange. A PAC alternative cannot repair a refusal or a started response (#430)."
+                )
+            }
+        }
+        XCTAssertFalse(HTTPProxyHandler.canTryNextPACRoute(method: .GET, failedBeforeExchange: true, error: CancellationError()))
+    }
+
+    func testOnlyAFailedDialAllowsMovingAPOSTToAnotherPACRoute() {
+        let refused = IOError(errnoCode: ECONNREFUSED, reason: "synthetic failed dial")
+        let partial = IOError(errnoCode: EPIPE, reason: "synthetic partial body write")
+        for method in [HTTPMethod.POST, .PATCH, .RAW(value: "CUSTOM")] {
+            XCTAssertTrue(HTTPProxyHandler.canTryNextPACRoute(method: method, failedBeforeExchange: true, error: refused))
+            for error: Error in [partial, ChannelError.eof, ConnectionPoolError.upstreamResponseTimedOut, ConnectionPoolError.invalidResponse] {
+                XCTAssertFalse(
+                    HTTPProxyHandler.canTryNextPACRoute(method: method, failedBeforeExchange: false, error: error),
+                    "A failed write or lost reply does not prove \(method) was unprocessed. Do not send it twice (#430)."
+                )
+            }
+        }
+        for error: Error in [partial, ConnectionPoolError.invalidResponse, ConnectionPoolError.upstreamResponseTimedOut] {
+            XCTAssertTrue(HTTPProxyHandler.canTryNextPACRoute(method: .GET, failedBeforeExchange: false, error: error))
+        }
     }
 
     func testPACProxyChainReusesConfiguredUpstreamBeforeDynamicFallback() {
