@@ -99,7 +99,7 @@ final class FirstRunSetupController: ObservableObject {
             let config = try app.loadImport(from: url)
             flow.imported(config, fileName: url.lastPathComponent)
             record("setup.imported", "outcome=accepted upstreams=\(config.enabledUpstreams.count) pac=\(!config.pacURL.isEmpty)")
-            enteredAuthentication()
+            authenticationChanged()
         } catch {
             flow.importRefused(error.localizedDescription)
             record("setup.imported", "outcome=refused", level: .warning)
@@ -108,14 +108,14 @@ final class FirstRunSetupController: ObservableObject {
 
     func continueFromUpstream() {
         flow.continueFromUpstream()
-        if flow.step == .authentication { enteredAuthentication() }
+        if flow.step == .authentication { authenticationChanged() }
     }
 
     /// A non-empty password is hashed here and the plaintext is not kept; the hash reaches the Keychain only when the test saves.
     func continueFromAuthentication(password: String) {
         if !flow.passwordEntered { ntHash = nil }
         if flow.authentication == .ntlm, let app {
-            flow.hasSavedPassword = app.credentialManager.hasSavedCredentials(for: flow.composed())
+            flow.savedPassword = app.savedPasswordForSetup(flow.composed())
         }
         if flow.authentication == .ntlm, !password.isEmpty {
             do {
@@ -234,7 +234,7 @@ final class FirstRunSetupController: ObservableObject {
                 return fail(.save, app.lastErrorMessage ?? "the password was not saved to the Keychain.")
             }
             ntHash = nil
-            flow.hasSavedPassword = true
+            flow.savedPassword = .saved
         }
         record("setup.applied", "origin=\(Self.name(flow.origin)) route=\(flow.route.rawValue) auth=\(flow.authentication.rawValue) "
             + "port=\(config.localPort)")
@@ -320,16 +320,10 @@ final class FirstRunSetupController: ObservableObject {
 
     // MARK: - Helpers
 
-    private func enteredAuthentication() {
-        guard let app else { return }
-        flow.hasSavedPassword = app.credentialManager.hasSavedCredentials(for: flow.composed())
-        if flow.authentication == .kerberos { checkKerberosTicket() }
-    }
-
-    /// Kerberos is the default choice, so its ticket is read as soon as the screen shows it.
+    /// Check only the selected sign-in method when its screen opens or the selection changes.
     func authenticationChanged() {
         if flow.authentication == .ntlm, let app {
-            flow.hasSavedPassword = app.credentialManager.hasSavedCredentials(for: flow.composed())
+            flow.savedPassword = app.savedPasswordForSetup(flow.composed())
         } else if flow.authentication == .kerberos, flow.kerberosTicket == nil {
             checkKerberosTicket()
         }

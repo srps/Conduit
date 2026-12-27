@@ -287,9 +287,14 @@ struct FirstRunSetupView: View {
             }
         }
         .labelsHidden()
-        note(flow.hasSavedPassword
-            ? "A password is already saved for this user. Leave the field empty to keep it."
-            : "Conduit stores only the password's NTLM hash, in your login keychain.")
+        switch flow.savedPassword {
+        case .saved:
+            note("A password is already saved for this user. Leave the field empty to keep it.")
+        case .missing:
+            note("Conduit stores only the password's NTLM hash, in your login keychain.")
+        case .unavailable:
+            note("Conduit could not check for a saved password. Leave the field empty to retry, or enter a replacement.")
+        }
     }
 
     // MARK: - Local port

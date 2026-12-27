@@ -1158,7 +1158,7 @@ package final class FakeDNSProbe: @unchecked Sendable {
     }
 }
 
-// MARK: - InMemorySecretStore
+// MARK: - Credential storage
 
 /// One synthetic generic password. Check the actual Security dictionaries
 /// at the storage boundary without retaining a query or logging a value.
@@ -1238,6 +1238,8 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     private var secrets: [String: SecretBytes] = [:]
     private var _loads = 0
     private var _existsCalls = 0
+    private var _saveFailure: (any Error)?
+    private var _existenceFailure: (any Error)?
     private var _loadFailure: (any Error)?
     private var _loadDelay: TimeInterval = 0
 
@@ -1250,6 +1252,16 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
 
     /// How many times `exists(account:)` has been called.
     package var existsCalls: Int { lock.withLock { _existsCalls } }
+
+    package var saveFailure: (any Error)? {
+        get { lock.withLock { _saveFailure } }
+        set { lock.withLock { _saveFailure = newValue } }
+    }
+
+    package var existenceFailure: (any Error)? {
+        get { lock.withLock { _existenceFailure } }
+        set { lock.withLock { _existenceFailure = newValue } }
+    }
 
     /// Thrown by every `load(account:)` while set.
     package var loadFailure: (any Error)? {
@@ -1265,7 +1277,10 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     }
 
     package func save(secret: SecretBytes, account: String) throws {
-        lock.withLock { secrets[account] = secret }
+        try lock.withLock {
+            if let failure = _saveFailure { throw failure }
+            secrets[account] = secret
+        }
     }
 
     private let holdCondition = NSCondition()
@@ -1298,8 +1313,9 @@ package final class InMemorySecretStore: SecretStore, @unchecked Sendable {
     }
 
     package func exists(account: String) throws -> Bool {
-        lock.withLock {
+        try lock.withLock {
             _existsCalls += 1
+            if let failure = _existenceFailure { throw failure }
             return secrets[account] != nil
         }
     }

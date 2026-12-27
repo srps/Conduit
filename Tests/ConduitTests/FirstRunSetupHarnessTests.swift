@@ -72,6 +72,30 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertEqual(events(state, named: "setup.offered").last?.detail, "trigger=menu")
     }
 
+    func testUnavailableStoreDoesNotReopenEnrollmentAndSetupCanRetry() async throws {
+        let harness = try makeHarness {
+            $0.upstreams = [UpstreamProxy(name: "", host: "proxy.example.test", port: 8080, priority: 0)]
+            $0.authMode = .ntlmv2
+            $0.username = "synthetic"
+        }
+        harness.secrets.existenceFailure = KeychainStoreError.invalidData
+        let state = await harness.ready()
+        XCTAssertFalse(state.isShowingOnboarding, "Only a confirmed missing item should invite replacement on launch (#473).")
+        XCTAssertEqual(events(state, named: "auth.credentials_unavailable").last?.detail, "source=setup reason=invalid_payload")
+        let setup = state.setup
+        setup.open(.menu)
+        setup.setUpManually()
+        setup.continueFromUpstream()
+        setup.continueFromAuthentication(password: "")
+        XCTAssertEqual(setup.flow.step, .authentication)
+        XCTAssertEqual(setup.flow.savedPassword, .unavailable(reason: "invalid_payload"))
+        XCTAssertTrue(setup.flow.problems.contains { $0.contains("keychain") })
+        harness.secrets.existenceFailure = nil
+        try state.credentialManager.saveHash(.repeating(1, count: 16), for: setup.flow.composed())
+        setup.continueFromAuthentication(password: "")
+        XCTAssertEqual(setup.flow.step, .localPort, "Retry must check the same identity again without requiring a replacement (#473).")
+    }
+
     func testAPACURLAloneCountsAsConfigured() async throws {
         let harness = try makeHarness { $0.pacURL = "http://pac.example.test/proxy.pac" }
         let state = await harness.ready()
@@ -198,7 +222,7 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         await harness.settle("the test ended", timeoutMilliseconds: 10_000) { !setup.flow.isTesting && setup.flow.test != .notRun }
         XCTAssertEqual(harness.secrets.accounts, ["EXAMPLE|alice|\(state.config.profileName)"])
         XCTAssertEqual(try harness.savedConfig.authMode, .ntlmv2)
-        XCTAssertTrue(setup.flow.hasSavedPassword, "a second test keeps the saved password")
+        XCTAssertEqual(setup.flow.savedPassword, .saved, "a second test keeps the saved password")
     }
 
     // MARK: Port conflict

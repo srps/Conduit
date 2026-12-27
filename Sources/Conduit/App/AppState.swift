@@ -441,8 +441,13 @@ final class AppState: ObservableObject {
         phase = .ready
         if FirstRunSetup.isNeeded(by: config), !setupWasClosed() {
             setup.open(.launch)
-        } else {
-            isShowingOnboarding = config.authMode == .ntlmv2 && !credentialManager.hasSavedCredentials(for: config)
+        } else if config.authMode == .ntlmv2 {
+            switch savedPasswordForSetup(config) {
+            case .missing: isShowingOnboarding = true
+            case .saved: break
+            case .unavailable:
+                lastErrorMessage = "Could not check the saved password. Check Keychain access and reopen Authentication settings."
+            }
         }
         updateCoordinator.onStatus = { [weak self] status in self?.updateStatus = status }
         updateCoordinator.start(automaticChecks: appPreferences.automaticUpdateChecks)
@@ -811,6 +816,15 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Credentials
+
+    func savedPasswordForSetup(_ config: ProxyConfig) -> SavedCredentialStatus {
+        let status = credentialManager.savedCredentialStatus(for: config)
+        if case .unavailable(let reason) = status {
+            record(RuntimeEvent(kind: .auth, event: "auth.credentials_unavailable",
+                                detail: "source=setup reason=\(reason)"), level: .warning)
+        }
+        return status
+    }
 
     func savePassword(_ password: String) {
         // After the quit's fence no app administration starts: the store is not written, and the host is not told.

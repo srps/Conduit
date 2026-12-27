@@ -86,6 +86,19 @@ final class KeychainAccessTests: XCTestCase {
         XCTAssertTrue(try manager.loadCredentials(for: config).ntHash == original)
     }
 
+    func testFailedLookupIsDistinctFromMissingWithoutReadingThePayload() throws {
+        let store = InMemorySecretStore()
+        let manager = CredentialManager(identityProvider: { ("", "", "") }, store: store)
+        let config = ProxyConfig.testFixture()
+        XCTAssertEqual(manager.savedCredentialStatus(for: config), .missing)
+        try manager.saveHash(.repeating(1, count: 16), for: config)
+        store.existenceFailure = KeychainStoreError.unexpectedStatus(errSecInteractionNotAllowed)
+        XCTAssertEqual(manager.savedCredentialStatus(for: config), .unavailable(reason: "interaction_not_allowed"))
+        store.existenceFailure = nil
+        XCTAssertEqual(manager.savedCredentialStatus(for: config), .saved)
+        XCTAssertEqual(store.loads, 0)
+    }
+
     func testProxyCredentialsCodableRoundTrip() throws {
         let original = ProxyCredentials(
             username: "testuser",
