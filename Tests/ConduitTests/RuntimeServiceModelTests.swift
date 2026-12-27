@@ -33,7 +33,7 @@ final class RuntimeServiceModelTests: XCTestCase {
 
     @RuntimeActor func testWaitLifetimeAgreesWithTheReferenceOnSeededLongWalks() async throws {
         for seed in 1...150 {
-            var generator = SplitMix64(state: UInt64(seed))
+            var generator = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<40).map { _ in WaitAction.allCases[Int(generator.next() % UInt64(WaitAction.allCases.count))] }
             if let failure = try replayWait(sequence) {
                 return XCTFail("seed \(seed) produced a wait counterexample: \(failure)")
@@ -60,7 +60,7 @@ final class RuntimeServiceModelTests: XCTestCase {
 
     @RuntimeActor func testWorkLifetimeAgreesWithTheReferenceOnSeededLongWalks() async throws {
         for seed in 1...150 {
-            var generator = SplitMix64(state: UInt64(seed))
+            var generator = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<40).map { _ in WorkAction.alphabet[Int(generator.next() % UInt64(WorkAction.alphabet.count))] }
             if let failure = try replayWork(sequence) {
                 return XCTFail("seed \(seed) produced a work counterexample: \(failure)")
@@ -335,19 +335,6 @@ private final class WaitModeBox: @unchecked Sendable {
 /// The registration token of the replay's latest park, so a wake can remove exactly that registration.
 private final class WaitTokenBox: @unchecked Sendable {
     var current = RuntimeWaiterToken()
-}
-
-/// A deterministic generator for seeded walks.
-private struct SplitMix64 {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state = state &+ 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
-    }
 }
 
 extension RuntimeGatePhase {

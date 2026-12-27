@@ -31,7 +31,7 @@ final class PrivateConfigCodecTests: XCTestCase {
         let reference = try PrivateConfigurationDecoder.decode(readFrame(bytes, chunkSize: bytes.count))
         XCTAssertEqual(reference, request)
 
-        var generator = PrivateConfigSplitMix(state: 0x5EED)
+        var generator = SplitMix64(seed: 0x5EED)
         for _ in 0..<64 {
             let chunk = Int.random(in: 1...4_096, using: &generator)
             let body = try readFrame(bytes, chunkSize: chunk)
@@ -322,7 +322,7 @@ final class PrivateConfigCodecTests: XCTestCase {
     /// rewritten length, and a second frame behind the first. The seed replays a failing case.
     func testReaderAgreesWithReferenceParserOnSeededMutations() throws {
         let base = try PrivateConfigurationEncoder.encode(PrivateConfigSamples.request(profileName: "seeded")).bytes()
-        var generator = PrivateConfigSplitMix(state: 0xFA11)
+        var generator = SplitMix64(seed: 0xFA11)
         for caseNumber in 0..<200 {
             let input = mutate(base, &generator)
             let chunk = Int.random(in: 1...4_096, using: &generator)
@@ -553,7 +553,7 @@ final class PrivateConfigCodecTests: XCTestCase {
     }
 
     /// One seeded mutation of `base`. Each kind keeps the input bounded, since `base` is one small frame.
-    private func mutate(_ base: [UInt8], _ generator: inout PrivateConfigSplitMix) -> [UInt8] {
+    private func mutate(_ base: [UInt8], _ generator: inout SplitMix64) -> [UInt8] {
         var bytes = base
         switch Int.random(in: 0..<6, using: &generator) {
         case 0:
@@ -684,19 +684,6 @@ enum ReferenceFrameParser {
         guard terminator < input.count else { return .open }
         guard input[terminator] == 0x0A else { return .refused(.malformedBody) }
         return .frame(body: Array(input[bodyStart..<terminator]), consumed: terminator + 1)
-    }
-}
-
-/// A deterministic generator, so a failing segmentation can be replayed.
-struct PrivateConfigSplitMix: RandomNumberGenerator {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var mixed = state
-        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
-        return mixed ^ (mixed >> 31)
     }
 }
 

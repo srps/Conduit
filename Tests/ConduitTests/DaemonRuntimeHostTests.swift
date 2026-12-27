@@ -441,24 +441,6 @@ private func withGatedSettleFixture(
     await fixture.teardown()
 }
 
-/// The SplitMix64 step of `LifecycleLaneModelTests`, kept private here because that file's type of the same name is
-/// private too, so the two cannot share one declaration.
-private struct WarmupBatchGenerator: RandomNumberGenerator {
-    private var state: UInt64
-
-    init(seed: UInt64) {
-        state = seed
-    }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
-    }
-}
-
 /// A bounded model of the credential warm-up producer's coalescing, run over the real `CredentialManager` and the gated
 /// store fixture. Only one state is explored: a first physical read held open, a batch of requests sent meanwhile, then
 /// the release. The alphabet is three request choices, one per counting sink. The oracle is computed from the batch
@@ -484,7 +466,7 @@ final class DaemonRuntimeHostWarmupModelTests: XCTestCase {
 
     /// Sixteen batches of eight requests, drawn from the same alphabet with a fixed seed.
     @RuntimeActor private func seededBatches() -> [[Choice]] {
-        var generator = WarmupBatchGenerator(seed: 0x0033_5EED)
+        var generator = SplitMix64(seed: 0x0033_5EED)
         return (0..<16).map { _ in (0..<8).map { _ in Choice.allCases.randomElement(using: &generator)! } }
     }
 

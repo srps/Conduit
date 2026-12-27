@@ -862,7 +862,7 @@ final class RuntimeCollectionLedgerTests: XCTestCase {
             } while nextIndices(&indices, base: alphabet.count)
         }
         for seed in 1...100 {
-            var random = SplitMix64(state: UInt64(seed))
+            var random = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<25).map { _ in alphabet[Int(random.next() % UInt64(alphabet.count))] }
             if let failure = try replayCrossKind(sequence, limits: limits, bytes: bytes) {
                 return XCTFail("cross-kind walk seed \(seed): \(failure)")
@@ -1108,7 +1108,7 @@ final class RuntimeCollectionLedgerTests: XCTestCase {
             } while nextIndices(&indices, base: alphabet.count)
         }
         for seed in 1...100 {
-            var random = SplitMix64(state: UInt64(seed))
+            var random = SplitMix64(seed: UInt64(seed))
             let sequence = (0..<25).map { _ in alphabet[Int(random.next() % UInt64(alphabet.count))] }
             if let failure = try replay(sequence, limits: limits, rowBytes: rowBytes) {
                 return XCTFail("walk seed \(seed): \(failure)")
@@ -1116,19 +1116,6 @@ final class RuntimeCollectionLedgerTests: XCTestCase {
             checked += 1
         }
         XCTAssertEqual(checked, 22_620 + 100, "every planned sequence was checked")
-    }
-}
-
-/// A fixed, seeded generator, so a walk is reproducible from its seed.
-private struct SplitMix64 {
-    var state: UInt64
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var value = state
-        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-        return value ^ (value >> 31)
     }
 }
 
