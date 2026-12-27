@@ -2,7 +2,6 @@
 import Darwin
 import Dispatch
 import Foundation
-import ProxyKernel
 
 package struct CommandResult: Sendable {
     package let exitCode: Int32

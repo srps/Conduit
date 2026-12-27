@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 /// One settled network-path report: the newest path once a burst of

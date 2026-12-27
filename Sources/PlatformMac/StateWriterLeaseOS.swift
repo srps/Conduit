@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
-import Foundation
 
 /// The advisory `flock(2)` lease on `state-writer.lock` inside a canonical
 /// root. Synchronous: call it off the MainActor.

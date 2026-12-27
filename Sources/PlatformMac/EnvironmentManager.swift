@@ -197,7 +197,6 @@ package final class EnvironmentManager: @unchecked Sendable {
             }
             reportedSkips[target] = nil
             guard let next = transform(contents) else { return .unchanged }
-            if case .unmanaged(let text) = contents, text == next { return .unchanged }
             if case .managed(let text, _) = contents, text == next { return .unchanged }
             guard readProfile(target) == contents else { continue }
             let file = url(for: target)

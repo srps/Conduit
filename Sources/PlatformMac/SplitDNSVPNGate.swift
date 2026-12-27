@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import ProxyKernel
 
 /// Single source of truth for the VPN-gating policy on split-DNS entry

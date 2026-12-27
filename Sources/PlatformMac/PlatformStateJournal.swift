@@ -618,7 +618,6 @@ package final class PlatformStateJournal: @unchecked Sendable {
     }
 
     private struct Envelope: Decodable {
-        let version: Int
         let records: [PlatformStateRecord]
     }
 
