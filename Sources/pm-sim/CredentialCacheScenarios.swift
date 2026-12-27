@@ -162,6 +162,23 @@ enum CredentialCacheScenarios {
         await warmup.withLockedValue { $0 }?.value
         let startReads = store.loads - readsBeforeStart
 
+        // A refused replacement invalidates the cache. Read again through
+        // the manager to make sure the previous item is still usable (#473).
+        store.saveFailure = KeychainStoreError.unexpectedStatus(errSecAuthFailed)
+        var refused = false
+        do {
+            try manager.saveHash(.repeating(8, count: 16), for: config)
+        } catch KeychainStoreError.unexpectedStatus(errSecAuthFailed) {
+            refused = true
+        }
+        let retained = try manager.loadCredentials(for: config).ntHash == .repeating(7, count: 16)
+        store.existenceFailure = KeychainStoreError.unexpectedStatus(errSecInteractionNotAllowed)
+        let unavailableItem = manager.savedCredentialStatus(for: config)
+        store.existenceFailure = nil
+        let savedItem = manager.savedCredentialStatus(for: config)
+        try manager.clear(for: config)
+        let absentItem = manager.savedCredentialStatus(for: config)
+
         return ScenarioResult(
             name: name, clientCount: burst * 4,
             clientsOpened: healthy.opened + failing.opened + recovered.opened + started.opened,
@@ -181,6 +198,9 @@ enum CredentialCacheScenarios {
                 .init("a proxy start's read waits for the prompt a handshake already raised",
                       started.readStarted && startReads == 1),
                 .init("the burst at a proxy start falls back to NTLM and opens", started.opened == burst),
+                .init("a refused replacement keeps the previous item usable", refused && retained),
+                .init("an unavailable Keychain must not trigger missing-password setup",
+                      unavailableItem == .unavailable(reason: "interaction_not_allowed") && savedItem == .saved && absentItem == .missing),
             ],
             notes: [
                 "burst=\(burst)", "healthyReads=\(healthyReads)", "failingReads=\(failingReads)",

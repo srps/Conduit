@@ -260,15 +260,28 @@ final class FirstRunSetupTests: XCTestCase {
         XCTAssertEqual(setup.problems.count, 2)
 
         setup.username = "alice"
-        setup.hasSavedPassword = true
+        setup.savedPassword = .saved
         setup.continueFromAuthentication()
         XCTAssertEqual(setup.step, .localPort, "a saved password is kept")
 
         setup.back()
-        setup.hasSavedPassword = false
+        setup.savedPassword = .missing
         setup.passwordWasEntered()
         setup.continueFromAuthentication()
         XCTAssertEqual(setup.step, .localPort)
+    }
+
+    func testFailedPreparationDiscardsThePreviousEntryAndHoldsTheSignInStep() {
+        var setup = manualSetup()
+        setup.upstreamHost = "proxy.example.com"
+        setup.continueFromUpstream()
+        setup.authentication = .ntlm
+        setup.username = "synthetic"
+        setup.passwordWasEntered()
+        setup.passwordPreparationFailed()
+        XCTAssertFalse(setup.passwordEntered)
+        XCTAssertEqual(setup.step, .authentication)
+        XCTAssertFalse(setup.problems.isEmpty)
     }
 
     func testChangingTheUserForgetsThePasswordEnteredForTheLastOne() {
@@ -278,10 +291,10 @@ final class FirstRunSetupTests: XCTestCase {
         setup.authentication = .ntlm
         setup.username = "alice"
         setup.passwordWasEntered()
-        setup.hasSavedPassword = true
+        setup.savedPassword = .saved
         setup.username = "bob"
         XCTAssertFalse(setup.passwordEntered)
-        XCTAssertFalse(setup.hasSavedPassword)
+        XCTAssertEqual(setup.savedPassword, .missing)
         setup.continueFromAuthentication()
         XCTAssertEqual(setup.step, .authentication, "bob needs his own password")
     }

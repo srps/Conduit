@@ -1335,10 +1335,10 @@ final class AppStateHarnessTests: XCTestCase {
         XCTAssertTrue(state.beginQuit())
 
         state.savePassword("after-the-fence")
-        XCTAssertFalse(state.credentialManager.hasSavedCredentials(for: state.config), "no Keychain save after the fence")
+        XCTAssertEqual(state.credentialManager.savedCredentialStatus(for: state.config), .missing, "no Keychain save after the fence")
         try state.credentialManager.saveHash(SecretBytes(Array(repeating: UInt8(7), count: 16)), for: state.config)
         state.clearCredentials()
-        XCTAssertTrue(state.credentialManager.hasSavedCredentials(for: state.config), "no Keychain clear after the fence")
+        XCTAssertEqual(state.credentialManager.savedCredentialStatus(for: state.config), .saved, "no Keychain clear after the fence")
 
         state.installHelper()
         state.uninstallHelper()

@@ -53,6 +53,7 @@ struct AuthenticationSettingsView: View {
 
     @ViewBuilder
     private var credentialSections: some View {
+        let status = appState.credentialManager.savedCredentialStatus(for: appState.config)
         Section {
             credentialFields
         } header: {
@@ -72,7 +73,7 @@ struct AuthenticationSettingsView: View {
                 }
                 .help("Set or replace the stored password and pick up VPN DNS servers.")
 
-                if appState.config.authMode == .ntlmv2 || appState.credentialManager.hasSavedCredentials(for: appState.config) {
+                if appState.config.authMode == .ntlmv2 || status == .saved {
                     Button("Clear Saved Credentials") {
                         appState.clearCredentials()
                     }
@@ -82,9 +83,11 @@ struct AuthenticationSettingsView: View {
         } header: {
             Text("Credentials")
         } footer: {
-            SettingsNote(appState.credentialManager.hasSavedCredentials(for: appState.config)
-                ? "Credentials for this profile are saved in the Keychain."
-                : "No credentials are saved for this profile.")
+            switch status {
+            case .saved: SettingsNote("Credentials for this profile are saved in the Keychain.")
+            case .missing: SettingsNote("No credentials are saved for this profile.")
+            case .unavailable: SettingsNote("Could not check saved credentials. Check Keychain access, then reopen Authentication.")
+            }
         }
     }
 

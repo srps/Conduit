@@ -79,8 +79,7 @@ struct FirstRunSetup: Equatable {
     var domain: String { didSet { if domain != oldValue { identityChanged() } } }
     /// A password was entered in this run. The hash stays with the controller, never in this value.
     private(set) var passwordEntered = false
-    /// The Keychain already holds a password for the composed identity.
-    var hasSavedPassword = false
+    var savedPassword: SavedCredentialStatus = .missing
     private(set) var kerberosTicket: KerberosTicketStatus?
     var localPort: String {
         didSet { if localPort != oldValue { portCheck = .notChecked } }
@@ -218,9 +217,14 @@ struct FirstRunSetup: Equatable {
         passwordEntered = true
     }
 
+    mutating func passwordPreparationFailed() {
+        passwordEntered = false
+        problems = ["Could not prepare the password. Enter it again to retry."]
+    }
+
     private mutating func identityChanged() {
         passwordEntered = false
-        hasSavedPassword = false
+        savedPassword = .missing
     }
 
     mutating func continueFromAuthentication() {
@@ -234,8 +238,14 @@ struct FirstRunSetup: Equatable {
         if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             problems.append("Enter your user name.")
         }
-        if !passwordEntered && !hasSavedPassword {
-            problems.append("Enter your password. Conduit keeps only its NTLM hash, in your login keychain.")
+        if !passwordEntered {
+            switch savedPassword {
+            case .saved: break
+            case .missing:
+                problems.append("Enter your password. Conduit keeps only its NTLM hash, in your login keychain.")
+            case .unavailable:
+                problems.append("Check access to your login keychain, then try Continue again.")
+            }
         }
         return problems
     }
