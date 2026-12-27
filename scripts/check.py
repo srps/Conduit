@@ -134,6 +134,8 @@ CHECKS = [
          script('test-security-boundaries.py', '{bin}/pm-proxy'),
          paths=('Sources/', *PACKAGE, 'scripts/test-observable-target-redaction.py', 'scripts/test-security-boundaries.py')),
     tool('perf-gate', 'simulator', script('perf-gate.sh'), alone=True, paths=('Sources/', *PACKAGE, 'scripts/perf-gate.sh')),
+    # Counts the whole process's heap, so it runs apart from the other scenarios.
+    tool('memory-growth', 'simulator', *sim('memory-growth')),
     tool('simulator-scenarios', 'simulator', script('test-sim-outcomes.py', '{bin}/pm-sim'), *sim('all'),
          paths=('Sources/', *PACKAGE, 'scripts/test-sim-outcomes.py')),
     tool('http-wire-target', 'simulator', script('test-http-wire-target.py', '{bin}/pm-proxy'),

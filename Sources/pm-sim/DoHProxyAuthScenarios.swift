@@ -147,7 +147,7 @@ enum DoHProxyAuthScenarios {
 
 final class ScriptedHTTPProxy: @unchecked Sendable {
     enum Mode: Sendable {
-        case answer(ip: String)
+        case answer(ip: String, ttl: Int = 60)
         case challenge
         /// Records the request and closes without an answer.
         case hangUp
@@ -222,8 +222,8 @@ private final class ScriptedHTTPProxyHandler: ChannelInboundHandler, @unchecked 
         case .hangUp:
             channel.close(promise: nil)
             return
-        case .answer(let ip):
-            let body = #"{"Status":0,"Answer":[{"type":1,"TTL":60,"data":"\#(ip)"}]}"#
+        case .answer(let ip, let ttl):
+            let body = #"{"Status":0,"Answer":[{"type":1,"TTL":\#(ttl),"data":"\#(ip)"}]}"#
             response = "HTTP/1.1 200 OK\r\nContent-Type: application/dns-json\r\n" +
                 "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         case .challenge:
