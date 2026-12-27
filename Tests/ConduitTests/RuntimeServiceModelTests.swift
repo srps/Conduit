@@ -518,7 +518,6 @@ struct WorkReferenceModel {
         if let dropped = queued[module] {
             ops[dropped - 1].physical = .closed
             ops[dropped - 1].pending = false
-            queued[module] = nil
         }
         queued[module] = index
         candidate[module] = index

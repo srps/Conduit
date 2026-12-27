@@ -77,7 +77,6 @@ struct RuntimeServiceProfilePackSummary {
 
 /// Encoded row sizes of one projection: the mean, the 95th percentile and the maximum, all integer bytes, and the exact total.
 struct RuntimeServiceProfileRowStats {
-    let count: Int
     let total: Int
     let mean: Int
     let p95: Int
@@ -197,7 +196,6 @@ enum RuntimeServiceProfileKernels {
         let sorted = sizes.sorted()
         let p95Index = sorted.isEmpty ? 0 : min(sorted.count - 1, Int((Double(sorted.count) * 0.95).rounded(.up)) - 1)
         return RuntimeServiceProfileRowStats(
-            count: sizes.count,
             total: total,
             mean: sizes.isEmpty ? 0 : total / sizes.count,
             p95: sorted.isEmpty ? 0 : sorted[max(0, p95Index)],

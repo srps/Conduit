@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import Foundation
 import NIOCore
 import NIOEmbedded
-import NIOHTTP1
 import XCTest
 @testable import ProxyKernel
 

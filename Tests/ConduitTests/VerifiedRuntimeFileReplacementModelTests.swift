@@ -376,7 +376,6 @@ final class VerifiedRuntimeFileReplacementModelTests: XCTestCase {
         let wrongRole = Self.refuse(role: .journal, path: Self.path, staged: staged, stored: oldBytes)
         XCTAssertEqual(wrongRole, Expectation(outcome: .refused(.wrongRole(.journal)), observations: [], stored: oldBytes))
 
-        // The foreign file is seeded with the old bytes, so the expected stored bytes are those bytes, unchanged.
         let foreign = Self.refuse(role: .config, path: "/elsewhere/config.json", staged: staged, stored: oldBytes)
         XCTAssertEqual(foreign, Expectation(outcome: .refused(.outsideLeasedRoot), observations: [], stored: oldBytes))
 

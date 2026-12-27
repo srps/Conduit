@@ -3,7 +3,6 @@ import Foundation
 import NIOCore
 import NIOPosix
 import XCTest
-@testable import ProxyAuth
 @testable import ProxyKernel
 
 /// The pool applies the circuit-breaker time-window guard (`circuitBreakerWindowSeconds`): a burst of failures

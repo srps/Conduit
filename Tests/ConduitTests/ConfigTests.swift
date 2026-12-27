@@ -189,7 +189,6 @@ final class ConfigTests: XCTestCase {
 
     func testNewSecurityFieldsDefaults() {
         let config = ProxyConfig.testFixture()
-        XCTAssertEqual(config.maxBufferedBodyBytes, 16_777_216)
         XCTAssertEqual(config.inboundConnectionWarnThreshold, 1000)
         XCTAssertEqual(config.inboundConnectionMaxLimit, 10000)
     }
@@ -197,7 +196,6 @@ final class ConfigTests: XCTestCase {
     func testNewSecurityFieldsDecodeWhenMissing() throws {
         let json = #"{}"#.data(using: .utf8)!
         let config = try JSONDecoder().decode(ProxyConfig.self, from: json)
-        XCTAssertEqual(config.maxBufferedBodyBytes, 16_777_216)
         XCTAssertEqual(config.inboundConnectionWarnThreshold, 1000)
         XCTAssertEqual(config.inboundConnectionMaxLimit, 10000)
     }

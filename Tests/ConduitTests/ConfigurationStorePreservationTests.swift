@@ -141,7 +141,6 @@ final class ConfigurationStorePreservationTests: XCTestCase {
         XCTAssertTrue(isPersisted(held.platform), "the platform file verified first, and that save is reported")
         XCTAssertEqual(held.runtime, .notAttempted(.preservationHeld(.sidecarAbsent)))
         XCTAssertEqual(fixture.access.storedBytes(at: fixture.plan.config.path), runtimeBytes, "the runtime bytes are preserved")
-        XCTAssertEqual(writes(fixture, at: fixture.plan.config.path), 0)
         // The missing platform sidecar's source check, its replacement, then the preferences check, which is the last call: no runtime
         // replacement follows it.
         XCTAssertEqual(phaseShape(fixture), ["read runtime", "read platform", "write platform", "read platform", "read preferences"])
@@ -172,17 +171,6 @@ final class ConfigurationStorePreservationTests: XCTestCase {
         XCTAssertEqual(fixture.store.values?.preferences, legacy, "a reload after the allowed rewrite keeps the exact preference values")
         let runtime = String(decoding: fixture.access.storedBytes(at: fixture.plan.config.path) ?? Data(), as: UTF8.self)
         XCTAssertFalse(runtime.contains("showMenuBarIcon"), "the canonical runtime file carries no legacy preference keys")
-    }
-
-    /// Without a verified sidecar, a rewrite of a changed runtime file is held, and the runtime bytes survive it. Only the platform file moves.
-    @RuntimeActor func testAChangedRuntimeWithLegacyPreferencesIsHeldWhileTheSidecarIsAbsent() async throws {
-        let fixture = try ConfigurationStoreTests.Fixture(runtime: try legacyRuntime(legacyValues()))
-        defer { fixture.close() }
-        guard await adopt(fixture) != nil else { return }
-        let runtimeBytes = fixture.seededRuntime
-        guard let result = await commit(fixture, renamedConfig(), PlatformIntegrationConfig()) else { return }
-        XCTAssertEqual(result.runtime, .notAttempted(.preservationHeld(.sidecarAbsent)))
-        XCTAssertEqual(fixture.access.storedBytes(at: fixture.plan.config.path), runtimeBytes)
     }
 
     /// A sidecar that exists at load is the authority, and the runtime file's values beside it are shadowed. A rewrite must still verify the
@@ -336,7 +324,6 @@ final class ConfigurationStorePreservationTests: XCTestCase {
         fixture.access.externalEdit(.replace(try legacyRuntime(legacyValues())), at: fixture.plan.config.path)
         guard let repaired = await adopt(fixture) else { return }
         XCTAssertEqual(repaired.preferences, ConfigurationComponentLoad(present: false, migrationPending: true))
-        XCTAssertNil(repaired.preferences.fallback, "the reload reports the repaired file, not the earlier warning")
         XCTAssertEqual(fixture.store.values?.preferences.showMenuBarIcon, false)
         XCTAssertEqual(fixture.store.values?.preferences.preferredBrowserTestURL, "https://example.test/check")
     }

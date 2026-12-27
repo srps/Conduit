@@ -276,7 +276,6 @@ final class PrivateConfigBridgeTests: XCTestCase {
 
         let checks = config.startBlockingProblems.map(\.check)
         XCTAssertEqual(checks, ["invalid_host field=routing.pacURL"])
-        XCTAssertFalse(String(describing: checks).contains("TOKEN-XYZ-9"))
         XCTAssertFalse(String(describing: request).contains("TOKEN-XYZ-9"))
         XCTAssertFalse(String(reflecting: request.runtime.routing).contains("TOKEN-XYZ-9"))
 

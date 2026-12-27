@@ -51,15 +51,6 @@ final class AgentHarnessTests: XCTestCase {
         XCTAssertFalse(errors.isEmpty, "Negative port should be invalid")
     }
 
-    // MARK: - Ready File Path
-
-    func testReadyFilePathInStateDirectory() {
-        let tempDir = URL(fileURLWithPath: "/tmp/pm-test-ready")
-        let env = RuntimeEnvironment(configDirectory: tempDir)
-        let expected = tempDir.appendingPathComponent("ready.json")
-        XCTAssertEqual(env.configDirectory.appendingPathComponent("ready.json").path, expected.path)
-    }
-
     func testSnapshotFilePathInStateDirectory() {
         let tempDir = URL(fileURLWithPath: "/tmp/pm-test-snapshot")
         let env = RuntimeEnvironment(configDirectory: tempDir)

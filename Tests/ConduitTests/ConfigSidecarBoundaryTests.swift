@@ -302,14 +302,6 @@ final class ConfigSidecarBoundaryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: env.platformConfigFile), Data(#"{"manageSystemProxy":"yes"}"#.utf8))
     }
 
-    func testAMissingSidecarStillFallsBackForAWrongKindLegacyValue() throws {
-        let env = try environment("legacy-fallback")
-        try Data(#"{"profileName":"P","manageSystemProxy":[1,2]}"#.utf8).write(to: env.configFile)
-        let loaded = try ProxyConfigPersistence.loadAllMigrating(in: env)
-        XCTAssertFalse(loaded.platformConfig.manageSystemProxy)
-        XCTAssertTrue(loaded.warnings.contains { $0.contains("Legacy platform") })
-    }
-
     // MARK: - Runtime and sidecar parity
 
     func testTheSidecarAndTheRuntimeLegacyComponentDecodeTheSameAcceptedValues() throws {

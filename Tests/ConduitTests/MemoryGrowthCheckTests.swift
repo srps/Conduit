@@ -2,7 +2,6 @@
 import XCTest
 @testable import ConduitRuntime
 @testable import PlatformMac
-@testable import ProxyKernel
 
 final class MemoryGrowthCheckTests: XCTestCase {
     private func reading(_ megabytes: UInt64) -> Result<ProcessMemory, any Error> {

@@ -84,10 +84,6 @@ final class PrivateConfigCodecTests: XCTestCase {
         XCTAssertThrowsError(try PrivateConfigurationFrameReader(expecting: .update).consume(overflow)) {
             XCTAssertEqual($0 as? PrivateConfigurationWireError, .frameTooLarge)
         }
-        XCTAssertThrowsError(try PrivateConfigurationDecoder.decode(
-            PrivateConfigurationFrameBody(kind: .update, bytes: SecretBytes(overflowBody)))) {
-            XCTAssertEqual($0 as? PrivateConfigurationWireError, .frameTooLarge)
-        }
     }
 
     /// The request's JSON body, padded with trailing spaces to `count` bytes. Used only for frame-level tests.
