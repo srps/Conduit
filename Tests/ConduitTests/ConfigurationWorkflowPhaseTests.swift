@@ -11,8 +11,7 @@ import XCTest
 /// wrapped so one step parks its worker thread until the test releases it. The test admits Stop or Start while that step is parked,
 /// then checks the typed outcome. The files are the fake's in-memory bytes, and the scratch state root is held for the lease only.
 ///
-/// The exploration is bounded to the four cases below: {Stop, Start} admitted during {the pre-claim read, the replacement}. A claim
-/// revoked before a replacement starts writes nothing, and a replacement that started finishes its read-back and reports it.
+/// A claim revoked before replacement writes nothing. A replacement that started finishes its read-back and reports it.
 final class ConfigurationWorkflowPhaseTests: XCTestCase {
     /// The physical step a test parks. `read` is any configuration read, including the pre-read a replacement makes before its claim is
     /// checked. `replace` is the write itself, which is reached only after its claim check passed.
@@ -212,6 +211,97 @@ final class ConfigurationWorkflowPhaseTests: XCTestCase {
             .committed(ConfigurationWorkflowCommitted(file: .platform, write: .persisted(reportedError: false))),
             .superseded(ConfigurationWorkflowSuperseded(phase: .start, generation: 1, current: 2)),
         ])
+    }
+
+    /// Advance the same clock the worker reads without allowing the Quit timer to run. The owner can be busy at the cutoff (#464).
+    @RuntimeActor func testQuitChecksTheDeadlineAtAdmissionClaimAndSettlementBeforeItsTimerRuns() async throws {
+        for step in [Step.read, .replace] {
+            let (session, directory) = try scratchSession()
+            defer {
+                if releaseScratchStateRoot(session) == .released { removeScratch([directory]) }
+            }
+            let files = ParkingFiles()
+            let clock = ManualRuntimeTiming()
+            let store = ConfigurationStore(session: session, access: files, work: PlatformWork(label: "test.quit-claim"), timing: clock.timing)
+            let workflow = RuntimeConfigurationWorkflow(store: store, incarnation: RuntimeServiceFixtures.incarnation(1), startupAllowsMissing: true)
+            _ = try await workflow.open()
+            let capture = workflow.editorCapture()
+            guard case .absent(let baseline) = capture.components.preferences else { return XCTFail("Begin without a preferences sidecar") }
+            var preferences = capture.values.preferences
+            preferences.showMenuBarIcon.toggle()
+            let candidate = preferences
+            let save = RuntimeServiceFixtures.requestID(1)
+            let other = RuntimeServiceFixtures.requestID(2)
+            let parts = try ControlQuitFlush(configuration: other, preferences: save)
+            workflow.admitStop(terminal: true)
+            let window = RuntimeQuitFlush(until: clock.now.advanced(by: .seconds(1)), admitting: parts, workflow: workflow)
+            XCTAssertTrue(window.admit(.preferences, requestID: save))
+            let ticket = try workflow.admitSave(requestID: save, quitFlush: true).get()
+            files.arm(step)
+            let write = Task { await workflow.savePreferences(ticket, candidate, expecting: baseline) }
+            let parked = await files.waitUntilParked()
+            XCTAssertTrue(parked, "Park the missing sidecar's source read or its claimed write before advancing the Quit clock (#464).")
+            XCTAssertTrue(window.reserves(other))
+            clock.advance(by: .seconds(1))
+            XCTAssertFalse(window.reserves(other), "A delayed timer cannot extend a Quit reservation (#464).")
+            XCTAssertFalse(window.admit(.configuration, requestID: other))
+            XCTAssertFalse(workflow.isIdle, "Quit must keep physical ownership until the worker returns (0015).")
+            files.release()
+            let outcome = await write.value
+            window.finish(.preferences)
+            if step == .read {
+                XCTAssertEqual(outcome.write, .notAttempted(.superseded), "Recheck the deadline after the source read (#464).")
+                XCTAssertEqual(files.replacements, 0)
+            } else {
+                XCTAssertEqual(outcome.write?.isVerified, true, "Keep the receipt of a write claimed before the deadline (0015).")
+                XCTAssertEqual(files.replacements, 1)
+            }
+            XCTAssertTrue(workflow.isIdle)
+            window.quitDidEnd()
+            let settled = await window.settled()
+            XCTAssertFalse(settled, "A late Quit completion cannot report success ahead of the timer (#464).")
+        }
+    }
+
+    /// The poll can see a free slot after the cutoff either way. Only its actual release time distinguishes the two (#464, decision 0065).
+    @RuntimeActor func testAStartUsesTheStoreReleaseTimeWhenItsPollRunsLate() async throws {
+        for release in [Duration.milliseconds(4_999), .seconds(5), .milliseconds(5_001)] {
+            let (session, directory) = try scratchSession()
+            defer {
+                if releaseScratchStateRoot(session) == .released { removeScratch([directory]) }
+            }
+            let files = ParkingFiles()
+            let clock = ManualRuntimeTiming()
+            let store = ConfigurationStore(session: session, access: files, work: PlatformWork(label: "test.start-cutoff"), timing: clock.timing)
+            let workflow = RuntimeConfigurationWorkflow(
+                store: store, incarnation: RuntimeServiceFixtures.incarnation(1), startupAllowsMissing: true, startStoreWait: .seconds(5)
+            )
+            _ = try await workflow.open()
+            files.arm(.read)
+            let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+            let parked = await files.waitUntilParked()
+            XCTAssertTrue(parked, "Hold the reload in its store slot for the Start wait (0065).")
+            let ticket = try workflow.admitStart().get()
+            let start = Task { await workflow.prepareStart(ticket) }
+            let waiting = await awaitState { clock.armedTimerCount == 1 }
+            XCTAssertTrue(waiting, "The saved Start must wait before the reload releases its slot (0065).")
+            clock.advance(by: release)
+            files.release()
+            _ = await reload.value
+            clock.advance(by: .milliseconds(5_010) - release)
+            clock.fireAll()
+            let outcome = await start.value
+            XCTAssertEqual(outcome.waited, .milliseconds(5_010))
+            if release < .seconds(5) {
+                guard case .ready = outcome.preparation else { return XCTFail("An on-time release counts even on a late poll (0065).") }
+                XCTAssertTrue(files.replacements > 0)
+            } else {
+                XCTAssertTrue(outcome.storeBusy, "A release at or after the cutoff cannot admit a Start (#464).")
+                XCTAssertNil(outcome.commit)
+                XCTAssertEqual(files.replacements, 0)
+            }
+            workflow.retire(ticket)
+        }
     }
 
     /// Start admitted during a reload's read. The reload's observation is durable, but it names no applied input.

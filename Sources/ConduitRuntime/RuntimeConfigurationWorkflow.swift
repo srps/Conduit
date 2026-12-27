@@ -201,6 +201,7 @@ final class RuntimeConfigurationWorkflow {
     }
 
     private let store: ConfigurationStore
+    var timing: RuntimeServiceTiming { store.timing }
     private let startupAllowsMissing: Bool
     /// How long a saved-input Start waits for the store's one slot before it holds as `store_busy` (decision 0065).
     private let startStoreWait: Duration
@@ -518,8 +519,8 @@ final class RuntimeConfigurationWorkflow {
     }
 
     /// Opens or closes the quit's reserved flush window in the intent the flush's write claims read. It opens only after the latch.
-    func setQuitFlush(open: Bool) {
-        intent.withLockedValue { $0.quitFlushOpen = open && $0.terminal }
+    func setQuitFlush(until deadline: ContinuousClock.Instant?) {
+        intent.withLockedValue { $0.quitFlushDeadline = $0.terminal ? deadline : nil }
     }
 
     /// The typed event for a Start that stopped after it was admitted, with its closed cause: a newer generation, a terminal stop, a Stop at
@@ -594,31 +595,38 @@ final class RuntimeConfigurationWorkflow {
         operationsInFlight += 1
         defer { operationsInFlight -= 1 }
         // An editor's frozen request keeps its immediate answer: it names exact baselines, which the operation in the slot may move.
-        let waited = frozen == nil ? await waitForStoreSlot(ticket) : nil
-        var outcome = await prepareInSlot(ticket, frozen: frozen)
-        outcome.waited = waited
+        let wait = frozen == nil ? await waitForStoreSlot(ticket) : nil
+        var outcome = await prepareInSlot(ticket, frozen: frozen, missedCutoff: wait?.missedCutoff == true)
+        outcome.waited = wait?.duration
         return outcome
     }
 
-    /// Waits, at most `startStoreWait`, while another operation holds the store's slot and this Start still stands. Returns how long it
-    /// waited, nil when the slot was free. Nothing suspends between its last check and the caller's commit.
-    private func waitForStoreSlot(_ ticket: StartTicket) async -> Duration? {
+    /// The last poll can resume after the cutoff. Count a slot already released in time, but never let a late release buy extra time.
+    private func waitForStoreSlot(_ ticket: StartTicket) async -> (duration: Duration, missedCutoff: Bool)? {
         guard store.isBusy, startStoreWait > .zero else { return nil }
-        let began = ContinuousClock.now
-        while store.isBusy, isCurrent(ticket), began.duration(to: .now) < startStoreWait {
+        let began = timing.now()
+        let deadline = began.advanced(by: startStoreWait)
+        while store.isBusy, isCurrent(ticket) {
+            let now = timing.now()
+            guard now < deadline else { break }
             do {
-                try await Task.sleep(for: Self.storeSlotPoll)
+                try await timing.sleep(min(now.advanced(by: Self.storeSlotPoll), deadline))
             } catch {
-                break // Cancelled: the commit below answers from the slot as it is.
+                break // Cancelled: answer from the slot as it is.
             }
         }
-        return began.duration(to: .now)
+        return (began.duration(to: timing.now()), store.availableSince.map { $0 >= deadline } ?? true)
     }
 
-    private func prepareInSlot(_ ticket: StartTicket, frozen: FrozenInput?) async -> StartOutcome {
+    private func startHeldByStore() -> StartOutcome {
+        StartOutcome(preparation: .held, events: [held(.start, .unit, .storeBusy)], storeBusy: true)
+    }
+
+    private func prepareInSlot(_ ticket: StartTicket, frozen: FrozenInput?, missedCutoff: Bool) async -> StartOutcome {
         guard isCurrent(ticket) else {
             return StartOutcome(preparation: .superseded, events: supersession(of: ticket))
         }
+        guard !missedCutoff else { return startHeldByStore() }
         enum Capture { case pending, ended, blocking, captured(RuntimeLifecycleTicket) }
         var capture = Capture.pending
         var capturedPrior: ControlCommitPrior?
@@ -659,7 +667,7 @@ final class RuntimeConfigurationWorkflow {
             return candidate
         }
         guard case .admitted(let committed) = admission else {
-            return StartOutcome(preparation: .held, events: [held(.start, .unit, .storeBusy)], storeBusy: true)
+            return startHeldByStore()
         }
         let lifecycle: RuntimeLifecycleTicket
         switch capture {
@@ -779,9 +787,10 @@ final class RuntimeConfigurationWorkflow {
         applying: PrivateModuleSlots<Int?> = PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil),
         quitFlush: Bool = false
     ) -> Result<SaveTicket, RuntimeStartRefusal> {
-        let state = intent.withLockedValue { (terminal: $0.terminal, revision: $0.dnsIntentRevision) }
-        guard !state.terminal || quitFlush else { return .failure(.terminated) }
-        return .success(SaveTicket(dnsIntentRevision: state.revision, requestID: requestID, applying: applying, quitFlush: quitFlush))
+        intent.withLockedValue { state in
+            guard state.permitsSave(quitFlush: quitFlush, at: timing.now()) else { return .failure(.terminated) }
+            return .success(SaveTicket(dnsIntentRevision: state.dnsIntentRevision, requestID: requestID, applying: applying, quitFlush: quitFlush))
+        }
     }
 
     /// Commits a save's frozen candidate through the one coupled commit, with DNS's durable intent merged inside the claim: a session Stop's
@@ -795,9 +804,9 @@ final class RuntimeConfigurationWorkflow {
         // a moved revision of a module the save applies to, revokes either. One short lock, at the capture and again just before each
         // replacement. The quit stages no disable, so a Stop's disable owed from before it is still the staged value and is written by the
         // flush.
-        let claim = ConfigurationWriteClaim {
+        let claim = ConfigurationWriteClaim { [now = timing.now] in
             intent.withLockedValue { state in
-                (ticket.quitFlush ? state.quitFlushOpen : !state.terminal) && state.dnsIntentRevision == ticket.dnsIntentRevision
+                state.permitsSave(quitFlush: ticket.quitFlush, at: now()) && state.dnsIntentRevision == ticket.dnsIntentRevision
                     && ControlModule.allCases.allSatisfy { module in
                         ticket.applying[module].map { state.modules[module].revision == $0 } ?? true
                     }
@@ -846,7 +855,9 @@ final class RuntimeConfigurationWorkflow {
             preferences,
             expecting: store.token(naming: baseline),
             context: context(generation: generation, requestID: ticket.requestID),
-            claim: ConfigurationWriteClaim { intent.withLockedValue { ticket.quitFlush ? $0.quitFlushOpen : !$0.terminal } }
+            claim: ConfigurationWriteClaim { [now = timing.now] in
+                intent.withLockedValue { $0.permitsSave(quitFlush: ticket.quitFlush, at: now()) }
+            }
         )
         guard case .admitted(let result) = admission else { return (nil, [held(.start, .unit, .storeBusy)]) }
         return (result.preferences, [committed(.preferences, result.preferences)])

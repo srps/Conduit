@@ -41,6 +41,7 @@ The owner decided that Conduit waits and starts DNS anyway.
 ## Implementation evidence
 
 - [`RuntimeConfigurationWorkflow.swift`](../../Sources/ConduitRuntime/RuntimeConfigurationWorkflow.swift) and [`RuntimeHostLifecycle.swift`](../../Sources/ConduitRuntime/RuntimeHostLifecycle.swift).
+- For #464, [ConfigurationWorkflowPhaseTests](../../Tests/ConduitTests/ConfigurationWorkflowPhaseTests.swift) holds a reload and runs the next poll at 5.010 seconds. The store records when its current free interval began. A release at 4.999 seconds lets the Start prepare. A release at 5.000 or 5.001 seconds returns `store_busy` without a capture or write. The polling interval can delay observation without extending admission.
 
 Does not prove: that the limit suits a slow disk; no real machine has recorded a wait yet.
 
