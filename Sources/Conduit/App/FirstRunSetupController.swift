@@ -122,7 +122,10 @@ final class FirstRunSetupController: ObservableObject {
                 ntHash = try NTLMAuth.ntHash(for: password)
                 flow.passwordWasEntered()
             } catch {
+                ntHash = nil
+                flow.passwordPreparationFailed()
                 record("setup.credential_refused", "reason=hash_failed", level: .warning)
+                return
             }
         }
         flow.continueFromAuthentication()

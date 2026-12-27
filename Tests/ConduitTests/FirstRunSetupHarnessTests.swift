@@ -96,6 +96,46 @@ final class FirstRunSetupHarnessTests: XCTestCase {
         XCTAssertEqual(setup.flow.step, .localPort, "Retry must check the same identity again without requiring a replacement (#473).")
     }
 
+    func testRefusedPasswordKeepsSheetAndDNSDraftOpenForRetry() async throws {
+        let harness = try makeHarness {
+            $0.upstreams = [UpstreamProxy(name: "", host: "proxy.example.test", port: 8080, priority: 0)]
+            $0.authMode = .ntlmv2
+            $0.username = "synthetic"
+        }
+        let state = await harness.ready()
+        XCTAssertTrue(state.isShowingOnboarding, "A confirmed missing password still offers enrollment (#473).")
+        let before = try Data(contentsOf: harness.environment.configFile)
+        var applied = 0
+        harness.secrets.saveFailure = KeychainStoreError.invalidData
+        XCTAssertFalse(state.finishPasswordSetup(password: "synthetic") { applied += 1 })
+        await state.awaitPendingSave()
+        XCTAssertEqual(applied, 0)
+        XCTAssertTrue(state.isShowingOnboarding)
+        XCTAssertEqual(try Data(contentsOf: harness.environment.configFile), before)
+        XCTAssertTrue(harness.secrets.accounts.isEmpty)
+        XCTAssertEqual(events(state, named: "auth.credential_store").last?.detail, "operation=save outcome=refused reason=invalid_payload")
+        harness.secrets.saveFailure = nil
+        XCTAssertTrue(state.finishPasswordSetup(password: "synthetic") { applied += 1 })
+        await state.awaitPendingSave()
+        XCTAssertEqual(applied, 1)
+        XCTAssertFalse(state.isShowingOnboarding)
+        XCTAssertEqual(state.credentialManager.savedCredentialStatus(for: state.config), .saved)
+        XCTAssertEqual(events(state, named: "auth.credential_store").last?.detail, "operation=save outcome=saved")
+    }
+
+    func testKerberosSetupDoesNotRequireASavedPassword() async throws {
+        let harness = try makeHarness { $0.pacURL = "http://pac.example.test/proxy.pac" }
+        let state = await harness.ready()
+        state.isShowingOnboarding = true
+        state.config.authMode = .systemNegotiated
+        harness.secrets.saveFailure = KeychainStoreError.invalidData
+        var applied = false
+        XCTAssertTrue(state.finishPasswordSetup(password: "") { applied = true })
+        XCTAssertTrue(applied)
+        XCTAssertFalse(state.isShowingOnboarding)
+        XCTAssertTrue(events(state, named: "auth.credential_store").isEmpty)
+    }
+
     func testAPACURLAloneCountsAsConfigured() async throws {
         let harness = try makeHarness { $0.pacURL = "http://pac.example.test/proxy.pac" }
         let state = await harness.ready()

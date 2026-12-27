@@ -826,19 +826,29 @@ final class AppState: ObservableObject {
         return status
     }
 
-    func savePassword(_ password: String) {
-        // After the quit's fence no app administration starts: the store is not written, and the host is not told.
-        guard !quitFence else { return }
-        let hash: SecretBytes
-        do {
-            // The only plaintext entry in the credential pipeline is the `SecureField` string, released when this returns.
-            hash = try NTLMAuth.ntHash(for: password)
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
-            return
+    /// The password sheet owns its DNS draft until the required credential has been saved (#473).
+    func finishPasswordSetup(password: String, applyDNS: () -> Void) -> Bool {
+        guard phase == .ready, !quitFence else { return false }
+        if config.authMode != .systemNegotiated {
+            guard !password.isEmpty, savePassword(password) else { return false }
         }
-        if saveCredentialHash(hash) { isShowingOnboarding = false }
+        applyDNS()
+        saveConfig()
+        isShowingOnboarding = false
+        return true
+    }
+
+    @discardableResult
+    func savePassword(_ password: String) -> Bool {
+        guard !quitFence else { return false }
+        do {
+            return saveCredentialHash(try NTLMAuth.ntHash(for: password))
+        } catch {
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=save outcome=refused reason=hash_failed"), level: .error)
+            lastErrorMessage = "Could not prepare the password. Enter it again to retry."
+            return false
+        }
     }
 
     /// Saves an NTLM hash for the draft's identity and tells the host. False, with the banner, when it was not saved.
@@ -847,24 +857,30 @@ final class AppState: ObservableObject {
         do {
             try credentialManager.saveHash(hash, for: config)
         } catch {
-            lastErrorMessage = error.localizedDescription
-            logStore.log(.error, "Could not save credentials: \(error.localizedDescription)", category: .auth)
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=save outcome=refused reason=\(error.credentialReadFailureReason)"), level: .error)
+            lastErrorMessage = Self.credentialSaveError
             return false
         }
-        logStore.log(.notice, "Saved proxy credentials to Keychain.", category: .auth)
+        if lastErrorMessage == Self.credentialSaveError { lastErrorMessage = nil }
+        record(RuntimeEvent(kind: .auth, event: "auth.credential_store", detail: "operation=save outcome=saved"))
         notifyCredentialsChanged()
         return true
     }
+
+    private static let credentialSaveError = "Could not save the password. Check Keychain access, then try again."
 
     func clearCredentials() {
         guard !quitFence else { return }
         do {
             try credentialManager.clear(for: config)
             isShowingOnboarding = true
-            logStore.log(.notice, "Cleared saved credentials.", category: .auth)
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store", detail: "operation=clear outcome=cleared"))
             notifyCredentialsChanged()
         } catch {
-            lastErrorMessage = error.localizedDescription
+            record(RuntimeEvent(kind: .auth, event: "auth.credential_store",
+                                detail: "operation=clear outcome=refused reason=\(error.credentialReadFailureReason)"), level: .error)
+            lastErrorMessage = "Could not clear the password. Check Keychain access, then try again."
         }
     }
 

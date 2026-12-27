@@ -217,6 +217,11 @@ struct FirstRunSetup: Equatable {
         passwordEntered = true
     }
 
+    mutating func passwordPreparationFailed() {
+        passwordEntered = false
+        problems = ["Could not prepare the password. Enter it again to retry."]
+    }
+
     private mutating func identityChanged() {
         passwordEntered = false
         savedPassword = .missing
