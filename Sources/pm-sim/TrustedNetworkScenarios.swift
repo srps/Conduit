@@ -279,6 +279,28 @@ enum TrustedNetworkScenarios {
             check("after a wake, the trusted network's server answers a public name first", first == 3
                 && office.count("after-wake.example") == 1)
             check("and DoH is not asked", doh.accepted == dohBeforeOn)
+
+            // Item 10. Two Cisco clients installed side by side can each supply an office.xml.
+            let sites = ["east.corp.example", "west.corp.example"]
+            for (directory, site) in zip(SystemCiscoProfileDirectory.directories, sites) {
+                cisco.set(directory + "/office.xml", contents: """
+                    <AnyConnectProfile><ClientInitialization><AutomaticVPNPolicy>
+                    <TrustedDNSDomains>\(site)</TrustedDNSDomains>
+                    <TrustedHttpsServerList><TrustedHttpsServer>
+                    <Address>\(probeHost)</Address><CertificateHash>\(pin)</CertificateHash>
+                    </TrustedHttpsServer></TrustedHttpsServerList>
+                    </AutomaticVPNPolicy></ClientInitialization></AnyConnectProfile>
+                    """)
+            }
+            var matches: Set<UUID> = []
+            for site in sites {
+                joins([otherServer], domains: [site])
+                check("the Cisco profile matches \(site)", try await settles {
+                    $0.networkTrust.domains == [site] && $0.networkTrust.matchedSource == .cisco
+                })
+                if let id = try await snapshot().networkTrust.matchedID { matches.insert(id) }
+            }
+            check("two Cisco directories with the same filename report different matched rows (#474)", matches.count == sites.count)
             notes.append("office server saw \(office.total), other server saw \(other.total), DoH accepted \(doh.accepted)")
         } catch {
             notes.append("failed: \(error)")

@@ -2801,19 +2801,19 @@ package final class FakeCiscoProfileDirectory: CiscoProfileDirectoryReading, @un
 
     package init() {}
 
-    /// Adds or replaces `name` with `contents`, stamped `modified`.
-    package func set(_ name: String, contents: String, modified: Date = Date()) {
+    /// As in the real directories, the same filename can occur at two paths.
+    package func set(_ path: String, contents: String, modified: Date = Date()) {
         let data = Data(contents.utf8)
-        let file = CiscoProfileFile(path: "/fake/cisco/\(name)", modified: modified, size: data.count)
+        let file = CiscoProfileFile(path: path, modified: modified, size: data.count)
         lock.withLock {
-            files.removeAll { $0.file.name == name }
+            files.removeAll { $0.file.path == path }
             files.append((file, data))
-            files.sort { $0.file.name < $1.file.name }
+            files.sort { $0.file.path < $1.file.path }
         }
     }
 
-    package func remove(_ name: String) {
-        lock.withLock { files.removeAll { $0.file.name == name } }
+    package func remove(_ path: String) {
+        lock.withLock { files.removeAll { $0.file.path == path } }
     }
 
     /// How many times a file's contents were read.

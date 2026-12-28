@@ -79,7 +79,30 @@ final class CiscoTrustedNetworksTests: XCTestCase {
         XCTAssertEqual(entry.dnsServers, ["192.0.2.53", "192.0.2.54"])
         XCTAssertEqual(entry.httpsProbe, TrustedNetworkProbe(host: "tnd.corp.example", port: 443, certificateSHA256: [Self.hash.lowercased()]))
         XCTAssertNil(entry.problem(as: .cisco))
-        XCTAssertEqual(entry.id, CiscoTrustedNetworksImport.stableID("corp-vpn.xml"), "the same file keeps its identity")
+    }
+
+    func testSameFilenameInBothDirectoriesKeepsDistinctStableRowsAndProbes() throws {
+        let directory = FakeCiscoProfileDirectory()
+        let paths = SystemCiscoProfileDirectory.directories.map { $0 + "/office.xml" }
+        let profile = Self.profile(https: Self.httpsServer())
+        for path in paths { directory.set(path, contents: profile) }
+        let files = directory.profileFiles()
+        let imported = CiscoTrustedNetworksImport.read(files, from: directory)
+        XCTAssertEqual(imported.entries.map(\.name), ["office.xml", "office.xml"], "Display the short filename in both rows (#474)")
+        let ids = imported.entries.map(\.id)
+        XCTAssertEqual(Set(ids).count, 2, "Include the profile directory in the identity of same-named Cisco rows (#474, decision 0058)")
+        let effective = TrustedNetworks.effective(managed: .none, imported: imported, user: [])
+        XCTAssertEqual(Set(effective.compactMap(\.probeKey)).count, 2, "Even identical probe settings belong to separate Cisco files (#474)")
+
+        let reversed = CiscoTrustedNetworksImport.read(files.reversed(), from: directory)
+        XCTAssertEqual(reversed.entries.map(\.id), Array(ids.reversed()), "Row identity must follow the file, independent of listing order (#474)")
+        let removed = try XCTUnwrap(files.first)
+        directory.remove(removed.path)
+        let remaining = CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory)
+        XCTAssertEqual(remaining.entries.map(\.id), Array(ids.dropFirst()), "Removing the other profile must not re-key its namesake (#474)")
+        directory.set(removed.path, contents: Self.profile(servers: "192.0.2.14"))
+        let reread = CiscoTrustedNetworksImport.read(directory.profileFiles(), from: directory)
+        XCTAssertEqual(reread.entries.map(\.id), ids, "A new timestamp and edited settings keep the same path's identity (#474)")
     }
 
     func testMissingFieldsAreToleratedWhereCiscoToleratesThem() throws {
