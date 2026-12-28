@@ -19,8 +19,8 @@ struct OverviewView: View {
                 if runtime.systemDNSRecoveryDeclined {
                     SystemDNSRecoveryNotice()
                 }
-                if appState.trustPrompt != nil {
-                    TrustedNetworkPromptNotice()
+                if let offer = appState.trustPromptState.banner {
+                    TrustedNetworkPromptNotice(offer: offer)
                 }
                 modules
                 routeCard

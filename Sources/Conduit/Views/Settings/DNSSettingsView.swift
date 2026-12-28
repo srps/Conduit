@@ -238,7 +238,7 @@ struct DNSSettingsView: View {
     private var trustedNetworksSection: some View {
         let managed = appState.managedTrustedNetworks
         let trust = runtime.networkTrust
-        let network = NetworkFingerprint(servers: trust.servers, domains: trust.domains)
+        let network = trust.fingerprint
         return Section {
             LabeledContent("This network") {
                 Text(network.servers.isEmpty
@@ -272,17 +272,14 @@ struct DNSSettingsView: View {
             }
             HStack(spacing: 8) {
                 Button("Trust Current Network") {
-                    if let entry = TrustedNetwork.trusting(network) {
-                        appState.config.dnsTrustedNetworks.append(entry)
-                    }
+                    appState.draftCurrentNetwork(network)
                 }
-                .disabled(!managed.allowsUserEntries || network.servers.isEmpty
-                    || appState.config.dnsTrustedNetworks.count >= TrustedNetwork.maximumEntries)
+                .disabled(!appState.canTrustCurrentNetwork)
                 .help("Add an entry for the DNS servers and domains this network reports now.")
                 Button("Add Trusted Network") {
                     appState.config.dnsTrustedNetworks.append(TrustedNetwork(name: "", dnsServers: []))
                 }
-                .disabled(!managed.allowsUserEntries || appState.config.dnsTrustedNetworks.count >= TrustedNetwork.maximumEntries)
+                .disabled(!appState.canAddTrustedNetwork)
                 Spacer()
             }
             if !managed.allowsUserEntries {

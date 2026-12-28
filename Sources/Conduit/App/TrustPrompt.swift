@@ -4,8 +4,11 @@ import Foundation
 import PlatformMac
 import ProxyKernel
 
-/// The trust prompt's app side (decision 0058 item 11). Trusting is a security decision, so only the review window takes it: the
-/// notification and the banner open the review, and no notification response trusts (`Route` has no case for it).
+extension ControlNetworkTrust {
+    var fingerprint: NetworkFingerprint { NetworkFingerprint(servers: servers, domains: domains) }
+}
+
+/// The banner and review refer to one live offer (decision 0058 item 11). No notification response trusts.
 struct TrustPrompt: Equatable {
     /// One offer of one network. The notification carries `id`, never an address.
     struct Suggestion: Equatable {
@@ -47,7 +50,7 @@ struct TrustPrompt: Equatable {
 
     /// Folds in one snapshot's trust state, and returns the offer to notify about when a network is newly offered: once per change.
     mutating func observe(_ trust: ControlNetworkTrust, makeID: () -> String) -> Suggestion? {
-        let network = NetworkFingerprint(servers: trust.servers, domains: trust.domains)
+        let network = trust.fingerprint
         if let deferred, deferred != network { self.deferred = nil }
         var raised: Suggestion?
         if trust.suggested, trust.matchedID == nil, !network.servers.isEmpty {
