@@ -50,6 +50,50 @@ enum PACRevalidationScenarios {
         guard condition() else { throw ScenarioExecutionError(message: message) }
     }
 
+    /// Only the first evaluation gets a permit. If any expired job starts,
+    /// the healthy refresh behind it misses its own deadline (#438).
+    static func expiredQueue() async throws -> ScenarioResult {
+        let started = Date()
+        let pac = SlowPAC(clock: Clock())
+        let limit = 4
+        defer { for _ in 0..<limit { pac.release.signal() } }
+        var config = GenericDefaults.shared.makeConfig()
+        config.pacRoutingEnabled = true
+        config.pacURL = "https://pac.example.test/proxy.pac"
+        let fixed = config
+        let engine = PACRoutingEngine(
+            configProvider: { fixed }, resolver: pac, evalTimeoutSeconds: 0.5, queuedEvaluationLimit: limit
+        )
+        try await engine.refresh(force: true)
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let requests = (0..<limit).map { index in
+            engine.decisionFuture(for: "https://held.example.test/\(index)", host: "held.example.test", on: loop)
+        }
+        var timeouts = 0
+        for request in requests {
+            if try await request.get() == .noUsableAnswer(.timeout, rejected: []) { timeouts += 1 }
+        }
+        let extra = try await engine.decisionFuture(for: "https://extra.example.test/", host: "extra.example.test", on: loop).get()
+        pac.release.signal()
+        try await engine.refresh(force: true)
+        let drained = pac.evaluations
+        pac.release.signal()
+        let retry = try await engine.decisionFuture(for: "https://held.example.test/0", host: "held.example.test", on: loop).get()
+        return ScenarioResult(
+            name: "pac-expired-queue", clientCount: limit, clientsOpened: limit, clientsWithFirstByte: 0,
+            clientsClosedEarly: 0, totalBytes: 0, durationSeconds: Date().timeIntervalSince(started),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: [
+                .init("all admitted callers timed out", timeouts == limit),
+                .init("the queue stayed full until the running job drained", extra == .noUsableAnswer(.refused, rejected: [])),
+                .init("only the running evaluation reached the resolver", drained == 1),
+                .init("a fresh script compiled without backoff", engine.backoffRemaining() == nil),
+                .init("the retry used a fresh answer", retry.routes == [.proxy(host: "corp.example", port: 10_002)]),
+            ],
+            notes: ["admitted=\(limit) timedOut=\(timeouts) resolverStartsBeforeRetry=\(drained)"]
+        )
+    }
+
     static func slowHost(verbose: Bool) async throws -> ScenarioResult {
         let started = Date()
         let clock = Clock()
