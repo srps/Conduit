@@ -1,21 +1,10 @@
 name: Release packages
 
+# Swift CI checks packaging on pull requests and main. Run the full
+# distribution build on a version tag or by hand (decision 0072).
 on:
   push:
     tags: ["v*.*.*"]
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - "bundle-app.sh"
-      - "scripts/package-release.sh"
-      - "scripts/import-release-identity.sh"
-      - "scripts/verify-release-signing.sh"
-      - "scripts/make-appcast.sh"
-      - "scripts/appcast-notes.py"
-      - "Sources/ConduitUpdater/**"
-      - "Resources/ConduitUpdater.entitlements"
-      - "install-helper.sh"
-      - "VERSION"
   workflow_dispatch:
 
 permissions:
@@ -30,9 +19,8 @@ jobs:
     # Apple Silicon only: Conduit no longer ships Intel builds.
     runs-on: xcode-27
     # Tag builds sign with "Conduit Release Signing" (docs/release-signing.md).
-    # Its secrets live in the "release" environment, which only v* tags may
-    # deploy from, so pull requests and manual runs never see them and
-    # package ad-hoc.
+    # Only v* tags can use the "release" environment. Manual runs on
+    # branches use ad-hoc signing and a throwaway update key.
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     # 0.6.2 took 24 min here; 0.7.0's PR run took 13.8 min of tests and 13 min
     # of the optimized PAC build before packaging, so 30 min ran out (#325).

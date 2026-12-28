@@ -92,7 +92,8 @@ a throwaway keychain. It refuses a secret whose certificate differs from the
 committed `Resources/release-signing.pem`. `bundle-app.sh --share` then signs
 with it, and `CONDUIT_REQUIRE_RELEASE_SIGNING` turns a missing identity into a
 failed build instead of an ad-hoc release. The keychain is deleted at the end of
-the job. Pull requests and manual runs package ad-hoc.
+the job. Manual runs on branches use ad-hoc signing and a throwaway update
+key. Pull requests run the applicable packaging checks in Swift CI.
 
 ## The update feed
 

@@ -120,7 +120,7 @@ Send the ZIP under `.build/share/`. It keeps executable permissions and uses ad-
    python3 scripts/appcast-notes.py "$(cat VERSION)"
    ```
 
-3. Check the [Release packages workflow](.github/workflows/release.yml) on the PR. A `VERSION` change triggers an Apple Silicon test and package build. PR and manual builds use ad-hoc signing. To inspect the ZIP, disk image and checksums locally, run `bash scripts/package-release.sh` and look in `.build/share/`.
+3. Swift CI checks packaging on the release PR. To test the full Apple Silicon build before tagging, run [Release packages](.github/workflows/release.yml) manually on the release branch. It uses ad-hoc signing and creates no draft. To inspect the ZIP, disk image and checksums locally, run `bash scripts/package-release.sh` and look in `.build/share/`.
 4. After the release PR merges, push the matching `v<version>` tag at the approved commit. The workflow uses the [release signing identity](docs/release-signing.md), signs the update feed and prepares a **draft** GitHub release. Check the [installation notes](docs/release-installation.md), asset names, checksums and feed before publishing.
 5. Record installed validation on macOS 26 and 27, including Gatekeeper, helper acceptance on a managed Mac, interruption and relaunch, and recovery or rollback. The dev bundle and simulator cannot validate those installed behaviours.
 
