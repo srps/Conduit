@@ -79,8 +79,8 @@ struct StatusBarView: View {
                     .padding(.vertical, 8)
                 Divider()
             }
-            if appState.trustPrompt != nil {
-                TrustedNetworkPromptNotice()
+            if let offer = appState.trustPromptState.banner {
+                TrustedNetworkPromptNotice(offer: offer)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                 Divider()

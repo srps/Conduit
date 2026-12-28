@@ -38,6 +38,7 @@ final class AppStateHarness {
     let helper = FakeHelperLifecycle()
     let secrets = InMemorySecretStore()
     let notifications = FakeUserNotifications()
+    let managedPreferences = FakeManagedPreferences()
     /// The updater seam: never the real process.
     let updater = FakeUpdaterLauncher()
     var currentVersion = "0.5.0"
@@ -143,7 +144,7 @@ final class AppStateHarness {
                 networkLocationStoreFactory: { _ in locationStore },
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
-                managedPreferences: FakeManagedPreferences(),
+                managedPreferences: managedPreferences,
                 trustProbe: FakeTrustedNetworkProbe(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: wake,

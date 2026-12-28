@@ -3,7 +3,7 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// The review window (decision 0058 item 11): the one place the trust prompt trusts. It shows what Trust would add and its risk.
+/// The review window (decision 0058 item 11) shows what Trust would add and its risk.
 /// Trust is not the default button; Not Now is the cancel action.
 struct TrustedNetworkReviewView: View {
     @EnvironmentObject private var appState: AppState
@@ -56,15 +56,15 @@ struct TrustedNetworkReviewView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button("Never for This Network") { appState.neverForReviewedNetwork() }
+                Button("Never for This Network") { appState.neverForReviewedNetwork(review.suggestion) }
                     .disabled(!review.canTrust || !appState.controlsEnabled)
                     .accessibilityHint("Conduit stops asking about this network. Settings, DNS can forget it.")
                 Spacer()
                 Button("Not Now") { appState.dismissTrustReview() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityHint("Closes this window. Conduit asks again after the network changes.")
-                Button("Trust") { appState.trustReviewedNetwork() }
-                    .disabled(!review.canTrust || !appState.controlsEnabled)
+                Button("Trust") { appState.trustReviewedNetwork(review.suggestion) }
+                    .disabled(!review.canTrust || !appState.canTrustCurrentNetwork)
                     .accessibilityHint("Adds this network's DNS servers and domains as a trusted network.")
             }
         }

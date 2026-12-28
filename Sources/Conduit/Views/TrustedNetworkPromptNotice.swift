@@ -5,7 +5,7 @@ import SwiftUI
 /// entry trusts it. Conduit never trusts it on its own; the user answers here.
 struct TrustedNetworkPromptNotice: View {
     @EnvironmentObject private var appState: AppState
-    @EnvironmentObject private var runtime: RuntimePresentationAdapter
+    let offer: TrustPrompt.Suggestion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -18,7 +18,7 @@ struct TrustedNetworkPromptNotice: View {
                     Text(AppState.trustPromptTitle)
                         .font(.callout.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    if runtime.networkTrust.ciscoMatched {
+                    if offer.ciscoMatched {
                         Text(AppState.trustPromptCiscoNote)
                             .font(.callout)
                     }
@@ -49,16 +49,17 @@ struct TrustedNetworkPromptNotice: View {
     }
 
     @ViewBuilder private var answers: some View {
-        Button("Review…") { appState.openTrustReview() }
+        Button("Review…") { appState.openTrustReview(offer) }
             .help("See this network's DNS servers and domains, and the risk, before you trust it.")
-        Button("Trust") { appState.trustPromptedNetwork() }
+        Button("Trust") { appState.trustPromptedNetwork(offer) }
+            .disabled(!appState.canTrustCurrentNetwork)
             .help("Add this network's DNS servers and domains as a trusted network.")
-        Button("Not Now") { appState.deferTrustPrompt() }
+        Button("Not Now") { appState.deferTrustPrompt(offer) }
             .help("Ask again after the network changes.")
     }
 
     private var never: some View {
-        Button("Never for This Network") { appState.neverPromptForNetwork() }
+        Button("Never for This Network") { appState.neverPromptForNetwork(offer) }
             .help("Do not ask about this network again. Settings > DNS can forget it.")
     }
 }

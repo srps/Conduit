@@ -316,6 +316,7 @@ final class RuntimePresentationAdapter: ObservableObject {
         set(\.dnsError, nil)
         set(\.tunnelsError, nil)
         set(\.systemDNSRecoveryDeclined, false)
+        set(\.networkTrust, .none)
         set(\.bindings, RuntimeBindingsDisplay())
         set(\.dnsTestScope, nil)
         set(\.activeConnectionCount, 0)
