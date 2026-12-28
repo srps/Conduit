@@ -714,7 +714,7 @@ def prepare(name, module, spec_text, cfg_text):
     return work
 
 
-def run_engine(engine, tool, work, module, budget, timeout):
+def run_engine(engine, tool, work, module, budget, timeout, *, final_liveness=False):
     """Run one engine on the files `prepare` wrote. The output goes to <engine>.out as it comes, so
     a long run can be followed and a killed one still leaves what it printed."""
     states = work / f"states-{engine}"
@@ -727,8 +727,11 @@ def run_engine(engine, tool, work, module, budget, timeout):
     else:
         # Java takes a quarter of the machine by default. That ran out in override-helper-faults' liveness
         # check on a 16 GiB runner (release run 50205674920). tlx has already exited, so TLC may have more.
+        # Rechecking a growing graph costs minutes on the full tier. For a passing liveness
+        # search, check the complete graph once. Mutants keep early counterexamples.
+        liveness = ["-lncheck", "final"] if final_liveness else []
         cmd = ["java", "-XX:+UseParallelGC", "-XX:MaxRAMPercentage=60", "-Xss16m", "-cp", str(tool), "tlc2.TLC",
-               "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
+               *liveness, "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
                "-metadir", str(states), "-config", f"{module}.cfg", f"{module}.tla"]
         env = None
     log = work / f"{engine}.out"
@@ -1036,7 +1039,8 @@ def engines_for(choice):
     return ["tlx"]
 
 
-def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeout, failures):
+def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeout, failures,
+           *, final_liveness=False):
     """Run one check (`expect` "pass") or mutant (`expect` the property it must violate) on each
     engine, print one line per engine, and add `name` to `failures` unless every engine gave the
     expected verdict and, with two engines, they agree."""
@@ -1045,7 +1049,8 @@ def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeo
     for engine in engines:
         if engine == "tlx" and (budget.memory_gib or budget.disk_gib):
             preflight(label, budget)
-        run = run_engine(engine, tools[engine], work, module, budget, timeout)
+        run = run_engine(engine, tools[engine], work, module, budget, timeout,
+                         final_liveness=final_liveness)
         runs.append(run)
         took = f"{summary(run.output)}, {run.elapsed:.0f} s, {engine}"
         if run.got is None:
@@ -1135,7 +1140,7 @@ def main():
                 print(f"skip {check.name} on {engine}: {check.why_tlx_only}")
         if usable:
             verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
-                   check.budget, usable, tools, args.timeout, failures)
+                   check.budget, usable, tools, args.timeout, failures, final_liveness=bool(check.properties))
 
     for mutant, bounds in mutants:
         text = texts[mutant.spec.name]

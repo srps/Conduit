@@ -302,6 +302,17 @@ class RunTests(unittest.TestCase):
         self.assertIn("tlx did not finish: a resource or system limit", out)
         self.assertIn("see ", out)
 
+    def test_only_requested_tlc_runs_defer_liveness(self):
+        for engine, final, expected in (("tlc", True, ["-lncheck", "final"]), ("tlc", False, []),
+                                        ("tlx", True, []), ("tlx", False, [])):
+            with self.subTest(engine=engine, final_liveness=final), mock.patch.object(subprocess, "Popen") as start:
+                start.return_value.wait.return_value = 0
+                check.run_engine(engine, "tool", self.tmp, "M", check.BUDGET, 0, final_liveness=final)
+                command = start.call_args.args[0]
+                options = [arg for arg in command if arg in ("-lncheck", "final")]
+                self.assertEqual(options, expected, "Use -lncheck final only for TLC on a passing liveness "
+                                 "search. Keep early checks for the historical bugs in decision 0057.")
+
     def test_interrupt_stops_checker_group_and_reaps_checker(self):
         for exited in (False, True):
             with self.subTest(group_already_exited=exited):
