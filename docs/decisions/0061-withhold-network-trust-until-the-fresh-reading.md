@@ -72,6 +72,8 @@ Real-machine check, partial (2026-12-26, the published 0.8.0): the Mac slept on 
 - No entry matched, and no proxy or PAC name was asked of a trusted network's servers.
 - `scripts/validate-trusted-network.sh --expect untrusted` passed on the home network with the VPN down. An earlier run, with the VPN up, had passed too although it tested only the tunnel's DNS; the script now ends such a run as `NOT TESTED`.
 
+The December 26 run predates [the stricter evidence checks in #486](https://github.com/srps/Conduit/issues/486). Its script verdict alone cannot establish that the network received no credential lookup. The measured hold timings still stand.
+
 Does not prove: a wake or roam onto or away from a trusted network, where a match would be made or dropped, or a lookup waiting on a real hold.
 
 ## Open questions

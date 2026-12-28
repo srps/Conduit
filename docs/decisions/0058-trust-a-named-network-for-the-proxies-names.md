@@ -75,7 +75,9 @@ These goals bind this record. A later change that breaks one needs a new decisio
 - A bad profile entry never stops the proxy and never matches.
 - The failure that would disprove the design: a credential host answered from a network that matches no enabled entry.
 
-The real-network check is [`scripts/validate-trusted-network.sh`](../../scripts/validate-trusted-network.sh).
+Run [`scripts/validate-trusted-network.sh`](../../scripts/validate-trusted-network.sh) with the VPN off. Since #486 the untrusted check sends credential lookups only to Conduit, skips the direct PAC fetch and reports item 11 suggestion probes separately. It requires a fresh policy refusal for each tested name. The trusted check requires a fresh DNS answer through the trusted route for each name and one successful upstream CONNECT audit record per web destination during its transfer. Connection auditing must already be on for that route check. The script changes no settings.
+
+The event limit applies across names. If a cache hit, rate limit or missing audit record leaves a check inconclusive, the result is `NOT TESTED`. Use `--name-index N` to test one credential name at a time at least a minute apart. The [offline fixtures](../../scripts/test-validate-trusted-network.sh) verify the verdicts. Real-network validation remains pending.
 
 ## Implementation evidence
 
