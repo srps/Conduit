@@ -38,12 +38,13 @@ package final class NetworkTrustHold: @unchecked Sendable {
     /// A lookup woken by an open that a new withholding has already overtaken waits again.
     package func trustInEffect() async -> Bool {
         while true {
-            let id: UInt64? = lock.withLock {
-                guard phase == .waiting else { return nil }
-                nextWaiter &+= 1
-                return nextWaiter
+            // Decide and reserve a waiter from one observation. A second read could mistake a new hold for expiry.
+            let (observed, id) = lock.withLock {
+                if phase == .waiting { nextWaiter &+= 1 }
+                return (phase, nextWaiter)
             }
-            guard let id else { return current == .open }
+            guard !Task.isCancelled else { return false }
+            guard observed == .waiting else { return observed == .open }
             await withTaskCancellationHandler {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                     let waits: Bool = lock.withLock {
@@ -56,7 +57,6 @@ package final class NetworkTrustHold: @unchecked Sendable {
             } onCancel: {
                 lock.withLock { waiters.removeValue(forKey: id) }?.resume()
             }
-            if Task.isCancelled { return false }
         }
     }
 

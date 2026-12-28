@@ -527,6 +527,12 @@ enum TrustedNetworkScenarios {
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
         var notes: [String] = []
 
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await NetworkTrustHold().trustInEffect()
+        }
+        check("a lookup cancelled before the wake cannot use even an open match (#453)", await cancelled.value == false)
+
         let group = MultiThreadedEventLoopGroup.singleton
         let office = CountingDNSServer(domain: proxyName, ip: answer)
         try await office.start(group: group)
