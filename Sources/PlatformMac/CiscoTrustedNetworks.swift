@@ -179,7 +179,7 @@ package struct CiscoTrustedNetworksImport: Sendable {
                 continue
             }
             guard !settings.isEmpty else { continue }
-            let (entry, refused, valueProblem) = entry(settings, file: file.name)
+            let (entry, refused, valueProblem) = entry(settings, file: file)
             droppedValues += refused
             firstProblem = firstProblem ?? valueProblem
             if let problem = entry.problem(as: .cisco) {
@@ -205,8 +205,8 @@ package struct CiscoTrustedNetworksImport: Sendable {
     /// would widen it, so it is kept as written and the profile is refused. The probe host is left to the validator. The
     /// probe is the first `TrustedHttpsServer`, with the hashes of every server listed for that same address and port,
     /// at most four.
-    static func entry(
-        _ settings: CiscoTrustedNetworkSettings, file: String
+    private static func entry(
+        _ settings: CiscoTrustedNetworkSettings, file: CiscoProfileFile
     ) -> (entry: TrustedNetwork, refused: Int, problem: String?) {
         let probe = settings.httpsServers.first.map { first in
             TrustedNetworkProbe(
@@ -232,7 +232,7 @@ package struct CiscoTrustedNetworksImport: Sendable {
         // A kind left with nothing would stop constraining the match (no servers or no domains matches any), which
         // widens it: keep that kind as written, so the validator refuses the whole profile instead.
         let entry = TrustedNetwork(
-            id: stableID(file), name: file,
+            id: stableID(file.path), name: file.name,
             dnsServers: keptServers.isEmpty ? servers : keptServers,
             domains: keptDomains.isEmpty ? domains : keptDomains,
             httpsProbe: probe
@@ -248,11 +248,11 @@ package struct CiscoTrustedNetworksImport: Sendable {
         return seen
     }
 
-    /// The same identity for the same file name on every read and in every process, so Settings rows and probe
-    /// outcomes stay put: an FNV-1a hash of the name.
-    static func stableID(_ file: String) -> UUID {
+    /// The two Cisco directories can contain the same filename. Hash the path so rows and probe keys follow
+    /// the file across edits, listing changes and separate reads by the app and host.
+    private static func stableID(_ path: String) -> UUID {
         var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-        for byte in file.utf8 {
+        for byte in path.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
         }
         return UUID(uuidString: String(format: "C15C0000-0000-4000-8000-%012llX", hash & 0xFFFF_FFFF_FFFF)) ?? UUID()
