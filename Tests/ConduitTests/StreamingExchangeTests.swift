@@ -192,38 +192,94 @@ final class StreamingExchangeTests: XCTestCase {
         }
     }
 
-    func testForwarderStreamsHeadBodyEnd() throws {
+    func testLiveClientReleasesEachDirectResponseObserverAndOrigin() throws {
         let loop = EmbeddedEventLoop()
-        let clientChannel = EmbeddedChannel(loop: loop)
-        defer { XCTAssertNoThrow(try clientChannel.finish()) }
-        try clientChannel.pipeline.syncOperations.addHandler(HTTPResponseEncoder())
-
-        let completed = XCTestExpectation(description: "completed")
-        let forwarder = DirectHTTPResponseForwarder(
-            clientChannel: clientChannel,
-            onComplete: { completed.fulfill() },
-            onError: { _ in XCTFail("Should not error") }
-        )
-
-        let upstreamChannel = EmbeddedChannel(handlers: [forwarder], loop: loop)
-        defer { XCTAssertNoThrow(try upstreamChannel.finish()) }
-
-        let head = HTTPResponseHead(version: .http1_1, status: .ok, headers: ["Content-Length": "5"])
-        try upstreamChannel.writeInbound(HTTPClientResponsePart.head(head))
-
-        var bodyBuf = upstreamChannel.allocator.buffer(capacity: 5)
-        bodyBuf.writeString("hello")
-        try upstreamChannel.writeInbound(HTTPClientResponsePart.body(bodyBuf))
-
-        try upstreamChannel.writeInbound(HTTPClientResponsePart.end(nil))
-
-        var totalBytes = 0
-        while let out: ByteBuffer = try clientChannel.readOutbound() {
-            totalBytes += out.readableBytes
+        let client = EmbeddedChannel(loop: loop)
+        defer { XCTAssertNoThrow(try client.finish()) }
+        try client.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        let pipeline = client.pipeline.syncOperations
+        let head = HTTPResponseHead(version: .http1_1, status: .ok, headers: ["Content-Length": "2"])
+        for request in 1...8 {
+            weak var previous: EmbeddedChannel?
+            do {
+                let origin = EmbeddedChannel(loop: loop)
+                previous = origin
+                defer { XCTAssertNoThrow(try origin.finish()) }
+                var completed = 0
+                try origin.pipeline.syncOperations.addHandler(DirectHTTPResponseForwarder(
+                    clientChannel: client, onComplete: { completed += 1 }, onError: { XCTFail("DIRECT failed: \($0)") }
+                ))
+                _ = try pipeline.handler(type: HTTPResponseClientWritabilityObserver.self)
+                try origin.writeInbound(HTTPClientResponsePart.head(head))
+                try origin.writeInbound(HTTPClientResponsePart.body(ByteBuffer(string: "ok")))
+                try origin.writeInbound(HTTPClientResponsePart.end(nil))
+                XCTAssertEqual(completed, 1)
+                XCTAssertEqual(try client.readOutbound(as: HTTPServerResponsePart.self), .head(head))
+                XCTAssertEqual(try client.readOutbound(as: HTTPServerResponsePart.self), .body(.byteBuffer(ByteBuffer(string: "ok"))))
+                XCTAssertEqual(try client.readOutbound(as: HTTPServerResponsePart.self), .end(nil))
+                XCTAssertThrowsError(try pipeline.handler(type: HTTPResponseClientWritabilityObserver.self),
+                                     "request \(request) left its observer attached after .end (#433)")
+            }
+            loop.run()
+            XCTAssertTrue(client.isActive)
+            XCTAssertNil(previous, "request \(request) retained its closed origin on a live client (#433)")
         }
-        XCTAssertGreaterThan(totalBytes, 0, "Client channel should have received response bytes")
+    }
 
-        wait(for: [completed], timeout: 1.0)
+    func testCompletionBeforeObserverInstallationDetachesOnce() throws {
+        let client = NIOAsyncTestingChannel()
+        finishAtTearDown(client)
+        try client.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        let origin = EmbeddedChannel()
+        defer { XCTAssertNoThrow(try origin.finish()) }
+
+        // Hold the client loop until both cancellation and handler removal have run.
+        let release = DispatchSemaphore(value: 0)
+        client.eventLoop.execute {
+            XCTAssertEqual(release.wait(timeout: .now() + 5), .success, "timed out holding the client install for #433")
+        }
+        weak var retired: HTTPResponseBackpressureController?
+        do {
+            let controller = HTTPResponseBackpressureController(
+                clientChannel: client, upstreamChannel: origin,
+                eventSink: { XCTFail("unexpected backpressure failure: \($0.detail ?? $0.event)") }
+            )
+            retired = controller
+            controller.complete()
+            controller.complete()
+        }
+        release.signal()
+        XCTAssertThrowsError(try client.pipeline.containsHandler(type: HTTPResponseClientWritabilityObserver.self).wait()) {
+            XCTAssertEqual($0 as? ChannelPipelineError, .notFound)
+        }
+        XCTAssertTrue(client.isActive)
+        XCTAssertNil(retired, "a late installation retained the cancelled exchange (#433)")
+    }
+
+    func testMissingObserverOnLiveClientReportsTheRemovalFailure() throws {
+        let loop = EmbeddedEventLoop()
+        let client = EmbeddedChannel(loop: loop)
+        let origin = EmbeddedChannel(loop: loop)
+        defer {
+            XCTAssertNoThrow(try origin.finish())
+            XCTAssertNoThrow(try client.finish())
+        }
+        try client.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 1)).wait()
+        let failure = expectation(description: "unexpected observer loss on a live client is visible (#433)")
+        let controller = HTTPResponseBackpressureController(
+            clientChannel: client, upstreamChannel: origin,
+            eventSink: { event in
+                XCTAssertEqual(event.event, "streaming.backpressure_failed")
+                XCTAssertTrue(event.detail?.contains("operation=remove") == true)
+                failure.fulfill()
+            }
+        )
+        let pipeline = client.pipeline.syncOperations
+        let observer = try pipeline.handler(type: HTTPResponseClientWritabilityObserver.self)
+        try pipeline.removeHandler(observer).wait()
+        controller.complete()
+        controller.complete()
+        wait(for: [failure], timeout: 1)
     }
 
     func testForwarderReportsErrorOnUpstreamFailure() throws {
@@ -246,29 +302,31 @@ final class StreamingExchangeTests: XCTestCase {
         upstreamChannel.pipeline.fireErrorCaught(SimulatedError())
 
         wait(for: [errored], timeout: 1.0)
+        XCTAssertThrowsError(try clientChannel.pipeline.syncOperations.handler(type: HTTPResponseClientWritabilityObserver.self),
+                             "a failed response must detach its client observer (#433)")
     }
 
     func testForwarderResumesUpstreamWhenClientBecomesWritable() throws {
         let loop = EmbeddedEventLoop()
-        let clientChannel = EmbeddedChannel(loop: loop)
-        defer { XCTAssertNoThrow(try clientChannel.finish()) }
-        try clientChannel.pipeline.syncOperations.addHandler(HTTPResponseEncoder())
-
-        var errors = 0
+        let client = EmbeddedChannel(loop: loop)
+        defer { XCTAssertNoThrow(try client.finish()) }
         let forwarder = DirectHTTPResponseForwarder(
-            clientChannel: clientChannel,
-            onComplete: {},
-            onError: { _ in errors += 1 }
+            clientChannel: client, onComplete: {}, onError: { XCTFail("DIRECT failed: \($0)") }
         )
-        let upstreamChannel = EmbeddedChannel(handlers: [forwarder], loop: loop)
-        defer { XCTAssertNoThrow(try upstreamChannel.finish()) }
-
-        try upstreamChannel.setOption(ChannelOptions.autoRead, value: false).wait()
-        clientChannel.pipeline.fireChannelWritabilityChanged()
-
-        let resumedAutoRead = try upstreamChannel.getOption(ChannelOptions.autoRead).wait()
-        XCTAssertTrue(resumedAutoRead, "Client writability recovery should resume upstream reads")
-        XCTAssertEqual(errors, 0)
+        let origin = EmbeddedChannel(handlers: [forwarder], loop: loop)
+        defer { XCTAssertNoThrow(try origin.finish()) }
+        // EmbeddedChannel.getOption(.autoRead) always returns true. Check actual writes.
+        var autoRead: Bool? {
+            origin.options.first { $0.option is ChannelOptions.Types.AutoReadOption }?.value as? Bool
+        }
+        client.isWritable = false
+        let head = HTTPResponseHead(version: .http1_1, status: .ok)
+        try origin.writeInbound(HTTPClientResponsePart.head(head))
+        XCTAssertEqual(autoRead, false, "a backpressured client must pause its origin (#433)")
+        client.isWritable = true
+        client.pipeline.fireChannelWritabilityChanged()
+        XCTAssertEqual(autoRead, true, "the observer must resume reads before .end flushes the pending head (#433)")
+        try origin.writeInbound(HTTPClientResponsePart.end(nil))
     }
 
     /// The origin socket closes before any response (the origin hung up,
