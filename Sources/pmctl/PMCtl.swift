@@ -8,57 +8,56 @@ enum PMCtl {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
 
-        let args = CommandLine.arguments
-        if args.contains("--help") || args.contains("-h") {
-            printHelp()
-            return
-        }
-
-        let commandName = parseCommandName(from: args) ?? "status"
-        guard let command = ControlCommand(rawValue: commandName) else {
-            let command = commandName
-            FileHandle.standardError.write(Data("unknown command: \(command)\n".utf8))
+        let options: Options
+        do {
+            options = try Options(CommandLine.arguments)
+        } catch {
+            FileHandle.standardError.write(Data("pmctl: \(error.localizedDescription)\n".utf8))
             printHelp()
             exit(2)
         }
 
+        if options.help {
+            printHelp()
+            return
+        }
+
         do {
-            switch command {
+            switch options.command {
             case .diag:
-                let bundleURL = try createDiagnosticsBundle(from: args)
+                let bundleURL = try createDiagnosticsBundle(options)
                 print("Wrote diagnostics bundle: \(bundleURL.path)")
             case .events:
-                try printEvents(from: args)
+                try printEvents(options)
             case .reload:
-                try reloadDaemon(from: args)
+                try options.client.reload()
                 print("Reloaded Conduit daemon.")
             case .setProfile:
-                let profileName = try profileName(from: args)
-                try setDaemonProfile(profileName, from: args)
-                print("Switched Conduit daemon profile to \(profileName).")
+                try options.client.setProfile(options.name)
+                print("Switched Conduit daemon profile to \(options.name).")
             case .start:
-                try startDaemon(from: args)
+                try options.client.start()
                 print("Started Conduit daemon.")
             case .status:
-                let status = try fetchStatus(from: args)
-                if args.contains("--json") {
+                let status = try options.client.status()
+                if options.json {
                     try printJSON(status)
                 } else {
                     printHuman(status)
                 }
             case .stop:
-                try stopDaemon(from: args)
+                try options.client.stop()
                 print("Stopping Conduit daemon.")
             case .testUpstream:
-                let result = try testUpstream(from: args)
-                if args.contains("--json") {
-                    try writeJSON(result, to: nil)
+                let result = try options.client.testUpstream(named: options.name)
+                if options.json {
+                    try printJSON(result)
                 } else {
                     printUpstreamTest(result)
                 }
             }
         } catch {
-            FileHandle.standardError.write(Data("pmctl \(command.rawValue) failed: \(error.localizedDescription)\n".utf8))
+            FileHandle.standardError.write(Data("pmctl \(options.command.rawValue) failed: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
     }
@@ -86,22 +85,21 @@ enum PMCtl {
           --json              Print the status payload as JSON
           --help, -h          Show this help
 
+        Specify each path option once. For a path starting with a dash, use ./-path.
+        An explicit --socket takes precedence over --state-dir.
+
         ENVIRONMENT:
           PM_CONFIG_DIR       Default state directory when --state-dir is omitted
         """)
     }
 
-    private static func fetchStatus(from args: [String]) throws -> ControlDaemonStatus {
-        try client(from: args).status()
-    }
-
-    private static func createDiagnosticsBundle(from args: [String]) throws -> URL {
-        let stateDirectory = stateDirectoryURL(from: args)
-        let bundleURL = diagnosticsBundleURL(from: args)
+    private static func createDiagnosticsBundle(_ options: Options) throws -> URL {
+        let stateDirectory = options.stateDirectory
+        let bundleURL = diagnosticsBundleURL(output: options.paths["--output"])
         try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
 
         var includedFiles: [String] = []
-        if let status = try? fetchStatus(from: args) {
+        if let status = try? options.client.status() {
             let destinationName = redactedDiagnosticFileName(for: "status.json")
             try writeSanitizedJSON(
                 status,
@@ -175,58 +173,25 @@ enum PMCtl {
         return "\(fileName).redacted"
     }
 
-    private static func printEvents(from args: [String]) throws {
-        let fileURL = eventsFileURL(from: args)
-        let asJSON = args.contains("--json")
-        let follow = args.contains("--follow")
+    private static func printEvents(_ options: Options) throws {
+        let fileURL = options.paths["--events-file"].map { URL(fileURLWithPath: $0) }
+            ?? options.stateDirectory.appendingPathComponent(ControlEventLog.fileName)
         var readState = EventReadState()
-        try printAvailableEvents(from: fileURL, state: &readState, asJSON: asJSON)
+        try printAvailableEvents(from: fileURL, state: &readState, asJSON: options.json)
 
-        guard follow else { return }
+        guard options.follow else { return }
         while true {
             Thread.sleep(forTimeInterval: 0.5)
-            try printAvailableEvents(from: fileURL, state: &readState, asJSON: asJSON)
+            try printAvailableEvents(from: fileURL, state: &readState, asJSON: options.json)
         }
     }
 
-    private static func stopDaemon(from args: [String]) throws {
-        try client(from: args).stop()
-    }
-
-    private static func reloadDaemon(from args: [String]) throws {
-        try client(from: args).reload()
-    }
-
-    private static func startDaemon(from args: [String]) throws {
-        try client(from: args).start()
-    }
-
-    private static func setDaemonProfile(_ profileName: String, from args: [String]) throws {
-        try client(from: args).setProfile(profileName)
-    }
-
-    private static func testUpstream(from args: [String]) throws -> ControlUpstreamTestResult {
-        try client(from: args).testUpstream(named: try upstreamName(from: args))
-    }
-
-    private static func client(from args: [String]) -> DaemonClient {
-        DaemonClient(socketPath: controlSocketPath(from: args))
-    }
-
-    private static func printJSON(_ status: ControlDaemonStatus) throws {
-        try writeJSON(status, to: nil)
-    }
-
-    private static func writeJSON<T: Encodable>(_ value: T, to destination: URL?) throws {
+    private static func printJSON<T: Encodable>(_ value: T) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(value)
-        if let destination {
-            try data.write(to: destination, options: .atomic)
-        } else {
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write(Data([0x0A]))
-        }
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([0x0A]))
     }
 
     private static func writeSanitizedJSON<T: Encodable>(
@@ -337,92 +302,15 @@ enum PMCtl {
         return "\(host):\(port)"
     }
 
-    private static func controlSocketPath(from args: [String]) -> String {
-        if let value = parseStringArg("--socket", from: args) {
-            return value
-        }
-        return ControlSocket.path(in: stateDirectoryURL(from: args))
-    }
-
-    private static func eventsFileURL(from args: [String]) -> URL {
-        if let value = parseStringArg("--events-file", from: args) {
-            return URL(fileURLWithPath: value)
-        }
-        return stateDirectoryURL(from: args).appendingPathComponent(ControlEventLog.fileName)
-    }
-
-    private static func stateDirectoryURL(from args: [String]) -> URL {
-        if let value = parseStringArg("--state-dir", from: args) {
-            return URL(fileURLWithPath: value, isDirectory: true)
-        }
-        if let value = ProcessInfo.processInfo.environment["PM_CONFIG_DIR"],
-           !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return URL(fileURLWithPath: value, isDirectory: true)
-        }
-
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return base.appendingPathComponent("Conduit", isDirectory: true)
-    }
-
-    private static func diagnosticsBundleURL(from args: [String]) -> URL {
-        if let value = parseStringArg("--output", from: args) {
-            return URL(fileURLWithPath: value, isDirectory: true)
+    private static func diagnosticsBundleURL(output: String?) -> URL {
+        if let output {
+            return URL(fileURLWithPath: output, isDirectory: true)
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let name = "\(ControlDiagnostics.defaultBundlePrefix)-\(formatter.string(from: Date()))"
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
-    }
-
-    private static func parseStringArg(_ flag: String, from args: [String]) -> String? {
-        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
-    }
-
-    private static func parseCommandName(from args: [String]) -> String? {
-        guard let first = positionalArguments(from: args).first else { return nil }
-        if first == "test" {
-            return ControlCommand.testUpstream.rawValue
-        }
-        return first
-    }
-
-    private static func profileName(from args: [String]) throws -> String {
-        let name = positionalArguments(from: args).dropFirst().joined(separator: " ")
-        guard !name.isEmpty else {
-            throw PMCtlError.daemon("Missing profile name.")
-        }
-        return name
-    }
-
-    private static func upstreamName(from args: [String]) throws -> String {
-        let name = positionalArguments(from: args).dropFirst().joined(separator: " ")
-        guard !name.isEmpty else {
-            throw PMCtlError.daemon("Missing upstream name.")
-        }
-        return name
-    }
-
-    private static func positionalArguments(from args: [String]) -> [String] {
-        let flagsWithValues: Set<String> = ["--events-file", "--output", "--state-dir", "--socket"]
-        var skipNext = false
-        var values: [String] = []
-        for arg in args.dropFirst() {
-            if skipNext {
-                skipNext = false
-                continue
-            }
-            if flagsWithValues.contains(arg) {
-                skipNext = true
-                continue
-            }
-            if arg.hasPrefix("--") {
-                continue
-            }
-            values.append(arg)
-        }
-        return values
     }
 
     private static func copySanitizedJSON(
@@ -516,14 +404,68 @@ enum PMCtl {
 
 }
 
-private enum PMCtlError: LocalizedError {
-    case daemon(String)
+private struct Options {
+    let command: ControlCommand
+    let name: String
+    private(set) var paths: [String: String] = [:]
+    private(set) var json = false
+    private(set) var follow = false
+    private(set) var help = false
 
-    var errorDescription: String? {
-        switch self {
-        case .daemon(let message):
-            return message
+    init(_ args: [String]) throws {
+        var words = args.dropFirst().makeIterator()
+        var positionals: [String] = []
+        while let word = words.next() {
+            switch word {
+            case "--events-file", "--output", "--state-dir", "--socket":
+                guard paths[word] == nil else { throw UsageError("Specify \(word) only once.") }
+                guard let path = words.next(), !path.hasPrefix("-"),
+                      !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw UsageError("\(word) requires a path. Use ./-path for a name starting with a dash.")
+                }
+                paths[word] = path
+            case "--help", "-h": help = true
+            case "--json": json = true
+            case "--follow": follow = true
+            default:
+                guard !word.hasPrefix("--") else { throw UsageError("Unknown option: \(word)") }
+                positionals.append(word)
+            }
         }
+        let verb = positionals.first ?? "status"
+        guard let command = ControlCommand(rawValue: verb == "test" ? ControlCommand.testUpstream.rawValue : verb) else {
+            throw UsageError("Unknown command: \(verb)")
+        }
+        self.command = command
+        name = positionals.dropFirst().joined(separator: " ")
+        guard !help else { return }
+        switch command {
+        case .setProfile, .testUpstream:
+            guard !name.isEmpty else { throw UsageError("Missing \(command == .setProfile ? "profile" : "upstream") name.") }
+        default:
+            guard positionals.count <= 1 else { throw UsageError("Unexpected argument after \(verb).") }
+        }
+    }
+
+    var client: DaemonClient {
+        DaemonClient(socketPath: paths["--socket"] ?? ControlSocket.path(in: stateDirectory))
+    }
+
+    var stateDirectory: URL {
+        if let value = paths["--state-dir"] ?? ProcessInfo.processInfo.environment["PM_CONFIG_DIR"],
+           !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: value, isDirectory: true)
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("Conduit", isDirectory: true)
+    }
+}
+
+private struct UsageError: LocalizedError {
+    let errorDescription: String?
+
+    init(_ message: String) {
+        errorDescription = message
     }
 }
 
