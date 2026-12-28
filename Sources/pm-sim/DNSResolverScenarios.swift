@@ -716,8 +716,14 @@ final class RecordingConsoleLogSink: LogSink, @unchecked Sendable {
 enum DNSProbe {
 
     static func overUDP(query: [UInt8], port: Int, timeout: Int) async throws -> [UInt8]? {
+        func failure(_ operation: String, _ code: Int32) -> ScenarioExecutionError {
+            ScenarioExecutionError(
+                message: "UDP DNS probe to 127.0.0.1:\(port) failed at \(operation) (errno \(code)). "
+                    + "Check the loopback fixture before judging the resolver (#562)."
+            )
+        }
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { throw failure("socket", errno) }
         defer { close(fd) }
 
         var addr = sockaddr_in()
@@ -726,21 +732,29 @@ enum DNSProbe {
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
 
         var tv = timeval(tv_sec: timeout, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            throw failure("SO_RCVTIMEO", errno)
+        }
 
-        let sent = withUnsafePointer(to: &addr) { pointer in
+        // After a stand-in stops, the kernel can give its port to this probe. Only accept
+        // replies from the listener we asked, never the relay's question to the old port (#562).
+        let connected = withUnsafePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
-                query.withUnsafeBytes {
-                    sendto(fd, $0.baseAddress, query.count, 0, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
+                connect(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard sent > 0 else { return nil }
+        guard connected == 0 else { throw failure("connect", errno) }
+        let sent = query.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+        guard sent >= 0 else { throw failure("send", errno) }
 
         var scratch = [UInt8](repeating: 0, count: 4096)
         let received = recv(fd, &scratch, scratch.count, 0)
-        guard received > 0 else { return nil }
-        return Array(scratch[0..<received])
+        if received < 0 {
+            let code = errno
+            if code == EWOULDBLOCK || code == ECONNREFUSED { return nil }
+            throw failure("recv", code)
+        }
+        return received == 0 ? nil : Array(scratch[0..<received])
     }
 
     static func overTCP(query: [UInt8], port: Int, timeout: Int) async throws -> [UInt8]? {
