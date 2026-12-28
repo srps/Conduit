@@ -200,8 +200,6 @@ final class AppState: ObservableObject {
         return editor.ledger.isDirty(.configuration) || editor.ledger.isDirty(.preferences)
     }
 
-    var logFileURL: URL { stateSession.environment.logFile }
-
     // MARK: - Opening
 
     /// Migrates the files under the held session, opens the one host, composes its clients under the shipping profile, seeds the drafts
@@ -209,7 +207,7 @@ final class AppState: ObservableObject {
     private func open() async {
         guard let loaded = await migrate() else { return await refuseOpening() }
         guard !quitFence else { return }
-        if loaded.appPreferences.fileLoggingEnabled { logStore.logFileURL = stateSession.environment.logFile }
+        applyFileLogging(loaded.appPreferences.fileLoggingEnabled)
         for warning in loaded.warnings { logStore.log(.warning, warning, category: .system) }
         if loaded.migrated { logStore.log(.notice, "Configuration files migrated to the current schema.", category: .system) }
 
@@ -459,7 +457,11 @@ final class AppState: ObservableObject {
     private func observeDrafts() {
         $config.dropFirst().sink { [weak self] draft in self?.draftChanged(.configuration, config: draft) }.store(in: &cancellables)
         $platformConfig.dropFirst().sink { [weak self] _ in self?.draftChanged(.configuration, config: nil) }.store(in: &cancellables)
-        $appPreferences.dropFirst().sink { [weak self] _ in self?.draftChanged(.preferences, config: nil) }.store(in: &cancellables)
+        $appPreferences.dropFirst().sink { [weak self] preferences in
+            guard let self else { return }
+            if !self.quitFence { self.applyFileLogging(preferences.fileLoggingEnabled) }
+            self.draftChanged(.preferences, config: nil)
+        }.store(in: &cancellables)
         $appPreferences
             .map(\.automaticUpdateChecks)
             .removeDuplicates()
@@ -485,7 +487,8 @@ final class AppState: ObservableObject {
         self.config = config
         self.platformConfig = platform
         self.appPreferences = preferences
-        refreshListenerEditAwaitingCommit(draft: config)
+        // Both drafts and baselines come from this observation. The old ledger describes the discarded drafts.
+        if listenerEditAwaitingCommit { listenerEditAwaitingCommit = false }
     }
 
     /// Where a commit came from, for its event.
@@ -744,8 +747,14 @@ final class AppState: ObservableObject {
         logStore.minBufferedLevel = config.verboseLogging ? .debug : .notice
     }
 
-    /// The explicit reload (decision 0032): the host re-reads the files and reconciles, then one fresh editor read rebuilds clean drafts.
-    /// Unsaved edits are discarded by this choice.
+    private func applyFileLogging(_ enabled: Bool) {
+        let destination = enabled ? stateSession.environment.logFile : nil
+        // Assigning even the same URL drains and replaces the writer.
+        if logStore.logFileURL != destination { logStore.logFileURL = destination }
+    }
+
+    /// The click authorizes discarding the drafts present then. An edit during any wait keeps both drafts and
+    /// their original baselines, even before a debounced save starts or after it settles (#471, decision 0032).
     func reloadConfigurationFromDisk() {
         guard phase == .ready, let editor, let editorClient, let incarnation else { return }
         guard !reloading else {
@@ -753,6 +762,8 @@ final class AppState: ObservableObject {
             return
         }
         if let reason = dnsWriterFenceRefusal(.reload) { return refuseWhileUninstallingHelper(.reload, reason: reason) }
+        let configurationVersion = editor.ledger.configurationVersion
+        let preferencesVersion = editor.ledger.preferencesVersion
         reloading = true
         cancelPendingSave()
         reloadTask = Task { @MainActor [weak self] in
@@ -761,26 +772,71 @@ final class AppState: ObservableObject {
                 self.reloading = false
                 self.reloadTask = nil
             }
+            @MainActor func mayReplaceDrafts() -> Bool {
+                guard !self.quitFence else { return false }
+                guard editor.isIdle, editor.ledger.configurationVersion == configurationVersion,
+                      editor.ledger.preferencesVersion == preferencesVersion else {
+                    self.lastErrorMessage = "Settings changed during Reload. Your edits were kept. Review them before reloading again."
+                    return false
+                }
+                return true
+            }
             await editor.settle()
-            _ = await self.settle(.reload)
+            guard mayReplaceDrafts() else { return }
+            let end = await self.settle(.reload)
+            guard !self.quitFence, let apply = self.checkReloadOutcome(end), mayReplaceDrafts() else { return }
             do {
                 let deadline = RuntimeDeadline.after(RuntimeEditorSession.exchangeBudget, from: .now)
                 let observation = try await self.read(editorClient, incarnation: incarnation, deadline: deadline)
-                guard !self.quitFence else { return }
-                // A save an edit started during the reload is out: the drafts are kept, and nothing is rebuilt under it.
-                guard editor.isIdle else {
-                    self.lastErrorMessage = "Settings were being saved during the reload, so nothing was reloaded. Reload again."
-                    return
-                }
-                guard let ledger = self.seed(observation) else { return }
+                guard mayReplaceDrafts(), let ledger = self.seed(observation) else { return }
                 editor.rebuild(ledger)
-                self.lastErrorMessage = nil
+                self.lastErrorMessage = Self.reloadNotice(apply)
                 self.refreshReloadNeed()
                 // The fresh drafts are the files' values: the launch options go again over them, and the hold follows what is saved.
                 if self.activationHeld != nil { await self.commitLaunchOverrides() }
             } catch {
+                guard !self.quitFence else { return }
                 self.lastErrorMessage = "The configuration could not be read again (\(error))."
             }
+        }
+    }
+
+    /// A private read returns retained memory even after refusal. Only the command can establish adoption.
+    func checkReloadOutcome(_ end: CommandEnd) -> ControlReloadApply? {
+        switch end {
+        case .settled(.completed(let completion)):
+            switch completion.result {
+            case .reload(.adopted(let apply)): return apply
+            case .reload(.refused(let reason)):
+                let cause = switch reason {
+                case .unreadable(let file): "The \(file.rawValue) file could not be read."
+                case .invalidContent: "A settings file is invalid."
+                case .busy: "Another settings operation is running."
+                case .journalPresenceUnknown: "The recovery journal could not be checked."
+                case .versionExhausted, .unexpected: "The runtime could not verify the settings files."
+                }
+                lastErrorMessage = "Reload refused. \(cause) Your edits were kept."
+            default: lastErrorMessage = "The runtime returned an unexpected Reload result. Your edits were kept."
+            }
+        case .notRun: lastErrorMessage = "Reload could not start. Your edits were kept."
+        case .unknown: lastErrorMessage = "The runtime did not confirm Reload. Your edits were kept."
+        case .settled(.failed(let failure)): lastErrorMessage = "Reload failed. \(failure.humanDescription)"
+        case .settled: lastErrorMessage = "Reload did not finish. Your edits were kept."
+        }
+        return nil
+    }
+
+    private static func reloadNotice(_ apply: ControlReloadApply) -> String? {
+        switch apply {
+        case .reconcileAttempted(currentAtEnd: true): nil
+        case .superseded, .reconcileAttempted(currentAtEnd: false):
+            "Settings were read from disk. A newer operation took precedence while they were being applied."
+        case .held(_, .startBlocking):
+            "Settings were read from disk. Fix the validation problems in Settings before starting the proxy."
+        case .held(_, .uncommitted):
+            "A required settings file is missing. Review the defaults in Settings before starting."
+        case .held:
+            "Settings were read from disk. Changes are waiting for an explicit Start."
         }
     }
 
@@ -1226,7 +1282,7 @@ final class AppState: ObservableObject {
     }
 
     /// How a command ended, as far as the app can know.
-    private enum CommandEnd {
+    enum CommandEnd {
         case settled(ControlOperationOutcome)
         /// Not sent, refused locally, or rejected at admission: nothing ran.
         case notRun

@@ -644,6 +644,114 @@ final class AppStateActivationParityTests: XCTestCase {
         await harness.settle("the DNS Stop saved its disable") { (try? harness.savedConfig.dnsForwarderEnabled) == false }
     }
 
+    /// The Reload click discards only drafts that existed at that instant, before the task gets a turn (#471).
+    func testReloadKeepsAnEditMadeInTheSameTurnAsTheClick() async throws {
+        let (_, state) = try await ready()
+        state.config.profileName = "before reload"
+        state.reloadConfigurationFromDisk()
+        state.config.profileName = "after reload"
+        await state.reloadTask?.value
+        XCTAssertEqual(state.config.profileName, "after reload", "capture the draft versions before scheduling Reload (#471)")
+        XCTAssertTrue(state.hasUnsavedEdit)
+        XCTAssertNotNil(state.lastErrorMessage)
+    }
+
+    func testReloadKeepsBothDraftsAndTheirBaselinesWhenPreferencesChangeDuringTheRead() async throws {
+        let files = HeldStateFileRead()
+        let (harness, state) = try await ready(prepare: { $0.stateFiles = files })
+        var external = try harness.savedConfig
+        external.profileName = "on disk"
+        try ProxyConfigPersistence.save(external, in: harness.environment)
+        state.config.profileName = "unsaved"
+        let original = try XCTUnwrap(state.editor?.ledger.baselines)
+        files.hold.arm(onQueueLabeled: ".configuration-store") { name, _ in name == "read" }
+        defer { files.hold.release() }
+        state.reloadConfigurationFromDisk()
+        guard await files.hold.waitUntilReached(within: .seconds(5)) else {
+            return XCTFail("the runtime never reached Reload's disk read, so this test cannot check an intervening edit (#471)")
+        }
+        let wanted = !state.appPreferences.floatingWindowEnabled
+        state.appPreferences.floatingWindowEnabled = wanted
+        files.hold.release()
+        await state.reloadTask?.value
+
+        XCTAssertEqual(state.appPreferences.floatingWindowEnabled, wanted, "the preference changed before its debounce fired (#471)")
+        XCTAssertEqual(state.config.profileName, "unsaved")
+        XCTAssertEqual(state.editor?.ledger.baselines, original, "a kept draft cannot acquire the external file's authority (0032)")
+        XCTAssertNotNil(state.lastErrorMessage)
+        state.saveConfig()
+        await state.awaitPendingSave()
+        XCTAssertEqual(try harness.savedConfig.profileName, "on disk")
+        XCTAssertTrue(state.configurationNeedsReload, "the stale runtime draft must conflict")
+        XCTAssertEqual(try AppPreferencesPersistence.load(in: harness.environment).floatingWindowEnabled, wanted)
+    }
+
+    func testReloadWithoutAConfirmedOperationCannotAuthorizeAnEditorRead() async throws {
+        let (_, state) = try await ready()
+        for end in [AppState.CommandEnd.notRun, .unknown] {
+            state.lastErrorMessage = nil
+            XCTAssertNil(state.checkReloadOutcome(end), "no disk adoption was confirmed (#471)")
+            XCTAssertNotNil(state.lastErrorMessage, "the user needs to know why the local drafts remain")
+        }
+    }
+
+    func testReloadRefusalKeepsTheDraftAndDoesNotReportRetainedMemoryAsDisk() async throws {
+        let (harness, state) = try await ready()
+        state.config.profileName = "repair in progress"
+        let malformed = Data("{".utf8)
+        try malformed.write(to: harness.environment.configFile)
+        state.reloadConfigurationFromDisk()
+        await state.reloadTask?.value
+        XCTAssertEqual(state.config.profileName, "repair in progress", "a refused reload cannot replace the draft (#471)")
+        XCTAssertTrue(state.hasUnsavedEdit)
+        XCTAssertNotNil(state.lastErrorMessage, "the private editor can still read retained memory after a refusal (0032)")
+        XCTAssertEqual(try Data(contentsOf: harness.environment.configFile), malformed)
+    }
+
+    func testReloadKeepsTheOpenWriterWhenFileLoggingStaysOn() async throws {
+        let (harness, state) = try await ready()
+        state.logStore.log(.notice, "before reload")
+        XCTAssertTrue(state.logStore.flushFileLog())
+        harness.appLogHold.arm(1)
+        defer { harness.appLogHold.release() }
+        state.reloadConfigurationFromDisk()
+        await state.reloadTask?.value
+        XCTAssertNil(state.lastErrorMessage)
+        state.logStore.log(.notice, "after reload")
+        XCTAssertTrue(state.logStore.flushFileLog(), "a second open is held, so keep the writer for an unchanged URL (#471)")
+        let log = try String(contentsOf: harness.environment.logFile, encoding: .utf8)
+        XCTAssertTrue(log.contains("before reload") && log.contains("after reload"))
+    }
+
+    func testReloadRebuildsListenerStateAndFileLoggingIncludingHeldRepairs() async throws {
+        let (harness, state) = try await ready()
+        XCTAssertEqual(state.logStore.logFileURL, harness.environment.logFile)
+        var external = try harness.savedConfig
+        external.localPort = 12345
+        var preferences = state.appPreferences
+        preferences.fileLoggingEnabled = false
+        try AppPreferencesPersistence.save(preferences, in: harness.environment)
+        try ProxyConfigPersistence.save(external, in: harness.environment)
+        state.reloadConfigurationFromDisk()
+        await state.reloadTask?.value
+        XCTAssertEqual(state.config.localPort, external.localPort)
+        XCTAssertFalse(state.listenerEditAwaitingCommit, "classify the listener against the rebuilt ledger (#471)")
+        XCTAssertFalse(state.hasUnsavedEdit)
+        XCTAssertNil(state.logStore.logFileURL, "an adopted logging preference must detach the old writer")
+        XCTAssertNil(state.lastErrorMessage)
+
+        external.maxConnections = 0
+        preferences.fileLoggingEnabled = true
+        try ProxyConfigPersistence.save(external, in: harness.environment)
+        try AppPreferencesPersistence.save(preferences, in: harness.environment)
+        state.reloadConfigurationFromDisk()
+        await state.reloadTask?.value
+        XCTAssertEqual(state.config.maxConnections, 0, "a held observation supplies a repair draft (0032)")
+        XCTAssertEqual(state.logStore.logFileURL, harness.environment.logFile, "preferences are independent of runtime eligibility")
+        XCTAssertNotNil(state.lastErrorMessage, "a repair that blocks start was adopted but could not apply")
+        XCTAssertFalse(state.hasUnsavedEdit)
+    }
+
     /// An edit another writer made to the file refuses the next save (decision 0027): nothing is overwritten and a reload is offered. The
     /// explicit reload rebuilds clean drafts from the file, and the next save persists (decision 0032).
     func testAnExternalEditRefusesTheSaveAndAnExplicitReloadRecovers() async throws {
