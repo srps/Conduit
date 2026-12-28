@@ -169,6 +169,8 @@ final class ConnectionPoolConcurrencyTests: XCTestCase {
 
         let first = upstream.pool.streamingExchange(head: head, body: nil, clientChannel: client)
         first.whenFailure { upstream.firstRequest.fail($0) }
+        _ = try await upstream.firstRequest.futureResult.get()
+        try await client.pipeline.containsHandler(type: HTTPResponseClientWritabilityObserver.self).get()
         try await resetWhileTheFirstResponseIsHeld(upstream)
         let firstResult = try await first.get()
         XCTAssertTrue(firstResult.keepAlive)
@@ -262,6 +264,10 @@ final class ConnectionPoolConcurrencyTests: XCTestCase {
     private func assertForwardedOK(
         to client: NIOAsyncTestingChannel, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
+        do {
+            try await client.pipeline.containsHandler(type: HTTPResponseClientWritabilityObserver.self).get()
+            XCTFail("the pooled response left its observer on the live client (#433)", file: file, line: line)
+        } catch ChannelPipelineError.notFound {}
         var forwarded: [String] = []
         while let part = try await client.readOutbound(as: HTTPServerResponsePart.self) {
             switch part {

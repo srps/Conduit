@@ -68,7 +68,6 @@ UNCONVERTED_HANDLERS = {
     'Network/UpstreamProber.swift': {'UpstreamProxyProbeHandler'},
     'Proxy/CONNECTHandler.swift': {'RawConnectHandshakeHandler'},
     'Proxy/ConnectionPool.swift': {'HTTPExchangeHandler'},
-    'Proxy/HTTPForwarding.swift': {'HTTPResponseClientWritabilityObserver'},
     'Proxy/HTTPProxyHandler.swift': {'HTTPProxyHandler', 'HTTPUpgradeResponseRelay', 'DirectTunnelRelay'},
     'Proxy/LocalProxyServer.swift': {'ClientIPFilter'},
     'Proxy/SOCKS5Server.swift': {'SOCKS5Handler', 'SOCKSTunnelRelay'},

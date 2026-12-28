@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
-import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
 
@@ -212,83 +211,91 @@ package enum HTTPHopByHopHeaders {
     }
 }
 
-package final class HTTPResponseBackpressureController: @unchecked Sendable {
-    private struct State {
-        var completed = false
-    }
-
+/// One installation per response. The upstream loop owns its lifetime, even
+/// when a pooled connection writes to a client on another loop (#433).
+package final class HTTPResponseBackpressureController: Sendable {
     private let clientChannel: Channel
     private let upstreamChannel: Channel
+    private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let observerName = "proxy.http.response.backpressure.\(UUID().uuidString)"
-    private let lock = NIOLock()
-    private var state = State()
+    private let installation: NIOLoopBoundBox<EventLoopFuture<Void>?>
 
-    package init(clientChannel: Channel, upstreamChannel: Channel) {
+    package init(
+        clientChannel: Channel, upstreamChannel: Channel,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)?
+    ) {
         self.clientChannel = clientChannel
         self.upstreamChannel = upstreamChannel
-    }
-
-    package func install() {
-        let observer = HTTPResponseClientWritabilityObserver(controller: self)
-        clientChannel.pipeline.addHandler(observer, name: observerName).whenFailure { _ in }
+        self.eventSink = eventSink
+        installation = NIOLoopBoundBox(nil, eventLoop: upstreamChannel.eventLoop)
+        let added = clientChannel.pipeline.addHandler(name: observerName, building: {
+            HTTPResponseClientWritabilityObserver(controller: self)
+        })
+        installation.value = added
+        added.whenFailure { self.report($0, operation: "install", on: self.clientChannel) }
     }
 
     @discardableResult
-    package func write(
-        _ part: HTTPServerResponsePart,
-        flush: Bool,
-        upstreamContext: ChannelHandlerContext
-    ) -> EventLoopFuture<Void> {
-        let future: EventLoopFuture<Void>
-        if flush {
-            future = clientChannel.writeAndFlush(part)
-        } else {
-            future = clientChannel.write(part)
-        }
-        pauseUpstreamIfNeeded(upstreamContext: upstreamContext)
-        future.whenComplete { _ in
-            self.clientWritabilityChanged(isWritable: self.clientChannel.isWritable)
-        }
-        return future
+    package func write(_ part: HTTPServerResponsePart, flush: Bool) -> EventLoopFuture<Void> {
+        let written = flush ? clientChannel.writeAndFlush(part) : clientChannel.write(part)
+        if !clientChannel.isWritable, installation.value != nil { setAutoRead(false) }
+        written.whenComplete { _ in self.clientWritabilityChanged() }
+        return written
     }
 
-    package func clientWritabilityChanged(isWritable: Bool) {
-        guard isWritable, !isCompleted else { return }
-        upstreamChannel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+    fileprivate func clientWritabilityChanged() {
+        guard clientChannel.isWritable else { return }
+        if upstreamChannel.eventLoop.inEventLoop {
+            resumeIfNeeded()
+        } else {
+            upstreamChannel.eventLoop.execute { self.resumeIfNeeded() }
+        }
+    }
+
+    private func resumeIfNeeded() {
+        // A late write or writability notification must not resume a reused connection.
+        if installation.value != nil, clientChannel.isWritable { setAutoRead(true) }
     }
 
     package func complete() {
-        let shouldRemove = lock.withLock { () -> Bool in
-            guard !state.completed else { return false }
-            state.completed = true
-            return true
+        guard let added = installation.value else { return }
+        installation.value = nil
+        // The exchange can end before the client loop even runs the install.
+        added.whenSuccess {
+            self.clientChannel.pipeline.removeHandler(name: self.observerName).whenFailure {
+                self.report($0, operation: "remove", on: self.clientChannel)
+            }
         }
-        guard shouldRemove else { return }
-        clientChannel.pipeline.removeHandler(name: observerName).whenFailure { _ in }
-        upstreamChannel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        setAutoRead(true)
     }
 
-    private var isCompleted: Bool {
-        lock.withLock { state.completed }
+    private func setAutoRead(_ enabled: Bool) {
+        upstreamChannel.setOption(ChannelOptions.autoRead, value: enabled).whenFailure {
+            self.report($0, operation: enabled ? "resume" : "pause", on: self.upstreamChannel)
+        }
     }
 
-    private func pauseUpstreamIfNeeded(upstreamContext: ChannelHandlerContext) {
-        guard !clientChannel.isWritable, !isCompleted else { return }
-        upstreamContext.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+    private func report(_ error: Error, operation: String, on channel: Channel) {
+        // Closing a channel tears down its handlers and rejects further options.
+        if !channel.isActive, HTTPProxyHandler.isBenignTunnelSetupRace(error) { return }
+        eventSink?(RuntimeEvent(
+            kind: .connection, event: "streaming.backpressure_failed",
+            detail: "operation=\(operation) error=\(error.displayDescription)"
+        ))
     }
 }
 
-private final class HTTPResponseClientWritabilityObserver: ChannelInboundHandler, @unchecked Sendable {
+final class HTTPResponseClientWritabilityObserver: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = NIOAny
 
-    private let controller: HTTPResponseBackpressureController
+    private weak var controller: HTTPResponseBackpressureController?
 
     init(controller: HTTPResponseBackpressureController) {
         self.controller = controller
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
-        controller.clientWritabilityChanged(isWritable: context.channel.isWritable)
+        controller?.clientWritabilityChanged()
         context.fireChannelWritabilityChanged()
     }
 }

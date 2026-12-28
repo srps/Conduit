@@ -58,17 +58,20 @@ Observed in a prototype on Swift 6.4.2 and NIO 2.101.0:
 
 ## Implementation evidence
 
-Unit 1 is in progress:
+Unit 1 landed in #358 (c11ba1bd and the gate commits), with the canary in
+[`HandlerIsolationCanary.swift`](../../Sources/ProxyKernel/Support/HandlerIsolationCanary.swift).
+
 - [`LoopConfinedHandler.swift`](../../Sources/ProxyKernel/Support/LoopConfinedHandler.swift) adds `addHandler(building:)`.
 - `DirectHTTPResponseForwarder` in [`HTTPProxyHandler.swift`](../../Sources/ProxyKernel/Proxy/HTTPProxyHandler.swift) is converted.
 - [`DirectResponseLoopConfinementScenarios.swift`](../../Sources/pm-sim/DirectResponseLoopConfinementScenarios.swift) drives it.
 - [`check-handler-isolation.py`](../../scripts/check-handler-isolation.py) and [`test-handler-isolation.py`](../../scripts/test-handler-isolation.py) are the gate.
 
-Units 2 to 8 remain.
+Unit 2 is in progress. For #433, [`HTTPResponseClientWritabilityObserver`](../../Sources/ProxyKernel/Proxy/HTTPForwarding.swift)
+is built and removed on the client loop. The upstream loop owns the installation future in a `NIOLoopBoundBox`.
+The direct-response scenario checks that the live client releases the closed origin. [Streaming exchange tests](../../Tests/ConduitTests/StreamingExchangeTests.swift)
+cover completion before installation and real pause and resume option writes.
 
-Remaining (2026-12-14 audit, #369): unit 1 landed in PR #358 (commit c11ba1bd and the gate commits), with the canary in
-[`HandlerIsolationCanary.swift`](../../Sources/ProxyKernel/Support/HandlerIsolationCanary.swift). Units 2 to 8 have not: the gate's
-`UNCONVERTED_HANDLERS` still lists 19 handlers in 12 kernel files and `UNSAFE_CONTEXT_BINDINGS` 26 bindings in 6. Open issue #361 owns them.
+The gate still tracks 18 handlers in 11 kernel files and 22 unsafe context bindings in 6. Issue #361 owns the rest of units 2 to 8.
 
 Does not prove: that the remaining conversions are as mechanical as the prototype's reading of the call sites suggests, or that the region-isolation checks the compiler had not reached add no new errors.
 

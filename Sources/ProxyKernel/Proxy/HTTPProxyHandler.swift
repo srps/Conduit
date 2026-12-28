@@ -677,6 +677,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         let clientChannel = context.channel
         let clientEL = context.eventLoop
         let logger = self.logger
+        let eventSink = self.eventSink
         let connectFailureLog = self.connectFailureLog
         let onRequestCompleted = self.onRequestCompleted
         let onConnectionClosed = self.onConnectionClosed
@@ -719,7 +720,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     }
                     let attached = upstream.pipeline.addHandler(building: {
                         DirectHTTPResponseForwarder(
-                            clientChannel: clientChannel, ticket: ticket,
+                            clientChannel: clientChannel, ticket: ticket, eventSink: eventSink,
                             onComplete: {
                                 onRequestCompleted(.succeeded, "DIRECT")
                                 onConnectionClosed(infoID)
@@ -1558,6 +1559,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
 
     private let clientChannel: Channel
     private let ticket: TransitionTicket?
+    private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let onComplete: () -> Void
     private let onError: (Error) -> Void
     private var backpressure: HTTPResponseBackpressureController?
@@ -1568,21 +1570,20 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
 
     package init(
         clientChannel: Channel, ticket: TransitionTicket? = nil,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
         onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void
     ) {
         self.clientChannel = clientChannel
         self.ticket = ticket
+        self.eventSink = eventSink
         self.onComplete = onComplete
         self.onError = onError
     }
 
     package func handlerAdded(context: ChannelHandlerContext) {
-        let controller = HTTPResponseBackpressureController(
-            clientChannel: clientChannel,
-            upstreamChannel: context.channel
+        backpressure = HTTPResponseBackpressureController(
+            clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink
         )
-        backpressure = controller
-        controller.install()
     }
 
     package func handlerRemoved(context: ChannelHandlerContext) {
@@ -1599,13 +1600,13 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
             var sanitized = head
             HTTPHopByHopHeaders.sanitizeForwardedResponseHeaders(&sanitized.headers)
             if let backpressure {
-                backpressure.write(.head(sanitized), flush: false, upstreamContext: context)
+                backpressure.write(.head(sanitized), flush: false)
             } else {
                 clientChannel.write(HTTPServerResponsePart.head(sanitized), promise: nil)
             }
         case .body(let body):
             if let backpressure {
-                backpressure.write(.body(.byteBuffer(body)), flush: true, upstreamContext: context)
+                backpressure.write(.body(.byteBuffer(body)), flush: true)
             } else {
                 clientChannel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(body)), promise: nil)
             }
@@ -1616,7 +1617,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
             }
             settled = true
             let written = if let backpressure {
-                backpressure.write(.end(trailers), flush: true, upstreamContext: context)
+                backpressure.write(.end(trailers), flush: true)
             } else {
                 clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers))
             }

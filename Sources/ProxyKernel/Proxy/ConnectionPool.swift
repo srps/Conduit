@@ -1973,12 +1973,9 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     func handlerAdded(context: ChannelHandlerContext) {
         self.ctx = context
         if let clientChannel {
-            let controller = HTTPResponseBackpressureController(
-                clientChannel: clientChannel,
-                upstreamChannel: context.channel
+            backpressure = HTTPResponseBackpressureController(
+                clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink
             )
-            backpressure = controller
-            controller.install()
         }
     }
 
@@ -2126,7 +2123,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
                 var clientHead = head
                 HTTPHopByHopHeaders.sanitizeForwardedResponseHeaders(&clientHead.headers)
                 if let backpressure {
-                    backpressure.write(.head(clientHead), flush: false, upstreamContext: context)
+                    backpressure.write(.head(clientHead), flush: false)
                 } else {
                     clientChannel.write(HTTPServerResponsePart.head(clientHead), promise: nil)
                 }
@@ -2135,7 +2132,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         case .body(var buffer):
             if isStreaming, let clientChannel {
                 if let backpressure {
-                    backpressure.write(.body(.byteBuffer(buffer)), flush: true, upstreamContext: context)
+                    backpressure.write(.body(.byteBuffer(buffer)), flush: true)
                 } else {
                     clientChannel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer)), promise: nil)
                 }
@@ -2170,7 +2167,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
                 // chunked responses that carry them (gRPC-Web status, digest
                 // trailers). The direct path already forwards them.
                 if let backpressure {
-                    backpressure.write(.end(trailers), flush: true, upstreamContext: context)
+                    backpressure.write(.end(trailers), flush: true)
                         .hop(to: context.eventLoop).whenComplete(finish)
                 } else {
                     clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers))

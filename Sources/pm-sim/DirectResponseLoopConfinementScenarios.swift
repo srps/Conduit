@@ -37,27 +37,38 @@ enum DirectResponseLoopConfinementScenarios {
         let clientChannel = try await ClientBootstrap(group: clientGroup)
             .channelInitializer { $0.pipeline.addHandler(building: { HTTPResponseEncoder() }) }
             .connect(host: "127.0.0.1", port: sinkPort).get()
-        let upstream = try await ClientBootstrap(group: originGroup)
-            .channelInitializer { $0.pipeline.addHTTPClientHandlers() }
-            .connect(host: "127.0.0.1", port: originPort).get()
-        let separateLoops = clientChannel.eventLoop !== upstream.eventLoop
+        weak var retiredOrigin: Channel?
+        let separateLoops: Bool
+        let onOriginLoop: Bool
+        do {
+            let upstream = try await ClientBootstrap(group: originGroup)
+                .channelInitializer { $0.pipeline.addHTTPClientHandlers() }
+                .connect(host: "127.0.0.1", port: originPort).get()
+            separateLoops = clientChannel.eventLoop !== upstream.eventLoop
 
-        let finishedOnOriginLoop = upstream.eventLoop.makePromise(of: Bool.self)
-        let deadline = upstream.eventLoop.scheduleTask(in: fixtureBound) {
-            finishedOnOriginLoop.fail(ScenarioExecutionError(message: "the direct response did not finish within the fixture bound"))
+            let finishedOnOriginLoop = upstream.eventLoop.makePromise(of: Bool.self)
+            let deadline = upstream.eventLoop.scheduleTask(in: fixtureBound) {
+                finishedOnOriginLoop.fail(ScenarioExecutionError(message: "the direct response did not finish within the fixture bound"))
+            }
+            try await upstream.pipeline.addHandler(building: {
+                DirectHTTPResponseForwarder(
+                    clientChannel: clientChannel,
+                    onComplete: { finishedOnOriginLoop.succeed(upstream.eventLoop.inEventLoop) },
+                    onError: { finishedOnOriginLoop.fail($0) }
+                )
+            }).get()
+            let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/", headers: ["Host": "origin.test"])
+            upstream.write(HTTPClientRequestPart.head(head), promise: nil)
+            try await upstream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
+            onOriginLoop = try await finishedOnOriginLoop.futureResult.get()
+            deadline.cancel()
+            retiredOrigin = upstream
+            try await upstream.close().get()
+            try await upstream.closeFuture.get()
         }
-        try await upstream.pipeline.addHandler(building: {
-            DirectHTTPResponseForwarder(
-                clientChannel: clientChannel,
-                onComplete: { finishedOnOriginLoop.succeed(upstream.eventLoop.inEventLoop) },
-                onError: { finishedOnOriginLoop.fail($0) }
-            )
-        }).get()
-        let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "/", headers: ["Host": "origin.test"])
-        upstream.write(HTTPClientRequestPart.head(head), promise: nil)
-        try await upstream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
-        let onOriginLoop = try await finishedOnOriginLoop.futureResult.get()
-        deadline.cancel()
+        // Drain work already handed to either loop before checking what the live client retains.
+        try await clientChannel.eventLoop.submit {}.get()
+        try await originGroup.next().submit {}.get()
 
         return ScenarioResult(
             name: name, clientCount: 1, clientsOpened: 1, clientsWithFirstByte: 1,
@@ -66,6 +77,7 @@ enum DirectResponseLoopConfinementScenarios {
             assertions: [
                 .init("the client and origin channels are on different loops", separateLoops),
                 .init("the direct response finished on the origin channel's loop", onOriginLoop),
+                .init("the live client released the closed origin (#433)", clientChannel.isActive && retiredOrigin == nil),
             ],
             notes: ["A finish that reaches the forwarder from the client's loop traps before this result"]
         )
