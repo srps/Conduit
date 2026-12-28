@@ -152,6 +152,8 @@ CHECKS = [
 
     # simulator: the command-line tools end to end.
     Check('simulator-build', 'simulator', (('xcrun', 'swift', 'build'),), paths=SWIFT, minutes=30),
+    Check('pmctl-destinations', 'simulator', (script('test-pmctl-destinations.py', '{bin}/pmctl'),),
+          paths=('Sources/pmctl/', 'Sources/ConduitShared/', *PACKAGE, 'scripts/test-pmctl-destinations.py'), built=True),
     tool('security-boundaries', 'simulator',
          *sim('observable-target-redaction', 'security-boundaries', 'gateway-probe-blocklist', 'connect-early-direct',
               'connect-early-upstream', 'server-first-connect', 'server-first-socks5'),

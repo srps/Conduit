@@ -7,6 +7,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+- `pmctl` rejects incomplete or ambiguous paths before contacting the daemon.
+  A missing `--socket` or `--state-dir` value can no longer send Stop to
+  the default socket (#482).
+
 ## 0.8.1
 
 This update fixes interrupted downloads, overlapping uploads and DNS
