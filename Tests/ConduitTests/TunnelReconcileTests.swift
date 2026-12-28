@@ -57,6 +57,42 @@ final class TunnelReconcileTests: XCTestCase {
     }
 
     @RuntimeActor
+    func testHealthFollowsTheListenerThroughRenameAndRebind() async throws {
+        var config = ProxyConfig.testFixture()
+        let original = TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: 5432)
+        config.tunnels.definitions = [original]
+        let orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
+        addTeardownBlock { @RuntimeActor in await orchestrator.stopTunnels() }
+        await orchestrator.startTunnels()
+        let listener = try XCTUnwrap(orchestrator.tunnelForwarder.listenersByID[original.id])
+        let epoch = orchestrator.tunnelLifecycle.epoch
+        orchestrator.applyTunnelHealth([original.id: false], epoch: epoch)
+        orchestrator.applyTunnelHealth([original.id: false], epoch: epoch)
+        XCTAssertEqual(orchestrator.eventLog.events.filter { $0.event == "tunnel.health_changed" }.map(\.detail),
+                       ["changed=1 unhealthy=1"], "a repeated result must not announce a second health transition")
+
+        config.tunnels.definitions[0].label = "renamed"
+        orchestrator.config = config
+        await orchestrator.reconcileTunnels()
+        XCTAssertTrue(orchestrator.tunnelForwarder.listenersByID[original.id] === listener)
+        XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.map(\.healthy), [false])
+        XCTAssertEqual(orchestrator.snapshot.tunnelsRunState, .warning)
+
+        config.tunnels.definitions[0].remotePort += 1
+        orchestrator.config = config
+        await orchestrator.reconcileTunnels()
+        let replacement = try XCTUnwrap(orchestrator.tunnelForwarder.listenersByID[original.id])
+        XCTAssertFalse(replacement === listener)
+        XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.map(\.healthy), [true],
+                       "reusing a definition ID must not copy the old listener's failed probe (#437)")
+        XCTAssertEqual(orchestrator.snapshot.tunnelsRunState, .running)
+        await orchestrator.stopTunnels()
+        await orchestrator.startTunnels()
+        orchestrator.applyTunnelHealth([original.id: false], epoch: epoch)
+        XCTAssertEqual(orchestrator.snapshot.bindings.tunnels.map(\.healthy), [true], "a late tick crossed a restart (#437)")
+    }
+
+    @RuntimeActor
     func testReconcileAddsNewTunnel() async throws {
         var config = GenericDefaults.shared.makeConfig()
         config.proxy.port = 0

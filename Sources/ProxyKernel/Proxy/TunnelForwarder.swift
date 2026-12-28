@@ -121,59 +121,64 @@ package struct TunnelBindingInfo: Sendable, Codable, Equatable {
     }
 }
 
-/// Periodically probes tunnel listeners with a TCP connect to verify they're accepting connections.
+/// A replacement can keep a tunnel's definition ID. Each tick and its runtime delivery belong to
+/// the timer that captured the targets, even when cancellation races an in-flight connect (#437).
 package final class TunnelHealthProber: @unchecked Sendable {
-    private struct State {
-        var timer: DispatchSourceTimer?
-        var onResult: (@Sendable ([UUID: Bool]) -> Void)?
+    private struct Run {
+        let id: UUID
+        let timer: DispatchSourceTimer
+        var deliveryPending = false
     }
 
     private let queue = DispatchQueue(label: "tunnel-health-prober")
-    // `timer` and `onResult` are read on `queue` by the event handler and
-    // written on the caller's thread by `start()` / `stop()`. Keep them behind
-    // a single lock so the handler never races with teardown — `timer.cancel()`
-    // only prevents *future* firings, so an in-flight handler could otherwise
-    // read `onResult` concurrently with `stop()` clearing it.
-    private let state = NIOLockedValueBox(State())
+    private let run = NIOLockedValueBox<Run?>(nil)
 
     package init() {}
 
     package func start(
         interval: TimeInterval,
         tunnels: @escaping @Sendable () -> [(id: UUID, host: String, port: Int)],
-        onResult: @escaping @Sendable ([UUID: Bool]) -> Void
+        onResult: @escaping @RuntimeActor @Sendable ([UUID: Bool]) -> Void
     ) {
         let timer = DispatchSource.makeTimerSource(queue: queue)
+        let id = UUID()
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            let targets = tunnels()
-            guard !targets.isEmpty else { return }
+            guard let self, self.run.withLockedValue({ $0?.id == id && $0?.deliveryPending == false }) else { return }
             var results: [UUID: Bool] = [:]
-            for target in targets {
+            for target in tunnels() {
+                guard self.run.withLockedValue({ $0?.id == id }) else { return }
                 results[target.id] = Self.probeTCPConnect(host: target.host, port: target.port)
             }
-            let callback = self.state.withLockedValue { $0.onResult }
-            callback?(results)
+            guard !results.isEmpty, self.setDeliveryPending(true, for: id) else { return }
+            Task { @RuntimeActor [weak self, results] in
+                guard let self, self.setDeliveryPending(false, for: id) else { return }
+                onResult(results)
+            }
         }
-        let previousTimer: DispatchSourceTimer? = state.withLockedValue { state in
-            let previous = state.timer
-            state.timer = timer
-            state.onResult = onResult
-            return previous
-        }
-        previousTimer?.cancel()
+        replace(with: Run(id: id, timer: timer))
         timer.resume()
     }
 
     package func stop() {
-        let timer: DispatchSourceTimer? = state.withLockedValue { state in
-            let previous = state.timer
-            state.timer = nil
-            state.onResult = nil
-            return previous
+        replace(with: nil)
+    }
+
+    // At most one outstanding hop. A cancelled tick cannot clear the new timer's pending delivery.
+    private func setDeliveryPending(_ pending: Bool, for id: UUID) -> Bool {
+        run.withLockedValue { current in
+            guard current?.id == id else { return false }
+            current?.deliveryPending = pending
+            return true
         }
-        timer?.cancel()
+    }
+
+    private func replace(with next: Run?) {
+        let previous = run.withLockedValue { current in
+            defer { current = next }
+            return current?.timer
+        }
+        previous?.cancel()
     }
 
     private static func probeTCPConnect(host: String, port: Int) -> Bool {
@@ -186,7 +191,8 @@ package final class TunnelHealthProber: @unchecked Sendable {
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = UInt16(port).bigEndian
+        guard let port = UInt16(exactly: port), port > 0 else { return false }
+        addr.sin_port = port.bigEndian
         inet_pton(AF_INET, host, &addr.sin_addr)
 
         let result = withUnsafePointer(to: &addr) { ptr in
