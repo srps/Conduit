@@ -80,42 +80,25 @@ package struct DNSInterceptRule: Codable, Hashable, Identifiable {
 
 **Estimated change**: ~30 lines in `DNSForwardingHandler`, ~15 lines in `DNSWireFormat` for a `synthesizeDirectResponse(originalQuery:ip:)` helper, ~10 lines in `ProxyConfig`.
 
-### 2. Transparent TCP Proxy (new module)
+### 2. Transparent TCP proxy
 
-**New file**: `TransparentTCPProxy.swift` in `Sources/ProxyKernel/Proxy/` (originally landed in `Sources/ConduitCore/Proxy/`; renamed during the module split).
+[`TransparentTCPProxy.swift`](../Sources/ProxyKernel/Proxy/TransparentTCPProxy.swift) binds the configured intercept
+address. The client owns the TLS session with the origin. Conduit reads the server name and forwards opaque bytes.
 
-**Architecture**: Follows the same pattern as `TunnelForwarder.swift`:
-- `ServerBootstrap` binding `interceptIP:443` (or configurable port)
-- On accept: `SNIExtractHandler` → `TransparentTunnelHandler`
+1. **Find the name.** `SNIInterceptHandler` waits up to 10 seconds for a ClientHello within the first 64 KiB of wire
+   data. TCP may split any record, and the handshake may span several consecutive TLS handshake records.
+   `SNIParser` assembles their payloads for parsing while the handler keeps the original wire bytes, headers included.
+2. **Connect.** Use the current direct-mode cause or open an upstream tunnel with `CONNECTCoordinator`. A failed
+   CONNECT checks the current routing cause and strict-mode policy again before falling back. DIRECT uses the origin
+   resolver because the system resolver would return the intercept address. Once a client disconnects, a late result
+   cannot start a new dial or fallback. A socket that arrives unused is closed.
+3. **Hold reads.** Pending bytes stay in order through lookup, dial, fallback and installation. At 64 KiB the handler
+   pauses automatic reads. The current SwiftNIO burst can still deliver up to four 64 KiB reads. Anything beyond the
+   320 KiB cap closes the client and emits `transparent_proxy.buffer_limit`.
+4. **Hand off.** Install both relay halves before removing the interceptor. Its removal forwards the original stream
+   once on the client loop. Automatic reads resume immediately if the remote is writable, or when it becomes writable.
 
-**SNI Extraction**: A `ByteToMessageDecoder`-like handler that:
-1. Accumulates the first bytes of the connection (up to 512 bytes)
-2. Parses the TLS ClientHello to extract the SNI hostname
-3. Removes itself from the pipeline and passes the buffered bytes + hostname to the tunnel handler
-
-The TLS ClientHello SNI is at a well-defined offset:
-```
-ContentType (1) | Version (2) | Length (2) |
-  HandshakeType (1) | Length (3) | Version (2) | Random (32) |
-  SessionID length (1) | SessionID (var) |
-  CipherSuites length (2) | CipherSuites (var) |
-  Compression length (1) | Compression (var) |
-  Extensions length (2) |
-    Extension: type (2) | length (2) | data (var)
-    ... find type 0x0000 (server_name) → extract hostname
-```
-
-This is ~100 lines of pure byte parsing, no dependencies.
-
-**Tunnel establishment**: Once SNI is extracted:
-1. Call `CONNECTCoordinator.connectUpstreamTunnel(target: "\(sniHost):443")`
-2. This reuses the existing NTLM-authenticated CONNECT handshake
-3. Forward the buffered ClientHello bytes to the upstream tunnel
-4. Attach bidirectional relay handlers (same `TunnelRelayHandler` pattern)
-
-The application's TLS handshake completes end-to-end through the tunnel. Conduit never sees the plaintext.
-
-**Estimated size**: ~200 lines for the proxy + ~100 lines for SNI parsing.
+`pm-sim transparent-handoff` exercises the stream over loopback. `pm-sim transparent-direct` covers the routing cases.
 
 ### 3. Privileged Port Binding
 

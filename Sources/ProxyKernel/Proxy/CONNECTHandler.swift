@@ -56,22 +56,26 @@ package final class CONNECTCoordinator: @unchecked Sendable {
     /// Retries with the next upstream on connection failure.
     /// `clientLoop` is the loop of the client channel the tunnel will be relayed to; every attempt dials on it, so
     /// the relay's two channels share one loop. `nil` when no client channel exists.
+    /// A transparent client can leave during a dial or a failed handshake. Check its liveness
+    /// before writing CONNECT on a new socket and before selecting another upstream (#436).
     package func connectUpstreamTunnel(
         target: String,
         authSource: String? = nil,
         proxyChain: [UpstreamProxy] = [],
-        on clientLoop: EventLoop? = nil
+        on clientLoop: EventLoop? = nil,
+        whileNeeded: @escaping @Sendable () -> Bool = { true }
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         // Every path that tunnels through an upstream comes through here, and `target` is written into an authenticated request.
         guard TunnelAuthority.isWritable(target) else {
             reportRejectedTarget(target)
             return pool.eventLoop.makeFailedFuture(ConnectionPoolError.malformedTunnelTarget)
         }
-        if !proxyChain.isEmpty {
-            return attemptTunnel(target: target, authSource: authSource, proxyChain: proxyChain, index: 0, on: clientLoop)
-        }
-        let maxRetries = pool.enabledUpstreamCount
-        return attemptTunnel(target: target, authSource: authSource, attempt: 1, maxRetries: maxRetries, on: clientLoop)
+        guard whileNeeded() else { return pool.eventLoop.makeFailedFuture(ConnectionPoolError.tunnelClientClosed) }
+        let limit = proxyChain.isEmpty ? pool.enabledUpstreamCount : proxyChain.count
+        return attemptTunnel(
+            target: target, authSource: authSource, proxyChain: proxyChain,
+            index: 0, limit: limit, on: clientLoop, whileNeeded: whileNeeded
+        )
     }
 
     /// One shared key: the target is whatever a local client sent, so a key per target would let a client that names a
@@ -87,61 +91,39 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         logger.log(.warning, "\(event.event) \(event.detail ?? ""): not one visible-ASCII token; no upstream was dialled.", category: .proxy)
     }
 
+    /// PAC fixes the endpoint order. With no chain the pool chooses on every attempt. Both
+    /// paths must decide whether to retry before switching endpoints or opening another socket.
     private func attemptTunnel(
-        target: String,
-        authSource: String?,
-        proxyChain: [UpstreamProxy],
-        index: Int,
-        on clientLoop: EventLoop?
+        target: String, authSource: String?, proxyChain: [UpstreamProxy],
+        index: Int, limit: Int, on clientLoop: EventLoop?, whileNeeded: @escaping @Sendable () -> Bool
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
-        let forcedProxy = proxyChain[index]
-        return attemptTunnel(
-            target: target,
-            authSource: authSource,
-            forcedProxy: forcedProxy,
-            on: clientLoop
-        ).flatMapError { [weak self] error in
-            // Local refusals end here: another upstream would not help, and
-            // after a VPN-transition sweep routing may have left the upstreams.
-            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
-            if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
-                let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
-                return el.makeFailedFuture(error)
-            }
-            guard let self, index + 1 < proxyChain.count else {
-                let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
-                return el.makeFailedFuture(error)
-            }
-            let next = proxyChain[index + 1].endpoint
-            self.logger.log(.warning, "PAC upstream \(forcedProxy.endpoint) failed for \(SensitiveValueSanitizer.observableTarget(target)), trying \(next).", category: .proxy)
-            return self.attemptTunnel(target: target, authSource: authSource, proxyChain: proxyChain, index: index + 1, on: clientLoop)
-        }
-    }
+        let forcedProxy = proxyChain.isEmpty ? nil : proxyChain[index]
+        let dial = attemptTunnel(
+            target: target, authSource: authSource, forcedProxy: forcedProxy, on: clientLoop, whileNeeded: whileNeeded
+        )
+        let loop = dial.eventLoop
+        return dial.flatMapError { [weak self] error in
+            // A local refusal cannot be cured by another upstream. A 407 under None belongs to
+            // the client, which would otherwise never learn that the proxy wants a sign-in.
+            let nextIndex = index + 1
+            guard let self, nextIndex < limit, whileNeeded(),
+                  !ConnectionPoolError.isAuthHandshakeLimitExceeded(error),
+                  !ConnectionPoolError.isVPNTransitionDuringConnect(error),
+                  !ConnectionPoolError.isConnectionTrackingFull(error),
+                  !ConnectionPoolError.isUpstreamSignInRequest(error) else { return loop.makeFailedFuture(error) }
 
-    private func attemptTunnel(
-        target: String,
-        authSource: String?,
-        attempt: Int,
-        maxRetries: Int,
-        on clientLoop: EventLoop?
-    ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
-        return attemptTunnel(target: target, authSource: authSource, forcedProxy: nil, on: clientLoop).flatMapError { [weak self] error -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
-            // Local refusals end here: another upstream would not help, and
-            // after a VPN-transition sweep routing may have left the upstreams.
-            // A 407 under None goes to the client; another upstream or DIRECT would hide that the proxy wants a sign-in.
-            if ConnectionPoolError.isAuthHandshakeLimitExceeded(error) || ConnectionPoolError.isVPNTransitionDuringConnect(error)
-                || ConnectionPoolError.isConnectionTrackingFull(error) || ConnectionPoolError.isUpstreamSignInRequest(error) {
-                let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
-                return el.makeFailedFuture(error)
+            let destination = SensitiveValueSanitizer.observableTarget(target)
+            if let forcedProxy {
+                let next = proxyChain[nextIndex].endpoint
+                self.logger.log(.warning, "PAC upstream \(forcedProxy.endpoint) failed for \(destination), trying \(next).", category: .proxy)
+            } else {
+                let next = self.pool.switchToNextUpstream() ?? "unknown"
+                self.logger.log(.warning, "Upstream failed for \(destination), switching to \(next) (attempt \(nextIndex + 1)/\(limit)).", category: .proxy)
             }
-            guard let self, attempt < maxRetries else {
-                let el = self?.pool.eventLoop ?? MultiThreadedEventLoopGroup.singleton.next()
-                return el.makeFailedFuture(error)
-            }
-            let next = self.pool.switchToNextUpstream() ?? "unknown"
-            self.logger.log(.warning, "Upstream failed for \(SensitiveValueSanitizer.observableTarget(target)), switching to \(next) (attempt \(attempt + 1)/\(maxRetries)).", category: .proxy)
-            return self.attemptTunnel(target: target, authSource: authSource, attempt: attempt + 1, maxRetries: maxRetries, on: clientLoop)
+            return self.attemptTunnel(
+                target: target, authSource: authSource, proxyChain: proxyChain,
+                index: nextIndex, limit: limit, on: clientLoop, whileNeeded: whileNeeded
+            )
         }
     }
 
@@ -149,13 +131,15 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         target: String,
         authSource: String?,
         forcedProxy: UpstreamProxy?,
-        on clientLoop: EventLoop?
+        on clientLoop: EventLoop?,
+        whileNeeded: @escaping @Sendable () -> Bool
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         let pool = self.pool
         return pool.makeDedicatedTunnelConnection(forcedProxy: forcedProxy, target: target, on: clientLoop) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
-            guard let self else {
-                pool.abandonDedicatedTunnel(connection, target: target)
-                return connection.channel.eventLoop.makeFailedFuture(ConnectionPoolError.tunnelCoordinatorReleased)
+            let clientClosed = !whileNeeded()
+            guard let self, !clientClosed else {
+                let error = pool.abandonDedicatedTunnel(connection, target: target, clientClosed: clientClosed)
+                return connection.channel.eventLoop.makeFailedFuture(error)
             }
 
             self.logger.log(.info, "CONNECT handshake to \(connection.proxy.endpoint) for \(SensitiveValueSanitizer.observableTarget(target))", category: .proxy)

@@ -71,6 +71,7 @@ enum PMSim {
               vpn-wake-reads-store    with the listener stopped, a wake reads the store: an unnotified recovery ends the flap, an unnotified removal disconnects
               vpn-path-change-reads-store  a settled path change reads the store: an unnotified removal disconnects before the audit
               transparent-direct      intercepted SNI client relays direct on VPN-down, upstream otherwise
+              transparent-handoff     split a ClientHello and send more data during a held origin lookup
               relay-reassert-after-stop  a stop while the relay reassert probe is out is not followed by a fresh relay start (#199)
               vpn-reconnect-routing   intercepted client uses upstream while reconnect probe is held
               vpn-reconnect-reprobe   disconnect migrates the upstream tunnel; failed first reconnect probe retries and keeps new tunnels
@@ -323,6 +324,7 @@ enum PMSim {
         "vpn-wake-reads-store",
         "vpn-path-change-reads-store",
         "transparent-direct",
+        "transparent-handoff",
         "relay-reassert-after-stop",
         "vpn-reconnect-routing",
         "vpn-reconnect-reprobe",
@@ -579,6 +581,8 @@ enum PMSim {
             return [try await RelayReassertScenarios.stopDuringProbe()]
         case "transparent-direct":
             return [try await TransparentProxyScenarios.transparentDirectRouting(verbose: verbose)]
+        case "transparent-handoff":
+            return [try await TransparentProxyScenarios.transparentHandoff(verbose: verbose)]
         case "network-transition":
             return [try await NetworkTransitionScenarios.networkTransition(verbose: verbose)]
         case "network-path-churn":

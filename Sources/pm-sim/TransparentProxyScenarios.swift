@@ -257,6 +257,56 @@ enum TransparentProxyScenarios {
         )
     }
 
+    /// Hold the origin lookup until the client writes a second time. The echo must include every
+    /// TLS record header and the intervening bytes before the client sends the last marker (#436).
+    @RuntimeActor
+    static func transparentHandoff(verbose: Bool) async throws -> ScenarioResult {
+        let start = Date(), group = MultiThreadedEventLoopGroup.singleton
+        let logger = ConsoleLogSink(minLevel: verbose ? .debug : .warning)
+        let origin = FakeOrigin(group: group, behavior: .echo)
+        ScenarioCleanup.register { await origin.stop() }
+        try await origin.start()
+        let address = try SocketAddress(ipAddress: "127.0.0.1", port: origin.port)
+        let hello = TLSClientHello.splitRecords(hostname: "handoff.example.test")
+        let middle = [UInt8](repeating: 0xA7, count: 96 * 1024)
+        let last = Array("after-relay".utf8)
+        let expected = hello + middle + last
+        let answer = group.next().makePromise(of: SocketAddress.self)
+        let resolver = HeldOriginResolver(answer: answer.futureResult)
+        let channel: Channel, collector: RawByteCollector
+        do {
+            defer { answer.succeed(address) }
+            (channel, collector, _) = try await openProbe(
+                group: group, logger: logger, resolver: resolver, upstreamPort: nil,
+                causeProvider: { .vpnDisconnected }, strictMode: true, expecting: expected.count
+            )
+            try await channel.writeAndFlush(ByteBuffer(bytes: hello)).get()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while resolver.target.withLockedValue({ $0 == nil }) {
+                guard ContinuousClock.now < deadline else {
+                    throw ScenarioExecutionError(message: "the split ClientHello never started origin resolution (#436)")
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try await channel.writeAndFlush(ByteBuffer(bytes: middle)).get()
+        }
+        let early = try await collector.waitForEcho(hello + middle, timeout: .seconds(5))
+        if early { try await channel.writeAndFlush(ByteBuffer(bytes: last)).get() }
+        let complete = early ? try await collector.waitForEcho(expected, timeout: .seconds(5)) : false
+        let count = collector.byteCount
+        return ScenarioResult(
+            name: "transparent-handoff", clientCount: 1, clientsOpened: 1,
+            clientsWithFirstByte: count > 0 ? 1 : 0, clientsClosedEarly: channel.isActive ? 0 : 1,
+            totalBytes: count, durationSeconds: Date().timeIntervalSince(start), aggregateMBps: 0,
+            minBytes: count, maxBytes: count, medianBytes: count, earliestClose: nil, latestClose: nil,
+            assertions: [
+                .init("origin lookup used the name from the split records", resolver.target.withLockedValue { $0 == "handoff.example.test:443" }),
+                .init("split ClientHello and bytes sent during the held lookup arrived intact", early),
+                .init("client reads resumed and the complete stream arrived once in order", complete),
+            ], notes: ["received \(count) of \(expected.count) bytes"]
+        )
+    }
+
     private static func verdict(_ pass: Bool) -> String { pass ? "pass" : "FAIL" }
 
     // MARK: - One listener, one client, one ClientHello
@@ -286,15 +336,35 @@ enum TransparentProxyScenarios {
         strictMode: Bool,
         hello: [UInt8]
     ) async throws -> ProbeOutcome {
+        let (channel, collector, events) = try await openProbe(
+            group: group, logger: logger, resolver: resolver, upstreamPort: upstreamPort,
+            causeProvider: causeProvider, strictMode: strictMode, expecting: hello.count
+        )
+        try await channel.writeAndFlush(ByteBuffer(bytes: hello)).get()
+        let echoed = try await collector.waitForEcho(hello, timeout: .seconds(3))
+        do { try await channel.close().get() } catch ChannelError.alreadyClosed {}
+        return ProbeOutcome(
+            echoedHello: echoed,
+            closedWithoutData: collector.sawCloseWithoutData,
+            bytesRead: collector.byteCount,
+            eventNames: events.events.map(\.event)
+        )
+    }
+
+    @RuntimeActor
+    private static func openProbe(
+        group: EventLoopGroup, logger: any LogSink, resolver: any OriginResolving, upstreamPort: Int?,
+        causeProvider: @escaping @Sendable () -> DirectModeCause, strictMode: Bool, expecting: Int
+    ) async throws -> (Channel, RawByteCollector, RuntimeEventLog) {
         var config = ProxyConfig()
         config.proxy.host = "127.0.0.1"
         config.proxy.port = 0
         config.proxy.strictMode = strictMode
         config.routing.pacRoutingEnabled = false
         config.auth.mode = .systemNegotiated
-        config.upstreams = [
-            UpstreamProxy(name: "SimUpstream", host: "127.0.0.1", port: upstreamPort, priority: 0)
-        ]
+        config.upstreams = upstreamPort.map {
+            [UpstreamProxy(name: "SimUpstream", host: "127.0.0.1", port: $0, priority: 0)]
+        } ?? []
         let capturedConfig = config
 
         let pool = ConnectionPool(
@@ -310,7 +380,7 @@ enum TransparentProxyScenarios {
             logger: logger
         )
 
-        let events = NIOLockedValueBox<[String]>([])
+        let events = RuntimeEventLog(capacity: 16)
         let proxy = TransparentTCPProxy(
             group: group,
             connectCoordinator: coordinator,
@@ -319,38 +389,38 @@ enum TransparentProxyScenarios {
             originResolver: resolver,
             directModeProvider: causeProvider,
             strictModeProvider: { strictMode },
-            eventSink: { event in events.withLockedValue { $0.append(event.event) } }
+            eventSink: { events.append($0) }
         )
         ScenarioCleanup.register { await proxy.stop() }
         try await proxy.start(host: "127.0.0.1", port: 0)
 
         guard let port = proxy.listeningPort else {
-            return ProbeOutcome(echoedHello: false, closedWithoutData: true, bytesRead: 0, eventNames: [])
+            throw ScenarioExecutionError(message: "the transparent listener did not publish its port")
         }
 
-        let collector = RawByteCollector(expecting: hello.count)
+        let collector = RawByteCollector(expecting: expecting)
         let channel = try await ClientBootstrap(group: group)
             .channelOption(ChannelOptions.tcpNoDelay, value: 1)
+            .connectTimeout(.seconds(5))
             .channelInitializer { channel in channel.pipeline.addHandler(collector) }
             .connect(host: "127.0.0.1", port: port)
             .get()
+        ScenarioCleanup.register {
+            do { try await channel.close().get() }
+            catch ChannelError.alreadyClosed {}
+            catch { logger.log(.warning, "Transparent client close failed — \(error)", category: .proxy) }
+        }
+        return (channel, collector, events)
+    }
+}
 
-        var buffer = channel.allocator.buffer(capacity: hello.count)
-        buffer.writeBytes(hello)
-        try await channel.writeAndFlush(buffer).get()
+private struct HeldOriginResolver: OriginResolving {
+    let answer: EventLoopFuture<SocketAddress>
+    let target = NIOLockedValueBox<String?>(nil)
 
-        // Long enough for a loopback round trip through either path, and for a
-        // refused upstream connect to surface as a close. Nothing here waits on
-        // a real network.
-        let echoed = await collector.waitForEcho(hello, timeout: .seconds(3))
-        try? await channel.close().get()
-
-        return ProbeOutcome(
-            echoedHello: echoed,
-            closedWithoutData: collector.sawCloseWithoutData,
-            bytesRead: collector.byteCount,
-            eventNames: events.withLockedValue { $0 }
-        )
+    func resolveOrigin(host: String, port: Int, on eventLoop: EventLoop) -> EventLoopFuture<SocketAddress> {
+        target.withLockedValue { $0 = "\(host):\(port)" }
+        return answer
     }
 }
 
@@ -398,9 +468,11 @@ private final class RawByteCollector: ChannelInboundHandler, @unchecked Sendable
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        var buffer = unwrapInboundIn(data)
-        let incoming = buffer.readBytes(length: buffer.readableBytes) ?? []
-        state.withLockedValue { $0.bytes += incoming }
+        let buffer = unwrapInboundIn(data)
+        state.withLockedValue { state in
+            // One surplus byte suffices to detect a duplicate replay.
+            state.bytes += buffer.readableBytesView.prefix(expecting + 1 - state.bytes.count)
+        }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -413,13 +485,13 @@ private final class RawByteCollector: ChannelInboundHandler, @unchecked Sendable
         context.close(promise: nil)
     }
 
-    func waitForEcho(_ expected: [UInt8], timeout: Duration) async -> Bool {
+    func waitForEcho(_ expected: [UInt8], timeout: Duration) async throws -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             let (bytes, closed) = state.withLockedValue { ($0.bytes, $0.closed) }
-            if bytes.count >= expecting { return bytes == expected }
+            if bytes.count >= expected.count { return bytes == expected }
             if closed { return false }
-            try? await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(10))
         }
         return false
     }
@@ -431,6 +503,14 @@ private final class RawByteCollector: ChannelInboundHandler, @unchecked Sendable
 /// builder in `SNIParserTests`; kept separate because pm-sim does not link the
 /// test target.
 private enum TLSClientHello {
+    static func splitRecords(hostname: String) -> [UInt8] {
+        let hello = bytes(hostname: hostname)
+        let header = Array(hello.prefix(3))
+        let first = header + beBytes(2) + hello[5..<7]
+        let second = header + beBytes(UInt16(hello.count - 7)) + hello[7...]
+        return first + second
+    }
+
     static func bytes(hostname: String) -> [UInt8] {
         let hostnameBytes = Array(hostname.utf8)
 

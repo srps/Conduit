@@ -71,7 +71,6 @@ UNCONVERTED_HANDLERS = {
     'Proxy/HTTPProxyHandler.swift': {'HTTPProxyHandler', 'HTTPUpgradeResponseRelay', 'DirectTunnelRelay'},
     'Proxy/LocalProxyServer.swift': {'ClientIPFilter'},
     'Proxy/SOCKS5Server.swift': {'SOCKS5Handler', 'SOCKSTunnelRelay'},
-    'Proxy/TransparentTCPProxy.swift': {'SNIInterceptHandler'},
     'Proxy/TunnelDNSResponder.swift': {'TunnelDNSHandler'},
     'Proxy/TunnelForwarder.swift': {'ProxiedTunnelClientHandler', 'DirectTunnelClientHandler', 'TunnelPeerRelay'},
     'Proxy/TunnelRelayHandler.swift': {'TunnelRelayHandler'},
@@ -84,7 +83,6 @@ UNSAFE_CONTEXT_BINDINGS = {
     'Proxy/ConnectionPool.swift': 5,
     'Proxy/HTTPProxyHandler.swift': 4,
     'Proxy/SOCKS5Server.swift': 4,
-    'Proxy/TransparentTCPProxy.swift': 3,
 }
 
 # `.assumeIsolated()` calls with no `.hop(to:)` directly before them, by file. Each needs a reason a reviewer accepted.

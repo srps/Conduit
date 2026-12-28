@@ -314,7 +314,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         case .authenticationUnavailable, .authenticationRejected,
              .noUpstreamsConfigured, .poolExhausted, .authHandshakeLimitExceeded,
              .bodyTooLargeForReplay, .clientClosedDuringResponse, .vpnTransitionDuringConnect, .exchangeRetired,
-             .connectionTrackingFull, .idleConnectionSilent, .malformedTunnelTarget, .tunnelCoordinatorReleased:
+             .connectionTrackingFull, .idleConnectionSilent, .malformedTunnelTarget, .tunnelCoordinatorReleased, .tunnelClientClosed:
             return false
         case .invalidResponse, .streamingResponseInterrupted, .upstreamResponseTimedOut:
             return true

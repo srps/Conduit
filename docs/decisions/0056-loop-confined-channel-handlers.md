@@ -71,7 +71,11 @@ is built and removed on the client loop. The upstream loop owns the installation
 The direct-response scenario checks that the live client releases the closed origin. [Streaming exchange tests](../../Tests/ConduitTests/StreamingExchangeTests.swift)
 cover completion before installation and real pause and resume option writes.
 
-The gate still tracks 18 handlers in 11 kernel files and 22 unsafe context bindings in 6. Issue #361 owns the rest of units 2 to 8.
+For #436, [`SNIInterceptHandler`](../../Sources/ProxyKernel/Proxy/TransparentTCPProxy.swift) from unit 4 is built on
+the client loop. Origin resolution, CONNECT and relay installation hop back to that loop. The handshake deadline
+uses a loop-bound context. `pm-sim transparent-handoff` holds origin resolution while the client keeps writing.
+
+The gate still tracks 17 handlers in 10 kernel files and 19 unsafe context bindings in 5. Issue #361 owns the rest of units 2 to 8.
 
 Does not prove: that the remaining conversions are as mechanical as the prototype's reading of the call sites suggests, or that the region-isolation checks the compiler had not reached add no new errors.
 
