@@ -196,6 +196,7 @@ def route_evidence(state, config, snapshot, trusted, windows):
     audit = Path(config.get("auditLogPath") or state / "audit.ndjson")
     # The audit timestamp is the opening time. Reject ambiguous concurrent connections to the same target.
     counts = dict.fromkeys(windows, 0)
+    confirmed = set()
     for row in records(audit, min(begin for begin, _ in windows.values())):
         target = row.get("target")
         if target not in windows or row.get("scheme") != "connect":
@@ -207,10 +208,16 @@ def route_evidence(state, config, snapshot, trusted, windows):
         if not upstream(row.get("chosenUpstream")) or row.get("outcome", {}).get("kind") != "success":
             report("fail", "Web routes", "a matching CONNECT used DIRECT, lacked an upstream or failed")
             return
-    if all(count == 1 for count in counts.values()):
-        report("pass", "Web routes", "one successful upstream CONNECT per test destination and transfer window")
-    else:
+        # A proposed upstream can survive a PAC fallback to DIRECT (#434). HTTPProxyHandler records the
+        # mechanism only after the upstream CONNECT succeeds, including "none" for explicit no-sign-in.
+        if row.get("authMethod") in ("Negotiate", "NTLM", "Basic", "none"):
+            confirmed.add(target)
+    if any(count != 1 for count in counts.values()):
         report("unknown", "Web routes", "missing or ambiguous CONNECT audit records for the test windows")
+    elif len(confirmed) != len(windows):
+        report("unknown", "Web routes", "the audit records do not confirm an upstream handshake for each transfer")
+    else:
+        report("pass", "Web routes", "one confirmed upstream CONNECT per test destination and transfer window")
 
 
 def main():

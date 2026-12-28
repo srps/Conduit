@@ -71,12 +71,16 @@ if [[ $host != pac.corp.example && $CASE != no-audit ]]; then
     target="$host:443"
     stamp=$EPOCHREALTIME
     route="proxy.corp.example:8080"
+    method=',"authMethod":"Negotiate"'
     case "$CASE" in
-        direct) route=DIRECT ;;
+        direct) route=DIRECT; method='' ;;
+        # A proposed upstream can survive PAC fallback to DIRECT and still say success (#434).
+        provisional) if [[ $host == www.google.com ]]; then method=''; fi ;;
+        no-sign-in) method=',"authMethod":"none"' ;;
         wrong-target) target=example.invalid:443 ;;
         old-audit) stamp=1 ;;
     esac
-    row="{\"timestamp\":$stamp,\"scheme\":\"connect\",\"target\":\"$target\",\"chosenUpstream\":\"$route\",\"outcome\":{\"kind\":\"success\"}}"
+    row="{\"timestamp\":$stamp,\"scheme\":\"connect\",\"target\":\"$target\",\"chosenUpstream\":\"$route\"$method,\"outcome\":{\"kind\":\"success\"}}"
     echo "$row" >>"$CONDUIT_STATE_DIR/audit.ndjson"
     if [[ $CASE == ambiguous ]]; then echo "$row" >>"$CONDUIT_STATE_DIR/audit.ndjson"; fi
 fi
@@ -147,6 +151,8 @@ JSON
 # TrustedNetwork.domain: a star-dot needs another label. A leading star alone can match inside one.
 check apex untrusted PASS Corp.Example
 check child trusted PASS
+check no-sign-in trusted PASS
+check provisional trusted "NOT TESTED"
 check same-label trusted PASS EvilCORP.example '*corp.example'
 check literal trusted PASS CORP.EXAMPLE corp.example
 check wrong-suffix trusted FAIL Other.Example

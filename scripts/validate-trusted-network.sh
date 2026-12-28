@@ -3,7 +3,7 @@
 # Validate trusted networks on a Mac running Conduit (#364, decisions 0058 and 0061).
 # Usage: ./scripts/validate-trusted-network.sh [--expect trusted|untrusted] [--name-index N] [--wait SECONDS] [--report FILE]
 #   --expect trusted    (default) Check credential DNS, the PAC fetch if enabled and upstream web transfers.
-#                       Verifying the route of each transfer requires connection auditing to be on at startup.
+#                       Turn on connection auditing at startup. Each transfer needs an upstream handshake record.
 #   --expect untrusted  Check for a current policy refusal. Only ask Conduit for credential names.
 #                       A separate trust suggestion probe by the app is reported independently.
 #   --name-index N      Check one name when event reporting is rate limited. Names are the first three enabled
