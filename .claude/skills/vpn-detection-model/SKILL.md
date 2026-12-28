@@ -85,6 +85,7 @@ The proxy launches on a readable store with the VPN up or down. A launch on an u
 
 Reviewed through `bbaf9775` for 0.8.1. Compare every covered declaration before advancing the reference above.
 
+- On wake, a confirmed VPN transition or a replacement tunnel, the orchestrator retires cached direct origins and link-local failures synchronously (#200). This adds no suspension, monitor prompt or report. The admission decision, sweep order and wake request in `OrchHandle` and `Prompt` are unchanged. Cache contents are outside the model.
 - A wake or settled path requests a reading (`Prompt`, `PromptItem`). Only the monitor publishes a verdict (#314). The trusted-network observer also asks for a reading after a path change or kernel wake repair (0061). It does not publish to this gate.
 - The wait for the configuration store and its outcome event precede the proxy's surface work. A held or superseded Start does not enter `HStartBegin`. Once admitted to that work the order of `HStartBegin`, surface correction and `HStartObservers` is unchanged (#419, #464).
 - A whole-host Stop in this spec can restart. It keeps the monitor through DNS teardown and can retry a failed clear while the host lives. See the terminal Quit boundary below and the separate Swift checks for saved intent in `RuntimeModuleIntentTests`.

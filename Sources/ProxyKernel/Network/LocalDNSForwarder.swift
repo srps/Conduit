@@ -443,10 +443,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         core?.inFlightQueryCount ?? 0
     }
 
-    /// Drops every cached response and keeps the transports. A network-path change resets the transports and the cache as it
-    /// arrives; a query that started before it can still finish on the old transports and store its answer. Clearing again once the
-    /// path has settled keeps such an answer from outliving the settle (#198); fencing the store itself is #200. Returns the entries
-    /// dropped, or nil when the forwarder is not running.
+    /// Clear again at settlement to retire answers and lookups started during the burst (#198, #200).
+    /// Returns the entries dropped, or nil while stopped. The transports stay in service.
     package func clearResponseCache(reason: String) -> Int? {
         guard let core else { return nil }
         let dropped = core.clearResponseCache()
@@ -899,9 +897,7 @@ final class DNSResolutionCore: @unchecked Sendable {
 
     /// Drops every cached response; returns how many there were.
     func clearResponseCache() -> Int {
-        let dropped = responseCache.entryCount
         responseCache.clear()
-        return dropped
     }
 
     /// Non-blocking admission check. **Call this on the event loop, before
@@ -1095,6 +1091,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// cancelled attempt ends as soon as its current step returns, starts no
     /// further one and counts nothing.
     private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
+        let cacheGeneration = responseCache.generation
         let domain = DNSWireFormat.extractDomainName(from: queryBytes)
         let config = configProvider()
         var table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
@@ -1289,7 +1286,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         }
 
         if cacheable {
-            cacheResponse(responseBytes, for: cacheKey, matching: queryBytes, viaNetworkResolver: viaNetworkResolver)
+            cacheResponse(responseBytes, for: cacheKey, generation: cacheGeneration, viaNetworkResolver: viaNetworkResolver)
         }
 
         return .finished(responseBytes)
@@ -2016,9 +2013,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         return nil
     }
 
-    private func cacheResponse(_ response: [UInt8], for key: DNSCacheKey, matching query: [UInt8], viaNetworkResolver: Bool) {
-        guard DNSWireFormat.responseQuestionMatches(query: query, response: response) else { return }
-
+    private func cacheResponse(_ response: [UInt8], for key: DNSCacheKey, generation: UInt64, viaNetworkResolver: Bool) {
         let ttl: TimeInterval?
         if DNSWireFormat.isNXDOMAIN(response) {
             ttl = DNSResponseCache.negativeCacheTTL
@@ -2029,7 +2024,11 @@ final class DNSResolutionCore: @unchecked Sendable {
         }
 
         guard let ttl else { return }
-        responseCache.store(response, for: key, ttl: ttl, viaNetworkResolver: viaNetworkResolver)
+        if !responseCache.store(response, for: key, ttl: ttl, viaNetworkResolver: viaNetworkResolver, generation: generation),
+           let suppressed = resetLookupGate.admit(host: "reset", reason: "stale_store") {
+            eventSink?(RuntimeEvent(kind: .health, event: "dns.response_cache_stale", detail: "suppressed=\(suppressed)"))
+            logger.log(.debug, "DNS: a reply arrived across a cache clear and was left uncached.", category: .network)
+        }
     }
 }
 
@@ -2388,6 +2387,9 @@ private final class DNSResponseCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [DNSCacheKey: DNSCacheEntry] = [:]
+    private var currentGeneration: UInt64 = 0
+
+    var generation: UInt64 { lock.withLock { currentGeneration } }
 
     func lookup(for key: DNSCacheKey, query: [UInt8]) -> (response: [UInt8], viaNetworkResolver: Bool)? {
         lock.withLock {
@@ -2403,18 +2405,26 @@ private final class DNSResponseCache: @unchecked Sendable {
         }
     }
 
-    func store(_ response: [UInt8], for key: DNSCacheKey, ttl: TimeInterval, viaNetworkResolver: Bool) {
-        guard ttl > 0 else { return }
+    /// Cancellation can arrive after the attempt's final check. Commit only to the generation that started it (#200).
+    func store(_ response: [UInt8], for key: DNSCacheKey, ttl: TimeInterval, viaNetworkResolver: Bool, generation: UInt64) -> Bool {
         let now = Date()
         let expiresAt = now.addingTimeInterval(ttl)
-        lock.withLock {
+        return lock.withLock {
+            guard generation == currentGeneration else { return false }
             entries[key] = DNSCacheEntry(response: response, expiresAt: expiresAt, lastAccess: now, viaNetworkResolver: viaNetworkResolver)
             evictIfNeeded(now: now)
+            return true
         }
     }
 
-    func clear() {
-        lock.withLock { entries.removeAll(keepingCapacity: false) }
+    @discardableResult
+    func clear() -> Int {
+        lock.withLock {
+            currentGeneration &+= 1
+            let count = entries.count
+            entries.removeAll()
+            return count
+        }
     }
 
     var entryCount: Int {

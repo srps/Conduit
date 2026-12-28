@@ -45,8 +45,8 @@ package enum OriginResolverError: Error, LocalizedError, Equatable {
 /// of the machinery `LocalDNSForwarder` needs: a long-lived session pins TCP
 /// keep-alive sockets to whatever route existed when they were opened, and
 /// this resolver runs *precisely* when the route just changed (VPN down). A
-/// lookup's fresh sessions cannot reuse a socket pinned to a dead utun, so
-/// there is nothing to reset on wake.
+/// lookup's fresh sessions cannot reuse a socket pinned to a dead utun.
+/// A wake or path change still invalidates both cached answers and failures.
 ///
 /// Within one lookup a route's session carries every provider and both
 /// encodings, over one connection to a host. Through the local listener each
@@ -76,8 +76,13 @@ package final class DoHOriginResolver: OriginResolving {
     private let configProvider: @Sendable () -> ProxyConfig
     private let localProxyPort: @Sendable () -> Int?
     private let doHRoute: @Sendable () -> DoHRoute
-    private let cache = NIOLockedValueBox<[String: CacheEntry]>([:])
-    private let negativeCache = NIOLockedValueBox(NegativeAnswerCache<FailedLookup>(ttl: 5))
+    private struct Cache: Sendable {
+        var generation: UInt64 = 0
+        var entries: [String: CacheEntry] = [:]
+        var failures = NegativeAnswerCache<FailedLookup>(ttl: 5)
+    }
+
+    private let cache = NIOLockedValueBox(Cache())
     private let proxyChallengeDelegate: ProxyChallengeRefusingDelegate
 
     /// Takes the whole config, not just the provider list: reaching a DoH
@@ -100,14 +105,18 @@ package final class DoHOriginResolver: OriginResolving {
         }
     }
 
+    func clearCache() {
+        cache.withLockedValue { $0 = Cache(generation: $0.generation &+ 1) }
+    }
+
     package func resolveOrigin(host: String, port: Int, on eventLoop: EventLoop) -> EventLoopFuture<SocketAddress> {
         let key = host.lowercased()
-
-        if let ip = cachedIP(for: key) {
+        let (generation, ip) = cachedIP(for: key)
+        if let ip {
             return eventLoop.makeCompletedFuture { try Self.address(ip: ip, port: port, host: host) }
         }
         let failed = FailedLookup(host: key, route: doHRoute())
-        if negativeCache.withLockedValue({ $0.isNegative(failed) }) {
+        if cache.withLockedValue({ $0.failures.isNegative(failed) }) {
             return eventLoop.makeFailedFuture(OriginResolverError.unresolved(host: host))
         }
 
@@ -115,13 +124,15 @@ package final class DoHOriginResolver: OriginResolving {
         let promise = eventLoop.makePromise(of: SocketAddress.self)
         Task { [self] in
             guard let answer = await lookupA(host: key, config: config, route: failed.route) else {
-                negativeCache.withLockedValue { $0.recordFailure(failed) }
+                cache.withLockedValue {
+                    if $0.generation == generation { $0.failures.recordFailure(failed) }
+                }
                 promise.fail(OriginResolverError.unresolved(host: host))
                 return
             }
             do {
                 let address = try Self.address(ip: answer.ip, port: port, host: host)
-                store(ip: answer.ip, ttl: answer.ttl, for: key)
+                store(ip: answer.ip, ttl: answer.ttl, for: key, generation: generation)
                 logger.log(.debug, "Origin resolver: \(host) → \(answer.ip) via DoH.", category: .network)
                 promise.succeed(address)
             } catch {
@@ -150,27 +161,28 @@ package final class DoHOriginResolver: OriginResolving {
         return try SocketAddress(ipAddress: ip, port: port)
     }
 
-    private func cachedIP(for key: String) -> String? {
-        cache.withLockedValue { entries in
-            guard let entry = entries[key] else { return nil }
+    private func cachedIP(for key: String) -> (UInt64, String?) {
+        cache.withLockedValue { state in
+            guard let entry = state.entries[key] else { return (state.generation, nil) }
             guard entry.expiresAt > Date() else {
-                entries.removeValue(forKey: key)
-                return nil
+                state.entries.removeValue(forKey: key)
+                return (state.generation, nil)
             }
-            return entry.ip
+            return (state.generation, entry.ip)
         }
     }
 
-    private func store(ip: String, ttl: TimeInterval, for key: String) {
+    private func store(ip: String, ttl: TimeInterval, for key: String, generation: UInt64) {
         let expiresAt = Date().addingTimeInterval(min(max(ttl, 1), Self.maximumTTL))
-        cache.withLockedValue { entries in
-            entries[key] = CacheEntry(ip: ip, expiresAt: expiresAt)
-            guard entries.count > Self.maximumEntries else { return }
+        cache.withLockedValue { state in
+            guard state.generation == generation else { return }
+            state.entries[key] = CacheEntry(ip: ip, expiresAt: expiresAt)
+            guard state.entries.count > Self.maximumEntries else { return }
             let now = Date()
-            entries = entries.filter { $0.value.expiresAt > now }
-            while entries.count > Self.maximumEntries,
-                  let soonest = entries.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
-                entries.removeValue(forKey: soonest)
+            state.entries = state.entries.filter { $0.value.expiresAt > now }
+            while state.entries.count > Self.maximumEntries,
+                  let soonest = state.entries.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                state.entries.removeValue(forKey: soonest)
             }
         }
     }

@@ -132,7 +132,7 @@ enum ExpectedFailureLevelScenarios {
         let log = ConnectFailureLog(logger: logger, eventSink: { events.append($0) })
         let eventLoop = group.next()
         // The link-local memo is process-wide; start this phase from empty.
-        LinkLocalFailureMemo.shared.reset()
+        LinkLocalFailureMemo.resetShared()
 
         func attempt(_ host: String) async {
             let target = "\(host):80"

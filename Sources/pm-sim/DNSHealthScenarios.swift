@@ -40,10 +40,21 @@ enum DNSHealthScenarios {
         ScenarioCleanup.register { await provider.stop() }
         try await provider.start()
         let events = NIOLockedValueBox<[RuntimeEvent]>([])
+        let resetBeforeStore = NIOLockedValueBox<LocalDNSForwarder?>(nil)
+        defer { resetBeforeStore.withLockedValue { $0 = nil } }
         let forwarder = try await startForwarder(
             group: group, logger: logger, provider: provider, events: events,
             entries: [DomainDNSEntry(domain: "corp.example", servers: [serverA])],
-            endpoints: [serverA: silent.port], internalDomainTimeout: .seconds(20), internalAttemptTimeout: .milliseconds(50)
+            endpoints: [serverA: silent.port], internalDomainTimeout: .seconds(20), internalAttemptTimeout: .milliseconds(50),
+            onMetrics: {
+                // A reply is complete when metrics move. Change and settle the path before that reply can be cached.
+                let pending = resetBeforeStore.withLockedValue { pending in
+                    defer { pending = nil }
+                    return pending
+                }
+                pending?.resetUpstreamTransports(reason: "network_change")
+                _ = pending?.clearResponseCache(reason: "network_settled")
+            }
         )
         let port = forwarder.listeningPort ?? 0
         func count(_ event: String) -> Int { events.withLockedValue { $0 }.filter { $0.event == event }.count }
@@ -78,16 +89,29 @@ enum DNSHealthScenarios {
         notes.append("D fresh ip=\(freshIP ?? "none")")
         let passD = freshIP == publicIP
 
-        let checks = [passA, passB, passC, passD]
+        let crossing = DNSWireFormat.buildQuery(domain: "crossing.example", txID: 0x5C01)
+        resetBeforeStore.withLockedValue { $0 = forwarder }
+        let old = try await DNSProbe.overUDP(query: crossing, port: port, timeout: 12)
+        let fenced = old.flatMap(DNSWireFormat.firstIPv4Answer)?.ip == publicIP && forwarder.cachedResponseCount == 0
+            && count("dns.response_cache_stale") == 1
+        let freshAgain = try await DNSProbe.overUDP(query: crossing, port: port, timeout: 12)
+        let requests = provider.requests(naming: "crossing.example")
+        let cached = try await DNSProbe.overUDP(query: crossing, port: port, timeout: 12)
+        let reused = freshAgain.flatMap(DNSWireFormat.firstIPv4Answer)?.ip == publicIP && cached == freshAgain
+            && forwarder.cachedResponseCount == 1 && provider.requests(naming: "crossing.example") == requests
+
+        let checks = [passA, passB, passC, passD, fenced, reused]
         notes.append(checks.allSatisfy { $0 } ? "PASS — no path drops at once, a reset re-runs once and frees the slots, the returned path answers" : "FAIL — see per-case lines above")
         return result(
-            name: name, start: start, notes: notes, clients: burst.count + waiting.count + 1,
-            answered: refused.replies().count + client.replies().count + (fresh == nil ? 0 : 1),
+            name: name, start: start, notes: notes, clients: burst.count + waiting.count + 4,
+            answered: refused.replies().count + client.replies().count + [fresh, old, freshAgain, cached].compactMap { $0 }.count,
             assertions: [
                 .init("a burst while the path is unsatisfied gets no reply and no internal or DoH attempt", passA),
                 .init("the burst holds no slot and reports one throttled event", passB),
                 .init("a transports reset re-runs the lookups in flight once; a second reset drops them and frees their slots", passC),
                 .init("a fresh lookup right after the path returns is answered", passD),
+                .init("a reply crossing reset and settlement cannot refill the cache (#200)", fenced),
+                .init("the next lookup fills the new cache and the following one hits it (#200)", reused),
             ]
         )
     }
@@ -522,7 +546,8 @@ enum DNSHealthScenarios {
         internalDomainTimeout: TimeAmount,
         internalAttemptTimeout: TimeAmount,
         defaultInternalPort: Int = 53,
-        lookupWindow: TimeAmount? = nil
+        lookupWindow: TimeAmount? = nil,
+        onMetrics: (@Sendable () -> Void)? = nil
     ) async throws -> LocalDNSForwarder {
         var config = ProxyConfig.testFixture()
         config.dnsEntries = entries
@@ -538,7 +563,7 @@ enum DNSHealthScenarios {
         tuning.internalStageBudget = max(tuning.internalStageBudget, internalDomainTimeout, internalAttemptTimeout)
         if let lookupWindow { tuning.lookupWindow = lookupWindow }
         let forwarder = LocalDNSForwarder(
-            group: group, logger: logger, configProvider: { frozen }, tuning: tuning,
+            group: group, logger: logger, configProvider: { frozen }, onMetrics: onMetrics, tuning: tuning,
             eventSink: { event in events.withLockedValue { $0.append(event) } }
         )
         ScenarioCleanup.register { await forwarder.stop() }
