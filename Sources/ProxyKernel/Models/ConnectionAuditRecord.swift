@@ -1,91 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-/// One row of the connection audit log (`audit.ndjson`). The
-/// per-connection forensic record that complements the
-/// orchestrator's `RuntimeEventLog` by answering "what sites went through
-/// which upstream with which auth, when?".
+/// One row of `audit.ndjson` per HTTP exchange, CONNECT, Upgrade or routed SOCKS5 session (#434).
+/// Each request on a persistent connection has its own ID. Retries share the request's ID.
+/// A successful tunnel handshake keeps the record open until the relay ends.
 ///
-/// The field set is the *enterprise compliance contract*: log pipelines
-/// (Splunk, Datadog, GRC review tools) parse these as structured rows,
-/// not as prose. **Do not rename or remove fields without a major-version
-/// bump and migration documentation** — wire stability matters.
-///
-/// One record is emitted per completed client connection (not per HTTP
-/// request — bytes are aggregated across the connection's lifetime, which
-/// is what compliance auditors care about for tunneled CONNECT and
-/// keep-alive HTTP). For SOCKS5 each session is one record. For
-/// transparent-mode requests, the source-port-derived synthetic
-/// connection is one record.
-///
-/// Sensitive headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
-/// `Set-Cookie`, bearer tokens) are NEVER stored in this record — the
-/// `authMethod` field carries the *mechanism* (`Negotiate` / `NTLM` /
-/// `none`), not the token. Authentication-related auth-failure detail is
-/// captured in `outcome` reason strings, which pass through the central
-/// `LogSink` sanitizer at emit time.
+/// The field set is a wire contract for log pipelines. Preserve field names and encodings.
+/// Only the mechanism and a fixed failure class can appear here. Headers and error text stay out.
 package struct ConnectionAuditRecord: Codable, Equatable, Sendable {
 
-    /// Stable connection identifier shared with `ActiveConnectionInfo.id`
-    /// so audit rows can be correlated with snapshot-derived diagnostics
-    /// across the daemon's lifetime.
+    /// Shared with the active row if the request reached routing.
     package var id: UUID
-
-    /// Wall-clock timestamp when the connection was opened (not when it
-    /// closed). Auditors typically want "when did the request happen?",
-    /// not "when did the daemon get around to closing it?".
+    /// Wall time when the exchange started.
     package var timestamp: Date
-
-    /// Client peer address (IP only — port is noise for compliance).
-    /// Omitted for in-process clients (loopback default mode where the
-    /// daemon is the only listener and there's no observed peer to log).
+    /// Peer IP without a port, when the client channel has one.
     package var clientAddress: String?
-
-    /// Wire protocol seen at the listener.
     package var scheme: Scheme
 
-    /// Destination as observed at the protocol boundary:
-    ///   * HTTP/HTTPS proxy mode → request URI / `host:port` from Host header
-    ///   * CONNECT tunnel mode   → `host:port` from CONNECT line
-    ///   * SOCKS5                → `host:port` (or `address:port`) from SOCKS request
-    ///
-    /// For plain-HTTP forward-proxy requests the URI's query string is
-    /// redacted before storage (replaced with `?<redacted>`) so credentials
-    /// passed as query parameters never land in the audit log; see
-    /// `SensitiveValueSanitizer.auditTarget`.
+    /// Request target or tunnel authority with URL credentials, query and fragment redacted.
+    /// `<unparsed>` denotes an HTTP request that ended before routing.
     package var target: String
-
-    /// PAC return value applied for this connection, if PAC routing was
-    /// active. Format: the raw PAC string (`"PROXY proxy.corp:8080"`,
-    /// `"DIRECT"`, `"PROXY a; PROXY b; DIRECT"`). `nil` when PAC routing
-    /// was disabled, no PAC URL was configured, or the request hit a
-    /// no-proxy bypass.
+    /// Effective PAC routes, in order, e.g. `PROXY proxy.corp:8080; DIRECT`.
+    /// Absent when the request bypassed PAC or PAC supplied no usable route.
     package var pacDecision: String?
-
-    /// Upstream actually used for the connection. Format:
-    /// `"<name>@<endpoint>"` for proxied flows, the literal string
-    /// `"DIRECT"` for direct-mode flows, or `nil` if the connection
-    /// failed before an upstream was selected.
+    /// Last selected `host:port` or `DIRECT`. Absent for a refusal before selection.
     package var chosenUpstream: String?
-
-    /// Authentication mechanism negotiated with the upstream:
-    /// `"Negotiate"`, `"NTLM"`, `"Basic"`, `"none"`. **Mechanism only —
-    /// not the token.** Auth tokens never appear in this field.
+    /// Mechanism associated with this route, such as `Negotiate`, `NTLM` or `none`.
     package var authMethod: String?
 
-    /// Bytes the client sent up through the proxy.
+    /// Request body bytes read from the client once, plus any client-to-peer tunnel payload.
     package var bytesSent: Int
-
-    /// Bytes the proxy delivered back down to the client.
+    /// Relayed response body or tunnel bytes written successfully to the client.
     package var bytesReceived: Int
-
-    /// Connection lifetime, milliseconds.
+    /// Monotonic elapsed time through settlement, including idle time.
     package var durationMS: Int
 
-    /// Final disposition. `.success` for any connection that completed
-    /// without a structural error (incl. HTTP 4xx / 5xx — those are
-    /// "the upstream answered" outcomes, not proxy failures).
-    /// `.failure` carries a short reason tag suitable for grep-grouping.
+    /// A complete HTTP reply, including a relayed 4xx or 5xx, succeeds. Conduit refusals and
+    /// interrupted exchanges carry a `RequestFailureClass` tag.
     package var outcome: Outcome
 
     package enum Scheme: String, Codable, Sendable {

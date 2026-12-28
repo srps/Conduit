@@ -494,13 +494,14 @@ package final class ConnectionPool: @unchecked Sendable {
         requestBody: HTTPRequestBody?,
         clientChannel: Channel,
         authSource: String? = nil,
-        forcedProxy: UpstreamProxy? = nil
+        forcedProxy: UpstreamProxy? = nil,
+        exchange: ProxyExchange? = nil
     ) -> StreamingExchangeAttempt {
         let acquired = forcedProxy.map { _ in NIOLockedValueBox(false) }
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: ExchangeOrigin(head), { attempt in
             streamingExchange(
                 head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource,
-                attempt: attempt, acquired: acquired
+                attempt: attempt, acquired: acquired, exchange: exchange
             )
         }) else {
             return StreamingExchangeAttempt(
@@ -516,16 +517,18 @@ package final class ConnectionPool: @unchecked Sendable {
         clientChannel: Channel,
         authSource: String?,
         attempt: UpstreamAttempt,
-        acquired: NIOLockedValueBox<Bool>?
+        acquired: NIOLockedValueBox<Bool>?,
+        exchange: ProxyExchange?
     ) -> EventLoopFuture<StreamingExchangeResult> {
         let proxy = attempt.proxy
+        exchange?.select(proxy.endpoint)
         let start = Date()
-        let exchange: EventLoopFuture<StreamingExchangeResult> = acquireHTTPConnection(
+        let result = acquireHTTPConnection(
             for: proxy,
             target: head.uri,
             preferFreshConnection: false,
             preferredLoop: clientChannel.eventLoop
-        ).flatMap { [weak self] connection in
+        ).flatMap { [weak self] connection -> EventLoopFuture<StreamingExchangeResult> in
             guard let self else {
                 return connection.channel.eventLoop.makeFailedFuture(ConnectionPoolError.invalidResponse)
             }
@@ -537,6 +540,7 @@ package final class ConnectionPool: @unchecked Sendable {
                 connection: connection,
                 proxy: proxy,
                 authSource: authSource,
+                exchange: exchange,
                 onResponseHead: { [weak self] in self?.recordProbeAnswered(by: attempt) }
             ), connection: connection).flatMap { result in
                 self.recordSuccess(for: result.upstream, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
@@ -549,8 +553,8 @@ package final class ConnectionPool: @unchecked Sendable {
         // failures and are excluded below.
         // A client that hung up after the upstream answered in full is a
         // success for the upstream, not a breaker signal.
-        return exchange.flatMapError { [weak self] (error: Error) -> EventLoopFuture<StreamingExchangeResult> in
-            guard let self else { return exchange }
+        return result.flatMapError { [weak self] (error: Error) -> EventLoopFuture<StreamingExchangeResult> in
+            guard let self else { return result }
             if ConnectionPoolError.isClientClosedDuringResponse(error) {
                 self.recordSuccess(for: proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
             } else {
@@ -567,10 +571,12 @@ package final class ConnectionPool: @unchecked Sendable {
     /// will be relayed to, and the tunnel is dialed on it; `nil` when no client channel exists.
     package func makeDedicatedTunnelConnection<Tunnel: Sendable>(
         forcedProxy: UpstreamProxy? = nil, target: String, on clientLoop: EventLoop? = nil,
+        exchange: ProxyExchange? = nil,
         handshake: @escaping @Sendable (PooledUpstreamConnection) -> EventLoopFuture<Tunnel>
     ) -> EventLoopFuture<Tunnel> {
         let origin = ExchangeOrigin.connect(target)
         guard let attempt = attempt(forcedProxy: forcedProxy, origin: origin, { attempt in
+            exchange?.select(attempt.proxy.endpoint)
             let start = Date()
             return acquireConnection(for: attempt.proxy, target: target, mode: .dedicatedTunnel) {
                 connectToUpstreamProxy(attempt.proxy, on: clientLoop)
@@ -1382,6 +1388,7 @@ package final class ConnectionPool: @unchecked Sendable {
         connection: PooledUpstreamConnection,
         proxy: UpstreamProxy,
         authSource: String?,
+        exchange: ProxyExchange?,
         onResponseHead: @escaping () -> Void
     ) -> EventLoopFuture<StreamingExchangeResult> {
         let auth = connection.authenticationState()
@@ -1398,7 +1405,7 @@ package final class ConnectionPool: @unchecked Sendable {
             eventSink: eventSink,
             clientChannel: clientChannel,
             responseTimeout: upstreamResponseTimeout,
-            streamingPromise: promise,
+            streamingPromise: promise, exchange: exchange,
             onResponseHead: onResponseHead
         )
 
@@ -1910,6 +1917,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     private var passesChallenges = false
     private var authPermit: AuthHandshakePermit?
     private var backpressure: HTTPResponseBackpressureController?
+    private let exchange: ProxyExchange?
     private var responseTimeoutTask: Scheduled<Void>?
     private var completed = false
 
@@ -1939,6 +1947,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         self.clientChannel = nil
         self.bufferedPromise = responsePromise
         self.streamingPromise = nil
+        self.exchange = nil
         self.onResponseHead = nil
         self.phase = isAuthenticated ? .awaitingFinal : .awaitingChallenge
     }
@@ -1955,7 +1964,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         eventSink: (@Sendable (RuntimeEvent) -> Void)?,
         clientChannel: Channel,
         responseTimeout: TimeAmount,
-        streamingPromise: EventLoopPromise<StreamingExchangeResult>,
+        streamingPromise: EventLoopPromise<StreamingExchangeResult>, exchange: ProxyExchange?,
         onResponseHead: @escaping () -> Void
     ) {
         self.connection = connection
@@ -1971,6 +1980,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         self.clientChannel = clientChannel
         self.bufferedPromise = nil
         self.streamingPromise = streamingPromise
+        self.exchange = exchange
         self.onResponseHead = onResponseHead
         self.phase = isAuthenticated ? .awaitingFinal : .awaitingChallenge
     }
@@ -1979,7 +1989,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         self.ctx = context
         if let clientChannel {
             backpressure = HTTPResponseBackpressureController(
-                clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink
+                clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink, exchange: exchange
             )
         }
     }
@@ -2124,6 +2134,7 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
             }
             if head.status != .proxyAuthenticationRequired || passesChallenges, let clientChannel {
                 isStreaming = true
+                exchange?.select(connection.proxy.endpoint, authMethod: resolvedAuthMethod())
                 cancelResponseTimeout()
                 var clientHead = head
                 HTTPHopByHopHeaders.sanitizeForwardedResponseHeaders(&clientHead.headers)

@@ -64,11 +64,12 @@ enum UpgradeScenarios {
         let clientFrame = "CLIENT-PING"
 
         let harness = SimHarness(verbose: verbose)
+        let audit = RecordingConnectionAuditSink(capacity: 2)
         ScenarioCleanup.register { await harness.stop() }
         try await harness.start(
             originBehavior: .websocketUpgrade(earlyFrame: earlyFrame),
             directMode: true,
-            directModeCause: .noUpstreamsConfigured
+            directModeCause: .noUpstreamsConfigured, auditSink: audit
         )
 
         let originPort = harness.origin?.port ?? 0
@@ -90,6 +91,8 @@ enum UpgradeScenarios {
             expectedFrames: [earlyFrame, clientFrame]
         )
 
+        try await audit.waitForFirstRecord()
+        let rows = audit.records()
         let got101 = transcript.contains("101 Switching Protocols")
         let upgradeSurvived = transcript.lowercased().contains("upgrade: websocket")
         let gotEarlyFrame = transcript.contains(earlyFrame)
@@ -111,6 +114,10 @@ enum UpgradeScenarios {
             earliestClose: nil,
             latestClose: nil,
             assertions: [
+                .init("HTTP Upgrade settles once with both directions and the frame sent with the 101 (#434)",
+                      rows.count == 1 && rows.first?.outcome == .success && rows.first?.chosenUpstream == "DIRECT"
+                          && rows.first?.bytesSent == clientFrame.utf8.count
+                          && rows.first?.bytesReceived == earlyFrame.utf8.count + clientFrame.utf8.count),
                 .init("101 response received", got101),
                 .init("Upgrade header preserved", upgradeSurvived),
                 .init("early server frame delivered", gotEarlyFrame),

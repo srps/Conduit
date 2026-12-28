@@ -5,9 +5,9 @@ import NIOCore
 /// the module boundary. The simulator attaches the same implementation.
 package func makeTunnelRelay(
     peer: Channel, diagnostics: TunnelRelayDiagnostics, side: TunnelRelayDiagnostics.Side,
-    onClose: (@Sendable () -> Void)? = nil
+    exchange: ProxyExchange? = nil, onClose: (@Sendable () -> Void)? = nil
 ) -> any ChannelHandler & Sendable {
-    TunnelRelayHandler(peer: peer, diagnostics: diagnostics, side: side, onClose: onClose)
+    TunnelRelayHandler(peer: peer, diagnostics: diagnostics, side: side, exchange: exchange, onClose: onClose)
 }
 
 final class TunnelRelayHandler: ChannelInboundHandler, @unchecked Sendable {
@@ -17,13 +17,16 @@ final class TunnelRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     /// Shared across both event loops so a tunnel reports its first failure once.
     private let diagnostics: TunnelRelayDiagnostics
     private let side: TunnelRelayDiagnostics.Side
+    private let exchange: ProxyExchange?
     private let onClose: (@Sendable () -> Void)?
     // Handler state is confined to its channel's event loop. Peer-channel
     // futures hop back before touching it or the handler context.
     private var closing = false
     private var notifiedClose = false
 
-    init(peer: Channel, diagnostics: TunnelRelayDiagnostics, side: TunnelRelayDiagnostics.Side, onClose: (@Sendable () -> Void)? = nil) {
+    init(peer: Channel, diagnostics: TunnelRelayDiagnostics, side: TunnelRelayDiagnostics.Side,
+         exchange: ProxyExchange? = nil, onClose: (@Sendable () -> Void)? = nil) {
+        self.exchange = exchange
         self.peer = peer
         self.diagnostics = diagnostics
         self.side = side
@@ -33,7 +36,13 @@ final class TunnelRelayHandler: ChannelInboundHandler, @unchecked Sendable {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let buffer = unwrapInboundIn(data)
         diagnostics.read(buffer.readableBytes, from: side)
-        observe(peer.writeAndFlush(buffer), context: context, destination: otherSide, operation: .write)
+        let written = peer.writeAndFlush(buffer)
+        if let exchange, exchange.auditing {
+            let count = buffer.readableBytes
+            if side == .client { exchange.sent(count) }
+            else { written.whenSuccess { exchange.received(count) } }
+        }
+        observe(written, context: context, destination: otherSide, operation: .write)
         if !peer.isWritable {
             observe(context.channel.setOption(ChannelOptions.autoRead, value: false), context: context,
                     destination: side, operation: .flowControl)
@@ -88,6 +97,7 @@ final class TunnelRelayHandler: ChannelInboundHandler, @unchecked Sendable {
                        destination: TunnelRelayDiagnostics.Side, operation: TunnelRelayDiagnostics.Operation) {
         guard !closing else { return }
         closing = true
+        exchange?.finish(.failed(destination == .client ? .client : .upstream))
         diagnostics.failed(error, on: destination, operation: operation)
         // A failed socket cannot preserve the encrypted stream. Do not wait
         // behind an unflushable queue or replay opaque bytes on a new socket:

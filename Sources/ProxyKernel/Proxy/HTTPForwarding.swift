@@ -216,14 +216,16 @@ package enum HTTPHopByHopHeaders {
 package final class HTTPResponseBackpressureController: Sendable {
     private let clientChannel: Channel
     private let upstreamChannel: Channel
+    private let exchange: ProxyExchange?
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let observerName = "proxy.http.response.backpressure.\(UUID().uuidString)"
     private let installation: NIOLoopBoundBox<EventLoopFuture<Void>?>
 
     package init(
         clientChannel: Channel, upstreamChannel: Channel,
-        eventSink: (@Sendable (RuntimeEvent) -> Void)?
+        eventSink: (@Sendable (RuntimeEvent) -> Void)?, exchange: ProxyExchange? = nil
     ) {
+        self.exchange = exchange
         self.clientChannel = clientChannel
         self.upstreamChannel = upstreamChannel
         self.eventSink = eventSink
@@ -239,8 +241,21 @@ package final class HTTPResponseBackpressureController: Sendable {
     package func write(_ part: HTTPServerResponsePart, flush: Bool) -> EventLoopFuture<Void> {
         let written = flush ? clientChannel.writeAndFlush(part) : clientChannel.write(part)
         if !clientChannel.isWritable, installation.value != nil { setAutoRead(false) }
-        written.whenComplete { _ in self.clientWritabilityChanged() }
+        let payload = if case .body(let body) = part { body.readableBytes } else { 0 }
+        written.whenComplete { result in
+            if payload > 0, case .success = result { self.exchange?.received(payload) }
+            self.clientWritabilityChanged()
+        }
         return written
+    }
+
+    /// Follow the response's final write onto the upstream loop. An already completed response removes
+    /// its observer before this turn, even when the pooled socket runs on a different loop (#433, #434).
+    fileprivate func clientClosed() {
+        guard let exchange else { return }
+        upstreamChannel.eventLoop.execute {
+            if self.installation.value != nil { exchange.responseClientClosed() }
+        }
     }
 
     fileprivate func clientWritabilityChanged() {
@@ -292,6 +307,11 @@ final class HTTPResponseClientWritabilityObserver: ChannelInboundHandler, Remova
 
     init(controller: HTTPResponseBackpressureController) {
         self.controller = controller
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        controller?.clientClosed()
+        context.fireChannelInactive()
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {

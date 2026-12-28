@@ -36,13 +36,14 @@ enum AbandonedConnectScenarios {
         let fixed = config
 
         let sockets = OutboundSocketRegistry.standalone()
+        let audit = RecordingConnectionAuditSink(capacity: tunnels * 2 + 1)
         let outcomes = NIOLockedValueBox<[RequestOutcome]>([])
         let server = LocalProxyServer(
             logger: ConsoleLogSink(minLevel: verbose ? .debug : .warning), configProvider: { fixed },
             directModeProvider: { (false, .none) },
             authenticatorProvider: { _ in MockAuthenticator() },
             directConnectDetector: DirectConnectDetector(group: group, logger: DiscardingLogSink()),
-            pacRoutingEngine: nil, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
+            pacRoutingEngine: nil, auditSink: audit, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
             onRequestCompleted: { outcome, _ in outcomes.withLockedValue { $0.append(outcome) } },
             sockets: sockets
         )
@@ -85,6 +86,14 @@ enum AbandonedConnectScenarios {
                 .init("\(leg): the outbound socket registry returned to its prewarmed baseline", registered == baseline),
             ]
         }
+        let rows = audit.records()
+        assertions += [
+            .init("abandoned CONNECT and SOCKS tunnels each settle once (#434)",
+                  rows.count == tunnels * 2 && Set(rows.map(\.id)).count == tunnels * 2 &&
+                  rows.filter { $0.scheme == .connect }.count == tunnels && rows.filter { $0.scheme == .socks5 }.count == tunnels),
+            .init("audit records a client failure at the dialed endpoint for every abandoned tunnel (#434)",
+                  rows.allSatisfy { $0.outcome == .failure(reason: "client") && $0.chosenUpstream == "127.0.0.1:\(upstream.port)" }),
+        ]
         let recorded = outcomes.withLockedValue { $0 }
         notes.append("http outcomes=\(recorded.count)")
         assertions.append(.init("http: each abandoned tunnel counted as a client failure", recorded == Array(repeating: .failed(.client), count: tunnels)))

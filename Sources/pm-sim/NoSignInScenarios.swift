@@ -25,6 +25,7 @@ enum NoSignInScenarios {
 
     private struct Running {
         let orchestrator: ProxyOrchestrator
+        let audit: RecordingConnectionAuditSink
         let upstream: FakeUpstreamProxy
         let port: Int
         @RuntimeActor func events(_ name: String) -> [RuntimeEvent] { orchestrator.eventLog.events.filter { $0.event == name } }
@@ -53,7 +54,8 @@ enum NoSignInScenarios {
         config.auth.mode = .none
         config.upstreams = [UpstreamProxy(name: "NoSignIn", host: "127.0.0.1", port: upstream.port, priority: 0)]
 
-        let orchestrator = ProxyOrchestrator(config: config, logger: RecordingLogSink(minLevel: .info))
+        let audit = RecordingConnectionAuditSink(capacity: 4)
+        let orchestrator = ProxyOrchestrator(config: config, logger: RecordingLogSink(minLevel: .info), auditSink: audit)
         let eventLog = orchestrator.eventLog
         orchestrator.setAuthenticatorProvider(credentialBasedAuthenticatorProvider(
             configProvider: orchestrator.configSnapshotProvider,
@@ -65,7 +67,7 @@ enum NoSignInScenarios {
         guard let port = orchestrator.snapshot.bindings.proxyPort else {
             throw NSError(domain: "noSignIn", code: 1, userInfo: [NSLocalizedDescriptionKey: "proxy did not bind"])
         }
-        return Running(orchestrator: orchestrator, upstream: upstream, port: port)
+        return Running(orchestrator: orchestrator, audit: audit, upstream: upstream, port: port)
     }
 
     @RuntimeActor
@@ -114,12 +116,16 @@ enum NoSignInScenarios {
         let plain407 = plain.capture.received.hasPrefix("HTTP/1.1 407")
         plain.channel.close(promise: nil)
 
+        try await waitUntil { running.audit.records().count >= 2 }
+        let rows = running.audit.records()
         let fired = running.events("auth.sign_in_required")
         let notes = [
             "tunnel=\(tunnel.capture.received.prefix(40)) plain=\(plain.capture.received.prefix(40))",
             "events=\(fired.map { $0.detail ?? "" }) credentialed=\(running.upstream.credentialedHeadCount)",
         ]
         return result(name, started: started, clients: 2, notes: notes, assertions: [
+            .init("the refused tunnel is an upstream failure and the delivered HTTP 407 completes normally (#434)",
+                  rows.map(\.scheme) == [.connect, .http] && rows.map(\.outcome) == [.failure(reason: "upstream"), .success]),
             .init("the CONNECT client got 407, not 502", tunnel407),
             .init("the plain request got the upstream's 407", plain407),
             .init("no request carried Proxy-Authorization", running.upstream.credentialedHeadCount == 0),

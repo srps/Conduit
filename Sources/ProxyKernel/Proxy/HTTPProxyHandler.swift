@@ -20,6 +20,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private let pacRoutingEngine: PACRoutingEngine?
     private let gatewayMode: Bool
     private let authSource: String?
+    private let auditSink: (any ConnectionAuditSink)?
     private let onConnectionOpened: @Sendable (ActiveConnectionInfo) -> Void
     private let onConnectionClosed: @Sendable (UUID) -> Void
     private let onConnectionActivity: @Sendable (ConnectionActivity) -> Void
@@ -42,6 +43,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         pacRoutingEngine: PACRoutingEngine?,
         gatewayMode: Bool,
         authSource: String?,
+        auditSink: (any ConnectionAuditSink)? = nil,
         onConnectionOpened: @Sendable @escaping (ActiveConnectionInfo) -> Void,
         onConnectionClosed: @Sendable @escaping (UUID) -> Void,
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void,
@@ -62,6 +64,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         self.pacRoutingEngine = pacRoutingEngine
         self.gatewayMode = gatewayMode
         self.authSource = authSource
+        self.auditSink = auditSink
         self.onConnectionOpened = onConnectionOpened
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
@@ -97,7 +100,11 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let head):
-            bodyCollector.beginRequest(head: head)
+            let exchange = ProxyExchange(
+                scheme: head.method == .CONNECT ? .connect : .http, clientAddress: context.remoteAddress?.ipAddress,
+                sink: auditSink, onClosed: onConnectionClosed, onCompleted: onRequestCompleted
+            )
+            bodyCollector.beginRequest(head: head, exchange: exchange)
         case .body(let buffer):
             let config = configProvider()
             bodyCollector.appendBody(
@@ -108,10 +115,10 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                 eventLoop: context.eventLoop
             )
         case .end:
-            guard var request = bodyCollector.takeCurrentRequest() else { return }
+            guard var request = bodyCollector.takeCurrentRequest(), let exchange = request.exchange else { return }
             let head = request.head
             guard let target = HTTPRequestTarget.parse(head) else {
-                request.cancel()
+                request.cancel(.local)
                 writeError(status: .badRequest, message: "Invalid request target: \(SensitiveValueSanitizer.observableTarget(head.uri))", context: context)
                 return
             }
@@ -141,6 +148,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     case .writeFailed:
                         return
                     case .finalizeFailed(let error):
+                        exchange.finish(.failed(channel.isActive ? .local : .client))
                         guard channel.isActive else { return }
                         let observableTarget = SensitiveValueSanitizer.observableTarget(head.uri)
                         self.connectFailureLog.report(
@@ -152,6 +160,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             .whenComplete { _ in channel.close(promise: nil) }
                         return
                     case .tooLarge:
+                        exchange.finish(.failed(channel.isActive ? .local : .client))
                         guard channel.isActive else { return }
                         self.logger.log(.warning, "Request body for \(SensitiveValueSanitizer.observableTarget(head.uri)) exceeded spool limit; rejecting.", category: .proxy)
                         self.onRequestCompleted(.failed(.local), nil)
@@ -160,6 +169,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         return
                     case .body(let completedBody):
                         guard ctx.channel.isActive else {
+                            exchange.finish(.failed(.client))
                             completedBody?.cleanup()
                             return
                         }
@@ -177,6 +187,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                                 .whenComplete { result in
                                     let ctx = boundContext.value
                                     guard ctx.channel.isActive else {
+                                        exchange.finish(.failed(.client))
                                         completedBody?.cleanup()
                                         return
                                     }
@@ -186,7 +197,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                                         host: targetHost, engine: engine
                                     )
                                     self.routeCompletedRequest(
-                                        head: head,
+                                        head: head, exchange: exchange,
                                         body: completedBody,
                                         target: target,
                                         context: ctx,
@@ -201,7 +212,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             return
                         }
                         self.routeCompletedRequest(
-                            head: head,
+                            head: head, exchange: exchange,
                             body: completedBody,
                             target: target,
                             context: ctx,
@@ -218,7 +229,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     }
 
     private func routeCompletedRequest(
-        head: HTTPRequestHead,
+        head: HTTPRequestHead, exchange: ProxyExchange,
         body: HTTPRequestBody?,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext,
@@ -235,26 +246,28 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         // not (#50), and strict mode never probes proactively (#87).
         let reachabilityShortcut = !forceProxy
             && pacPlan.allowsReachabilityShortcut(strictMode: currentConfig.strictMode)
-        let bypass = directModeBypass
+        let bypassesPAC = directModeBypass
             || NoProxyMatcher.shouldBypass(
                 host: targetHost,
                 patterns: currentConfig.noProxyHosts + currentConfig.implicitBypassHosts,
                 forceProxy: forceProxyPatterns
             )
-            || pacPlan == .direct
+        let bypass = bypassesPAC || pacPlan == .direct
             || (reachabilityShortcut && cachedDirectReachable(target: target))
         let selectedUpstream = pacPlan.proxyChain.first?.endpoint ?? pool.activeUpstream() ?? "pending"
         let info = ActiveConnectionInfo(
-            destination: head.uri,
+            id: exchange.id, destination: head.uri,
             upstream: bypass ? "DIRECT" : selectedUpstream,
-            method: head.method.rawValue,
+            method: head.method.rawValue, startedAt: exchange.startedAt,
             tunnel: head.method == .CONNECT
         )
+        exchange.open(info, pac: pacPlan, bypass: bypassesPAC,
+                      https: head.method != .CONNECT && target.directURL?.scheme?.lowercased() == "https")
         onConnectionOpened(info)
         handleRequest(
             head: head,
             body: body,
-            infoID: info.id,
+            exchange: exchange,
             target: target,
             context: context,
             bypass: bypass,
@@ -401,7 +414,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private func handleRequest(
         head: HTTPRequestHead,
         body: HTTPRequestBody?,
-        infoID: UUID,
+        exchange: ProxyExchange,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext,
         bypass: Bool,
@@ -410,9 +423,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     ) {
         if MetadataBlocklist.isBlocked(host: target.host, gatewayMode: gatewayMode) {
             logger.log(.warning, "Blocked request to \(SensitiveValueSanitizer.observableTarget(head.uri)) (metadata/loopback protection).", category: .proxy)
-            onRequestCompleted(.failed(.local), nil)
+            exchange.finish(.failed(.local))
             writeError(status: .forbidden, message: "Request to \(SensitiveValueSanitizer.observableTarget(head.uri)) is not allowed.", context: context)
-            onConnectionClosed(infoID)
             body?.cleanup()
             return
         }
@@ -420,17 +432,16 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         if head.method == .CONNECT {
             body?.cleanup()
             if bypass {
-                handleDirectConnect(head: head, target: target, infoID: infoID, context: context)
+                handleDirectConnect(head: head, target: target, exchange: exchange, context: context)
             } else {
                 let hasDirectFallback = pacPlan.hasDirectFallback
                 let upstreamFailureLevel = Self.upstreamFailureLogLevel(for: directCause)
-                let onConnectionClosed = self.onConnectionClosed
                 nonisolated(unsafe) let ctx = context
                 connectCoordinator.establishTunnel(
                     requestHead: head,
                     clientContext: ctx,
-                    proxyChain: pacPlan.proxyChain,
-                    onTunnelClosed: { onConnectionClosed(infoID) }
+                    proxyChain: pacPlan.proxyChain, exchange: exchange,
+                    onTunnelClosed: { exchange.tunnelClosed() }
                 )
                 .hop(to: ctx.eventLoop)
                 .whenComplete { result in
@@ -444,26 +455,22 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         // evicted before anyone opened the Logs window.
                         self.logger.log(.info, "CONNECT tunnel via \(tunnel.endpoint).", category: .proxy)
                         if let authMethod = tunnel.authMethod {
-                            self.onConnectionActivity(ConnectionActivity(connectionID: infoID, authMethod: authMethod))
+                            self.onConnectionActivity(ConnectionActivity(connectionID: exchange.id, authMethod: authMethod))
                         }
-                        self.onRequestCompleted(.succeeded, tunnel.endpoint)
+                        exchange.established(tunnel.endpoint, authMethod: tunnel.authMethod)
                     case .failure(let error):
                         if ConnectionPoolError.isVPNTransitionDuringConnect(error) || ConnectionPoolError.isConnectionTrackingFull(error)
                             || error as? ConnectionPoolError == .malformedTunnelTarget {
                             // Reported where it was decided; no DIRECT
                             // fallback, no upstream failure, no strict hint.
-                            self.refuseLocally(error, context: ctx, infoID: infoID)
-                        } else if hasDirectFallback, !ConnectionPoolError.isUpstreamSignInRequest(error) {
+                            self.refuseLocally(error, context: ctx, exchange: exchange)
+                        } else if ctx.channel.isActive, hasDirectFallback, !ConnectionPoolError.isUpstreamSignInRequest(error) {
                             self.logger.log(.warning, "CONNECT via upstream failed for \(SensitiveValueSanitizer.observableTarget(head.uri)), falling back to DIRECT (PAC chain includes DIRECT).", category: .proxy)
-                            self.handleDirectConnect(head: head, target: target, infoID: infoID, context: ctx)
-                        } else if Self.isBenignTunnelSetupRace(error), !ctx.channel.isActive {
-                            // The client hung up during the upstream dial. The
-                            // inactive client channel tells this apart from an
-                            // upstream socket closing mid-handshake, which
-                            // raises the same error and stays loud.
+                            self.handleDirectConnect(head: head, target: target, exchange: exchange, context: ctx)
+                        } else if !ctx.channel.isActive {
+                            // A closed upstream can produce the same error. Only an inactive client proves abandonment.
                             self.logger.log(.info, "CONNECT tunnel abandoned by the client before setup completed: \(error.displayDescription)", category: .proxy)
-                            self.onRequestCompleted(.failed(.client), nil)
-                            self.onConnectionClosed(infoID)
+                            exchange.finish(.failed(.client))
                         } else {
                             let report = Self.upstreamFailureReport("upstream.tunnel_failed", level: upstreamFailureLevel, for: error)
                             let observableTarget = SensitiveValueSanitizer.observableTarget(head.uri)
@@ -472,10 +479,9 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                                 target: observableTarget, error: error,
                                 message: Self.tunnelFailureMessage(target: observableTarget, error: error)
                             )
-                            self.onRequestCompleted(.failed(Self.upstreamPathFailureClass(error)), nil)
+                            exchange.finish(.failed(Self.upstreamPathFailureClass(error)))
                             let status: HTTPResponseStatus = ConnectionPoolError.isUpstreamSignInRequest(error) ? .proxyAuthenticationRequired : .badGateway
                             self.writeError(status: status, message: error.displayDescription, context: ctx)
-                            self.onConnectionClosed(infoID)
                             self.hintIfStrictModeTargetIsDirectlyReachable(target: target, error: error)
                         }
                     }
@@ -495,26 +501,25 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             // the `Upgrade` header and breaking the handshake.
             if !bypass && !directFallbackAllowedByCurrentMode() {
                 logger.log(.warning, "Upgrade request for \(SensitiveValueSanitizer.observableTarget(head.uri)) needs a direct origin connection, but strict mode forbids direct routing; rejecting. WebSocket clients should use CONNECT through the upstream proxy.", category: .proxy)
-                onRequestCompleted(.failed(.local), nil)
+                exchange.finish(.failed(.local))
                 writeError(status: .badGateway, message: "Protocol upgrades require CONNECT through the upstream proxy in strict mode.", context: context)
-                onConnectionClosed(infoID)
                 body?.cleanup()
                 return
             }
             if !bypass {
                 logger.log(.info, "Routing Upgrade request for \(SensitiveValueSanitizer.observableTarget(head.uri)) direct (upstream proxies require CONNECT for protocol upgrades).", category: .proxy)
             }
-            handleUpgradeRequest(head: head, body: body, infoID: infoID, target: target, context: context)
+            handleUpgradeRequest(head: head, body: body, exchange: exchange, target: target, context: context)
             return
         }
 
         if bypass {
-            handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: context)
+            handleDirectHTTP(head: head, body: body, exchange: exchange, target: target, context: context)
             return
         }
 
         forwardHTTP(
-            head: head, body: body, infoID: infoID, target: target, context: context,
+            head: head, body: body, exchange: exchange, target: target, context: context,
             proxies: pacPlan.proxyChain[...], directFallback: pacPlan.hasDirectFallback,
             failureLevel: Self.upstreamFailureLogLevel(for: directCause)
         )
@@ -523,7 +528,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private func forwardHTTP(
         head: HTTPRequestHead,
         body: HTTPRequestBody?,
-        infoID: UUID,
+        exchange: ProxyExchange,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext,
         proxies: ArraySlice<UpstreamProxy>,
@@ -537,7 +542,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             requestBody: body,
             clientChannel: context.channel,
             authSource: authSource,
-            forcedProxy: proxies.first
+            forcedProxy: proxies.first, exchange: exchange
         )
         // The upstream this exchange dials, fixed at selection: the pool's
         // last selection may belong to a concurrent request by the time a
@@ -550,10 +555,9 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                 switch result {
                 case .success(let exchangeResult):
                     if let authMethod = exchangeResult.authMethod {
-                        self.onConnectionActivity(ConnectionActivity(connectionID: infoID, authMethod: authMethod))
+                        self.onConnectionActivity(ConnectionActivity(connectionID: exchange.id, authMethod: authMethod))
                     }
-                    self.onRequestCompleted(.succeeded, exchangeResult.upstream.endpoint)
-                    self.onConnectionClosed(infoID)
+                    exchange.finish(.succeeded)
                     body?.cleanup()
                 case .failure(let error) where ConnectionPoolError.isClientClosedDuringResponse(error):
                     // The upstream answered; the client hung up before the
@@ -566,8 +570,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         message: "Client closed before the response from the upstream was complete.",
                         eventAtAnyLevel: true
                     )
-                    self.onRequestCompleted(.failed(.client), nil)
-                    self.onConnectionClosed(infoID)
+                    exchange.finish(.failed(.client))
                     body?.cleanup()
                 case .failure(let error):
                     // The only report of this failure: the pool leaves it to
@@ -588,10 +591,10 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         self.eventSink?(event)
                         self.logger.log(.warning, "\(message). Trying \(next) (\(event.event)).", category: .proxy)
                         if remaining.isEmpty {
-                            self.handleDirectHTTP(head: head, body: body, infoID: infoID, target: target, context: ctx)
+                            self.handleDirectHTTP(head: head, body: body, exchange: exchange, target: target, context: ctx)
                         } else {
                             self.forwardHTTP(
-                                head: head, body: body, infoID: infoID, target: target, context: ctx, proxies: remaining,
+                                head: head, body: body, exchange: exchange, target: target, context: ctx, proxies: remaining,
                                 directFallback: directFallback, failureLevel: failureLevel
                             )
                         }
@@ -602,13 +605,16 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             target: observedTarget, upstream: failedUpstream, error: error,
                             message: message
                         )
-                        self.onRequestCompleted(.failed(Self.upstreamPathFailureClass(error)), nil)
-                        if ctx.channel.isActive, !ConnectionPoolError.isStreamingResponseInterrupted(error) {
+                        // An interrupted stream closes its own client. A client already gone during
+                        // acquisition or the handshake cancelled the request independently (#434).
+                        let interrupted = ConnectionPoolError.isStreamingResponseInterrupted(error)
+                        let clientLeft = !ctx.channel.isActive && !interrupted && !Self.isLocalRefusal(error)
+                        exchange.finish(.failed(clientLeft ? .client : Self.upstreamPathFailureClass(error)))
+                        if ctx.channel.isActive, !interrupted {
                             self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
                         }
-                        self.onConnectionClosed(infoID)
                         body?.cleanup()
-                        if !ConnectionPoolError.isStreamingResponseInterrupted(error) {
+                        if !interrupted && !clientLeft {
                             self.hintIfStrictModeTargetIsDirectlyReachable(target: target, error: error)
                         }
                     }
@@ -622,7 +628,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private func rejectedNonPlaintextDirectTarget(
         head: HTTPRequestHead,
         body: HTTPRequestBody?,
-        infoID: UUID,
+        exchange: ProxyExchange,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext
     ) -> Bool {
@@ -641,13 +647,12 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                 "(\(event.event): \(event.detail ?? ""))",
             category: .proxy
         )
-        onRequestCompleted(.failed(.local), nil)
+        exchange.finish(.failed(.local))
         writeError(
             status: .badRequest,
             message: "A \(scheme):// request cannot be forwarded directly over plaintext HTTP. Use CONNECT for HTTPS.",
             context: context
         )
-        onConnectionClosed(infoID)
         body?.cleanup()
         return true
     }
@@ -655,17 +660,17 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private func handleDirectHTTP(
         head: HTTPRequestHead,
         body: HTTPRequestBody?,
-        infoID: UUID,
+        exchange: ProxyExchange,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext
     ) {
-        if rejectedNonPlaintextDirectTarget(head: head, body: body, infoID: infoID, target: target, context: context) {
+        if rejectedNonPlaintextDirectTarget(head: head, body: body, exchange: exchange, target: target, context: context) {
             return
         }
         guard let url = target.directURL, let directHead = target.directRequestHead(from: head) else {
             writeError(status: .badRequest, message: "Invalid direct URL for \(SensitiveValueSanitizer.observableTarget(head.uri))", context: context)
             body?.cleanup()
-            onConnectionClosed(infoID)
+            exchange.finish(.failed(.local))
             return
         }
 
@@ -679,14 +684,13 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         let logger = self.logger
         let eventSink = self.eventSink
         let connectFailureLog = self.connectFailureLog
-        let onRequestCompleted = self.onRequestCompleted
-        let onConnectionClosed = self.onConnectionClosed
         // Capture cause once for log-severity decisions in the failure handlers.
         // We snapshot here rather than re-querying inside the closures so the
         // log severity reflects the cause as of when the request started, not
         // a possibly-different cause millisecond-later if a flap fires mid-request.
         let directFailureLevel = Self.directFailureLogLevel(for: directModeProvider().1)
 
+        exchange.select("DIRECT")
         directConnectWithFallback(
             host: host,
             port: port,
@@ -704,6 +708,12 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             .whenComplete { result in
                 switch result {
                 case .success(let (upstream, ticket)):
+                    guard clientChannel.isActive else {
+                        exchange.finish(.failed(.client))
+                        body?.cleanup()
+                        upstream.close(promise: nil)
+                        return
+                    }
                     let onError: @Sendable (Error) -> Void = { error in
                         logger.log(directFailureLevel, "Direct HTTP relay failed: \(error.displayDescription)", category: .proxy)
                         clientEL.execute {
@@ -713,17 +723,15 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         }
                         // A sweep closing the origin socket is a local
                         // retirement, not an origin failure (#161).
-                        onRequestCompleted(.failed(ticket.isRetired ? .local : .origin), nil)
-                        onConnectionClosed(infoID)
+                        exchange.finish(.failed(ticket.isRetired ? .local : .origin))
                         body?.cleanup()
                         upstream.close(mode: .all, promise: nil)
                     }
                     let attached = upstream.pipeline.addHandler(building: {
                         DirectHTTPResponseForwarder(
-                            clientChannel: clientChannel, ticket: ticket, eventSink: eventSink,
+                            clientChannel: clientChannel, ticket: ticket, eventSink: eventSink, exchange: exchange,
                             onComplete: {
-                                onRequestCompleted(.succeeded, "DIRECT")
-                                onConnectionClosed(infoID)
+                                exchange.finish(.succeeded)
                                 body?.cleanup()
                                 upstream.close(mode: .all, promise: nil)
                             },
@@ -746,7 +754,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     }
                 case .failure(let error) where Self.isLocalRefusal(error):
                     body?.cleanup()
-                    clientEL.execute { self.refuseLocally(error, context: nil, clientChannel: clientChannel, infoID: infoID) }
+                    clientEL.execute { self.refuseLocally(error, context: nil, clientChannel: clientChannel, exchange: exchange) }
                 case .failure(let error):
                     let report = DirectConnectFailure.report(error, host: host, default: directFailureLevel)
                     connectFailureLog.report(
@@ -754,10 +762,9 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         target: "\(host):\(port)", error: error,
                         message: "Direct connect to \(host):\(port) failed: \(error.displayDescription)"
                     )
-                    onRequestCompleted(.failed(Self.directPathFailureClass(error)), nil)
+                    exchange.finish(.failed(clientChannel.isActive ? Self.directPathFailureClass(error) : .client))
                     body?.cleanup()
                     clientEL.execute { Self.writeBadGateway(error, to: clientChannel) }
-                    onConnectionClosed(infoID)
                 }
             }
     }
@@ -771,17 +778,17 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     private func handleUpgradeRequest(
         head: HTTPRequestHead,
         body: HTTPRequestBody?,
-        infoID: UUID,
+        exchange: ProxyExchange,
         target: HTTPRequestTarget,
         context: ChannelHandlerContext
     ) {
-        if rejectedNonPlaintextDirectTarget(head: head, body: body, infoID: infoID, target: target, context: context) {
+        if rejectedNonPlaintextDirectTarget(head: head, body: body, exchange: exchange, target: target, context: context) {
             return
         }
         guard let url = target.directURL, let directHead = target.directRequestHead(from: head) else {
             writeError(status: .badRequest, message: "Invalid direct URL for \(SensitiveValueSanitizer.observableTarget(head.uri))", context: context)
             body?.cleanup()
-            onConnectionClosed(infoID)
+            exchange.finish(.failed(.local))
             return
         }
 
@@ -795,11 +802,10 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
         let clientEL = context.eventLoop
         let logger = self.logger
         let connectFailureLog = self.connectFailureLog
-        let onRequestCompleted = self.onRequestCompleted
-        let onConnectionClosed = self.onConnectionClosed
         let startedCause = directModeProvider().1
         let directFailureLevel = Self.directFailureLogLevel(for: startedCause)
 
+        exchange.select("DIRECT")
         directConnectWithFallback(
             host: host,
             port: port,
@@ -820,27 +826,40 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             .whenComplete { result in
                 switch result {
                 case .success(let (upstream, _)):
+                    guard clientChannel.isActive else {
+                        exchange.finish(.failed(.client))
+                        body?.cleanup()
+                        upstream.close(promise: nil)
+                        return
+                    }
                     let relay = HTTPUpgradeResponseRelay(
                         clientChannel: clientChannel,
                         targetDescription: "\(host):\(port)",
                         logger: logger,
-                        failureLevel: directFailureLevel,
+                        failureLevel: directFailureLevel, exchange: exchange,
                         onTunnelEstablished: {
-                            onRequestCompleted(.succeeded, "DIRECT")
+                            exchange.established("DIRECT")
+                            body?.cleanup()
                         },
                         onRefusedResponseComplete: {
-                            onRequestCompleted(.succeeded, "DIRECT")
-                            onConnectionClosed(infoID)
+                            exchange.finish(.succeeded)
                             body?.cleanup()
                         },
                         onFailure: {
-                            onRequestCompleted(.failed(.origin), nil)
-                            onConnectionClosed(infoID)
+                            exchange.finish(.failed(.origin))
                             body?.cleanup()
                         },
-                        onTunnelClosed: { onConnectionClosed(infoID) }
+                        onTunnelClosed: { exchange.tunnelClosed() }
                     )
-                    upstream.pipeline.addHandler(relay).whenSuccess {
+                    let attached = upstream.pipeline.addHandler(relay)
+                    attached.whenFailure { error in
+                        logger.log(directFailureLevel, "Upgrade relay setup failed: \(error.displayDescription)", category: .proxy)
+                        exchange.finish(.failed(.local))
+                        body?.cleanup()
+                        clientChannel.close(promise: nil)
+                        upstream.close(promise: nil)
+                    }
+                    attached.whenSuccess {
                         var reqHead = directHead
                         HTTPHopByHopHeaders.sanitizeForwardedUpgradeRequestHeaders(&reqHead.headers)
                         upstream.write(HTTPClientRequestPart.head(reqHead), promise: nil)
@@ -850,8 +869,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                             upstream.writeAndFlush(HTTPClientRequestPart.end(nil))
                         }.whenFailure { error in
                             logger.log(directFailureLevel, "Upgrade request write failed: \(error.displayDescription)", category: .proxy)
-                            onRequestCompleted(.failed(.origin), nil)
-                            onConnectionClosed(infoID)
+                            exchange.finish(.failed(.origin))
                             body?.cleanup()
                             clientChannel.close(mode: .all, promise: nil)
                             upstream.close(mode: .all, promise: nil)
@@ -859,7 +877,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     }
                 case .failure(let error) where Self.isLocalRefusal(error):
                     body?.cleanup()
-                    self.refuseLocally(error, context: ctx, infoID: infoID)
+                    self.refuseLocally(error, context: ctx, exchange: exchange)
                 case .failure(let error):
                     let report = DirectConnectFailure.report(error, host: host, default: directFailureLevel)
                     connectFailureLog.report(
@@ -867,16 +885,15 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         target: "\(host):\(port)", error: error,
                         message: "Direct connect for upgrade to \(host):\(port) failed: \(error.displayDescription)"
                     )
-                    onRequestCompleted(.failed(Self.directPathFailureClass(error)), nil)
+                    exchange.finish(.failed(clientChannel.isActive ? Self.directPathFailureClass(error) : .client))
                     body?.cleanup()
                     self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
-                    onConnectionClosed(infoID)
                 }
             }
     }
 
     private func handleDirectConnect(
-        head: HTTPRequestHead, target: HTTPRequestTarget, infoID: UUID, context: ChannelHandlerContext
+        head: HTTPRequestHead, target: HTTPRequestTarget, exchange: ProxyExchange, context: ChannelHandlerContext
     ) {
         let host = target.host
         let port = target.port
@@ -887,6 +904,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
 
         logger.log(.info, "DIRECT CONNECT to \(host):\(port)", category: .proxy)
 
+        exchange.select("DIRECT")
         directConnectWithFallback(host: host, port: port, clientEL: clientEL)
             .whenComplete { result in
                 switch result {
@@ -895,11 +913,11 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         clientContext: ctx,
                         upstreamChannel: upstreamChannel,
                         target: "\(host):\(port)",
-                        infoID: infoID,
+                        exchange: exchange,
                         directFailureLevel: directFailureLevel
                     )
                 case .failure(let error) where Self.isLocalRefusal(error):
-                    self.refuseLocally(error, context: ctx, infoID: infoID)
+                    self.refuseLocally(error, context: ctx, exchange: exchange)
                 case .failure(let error):
                     let report = DirectConnectFailure.report(error, host: host, default: directFailureLevel)
                     self.connectFailureLog.report(
@@ -907,9 +925,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                         target: "\(host):\(port)", error: error,
                         message: "Direct connect to \(host):\(port) failed: \(error.displayDescription)"
                     )
-                    self.onRequestCompleted(.failed(Self.directPathFailureClass(error)), nil)
+                    exchange.finish(.failed(ctx.channel.isActive ? Self.directPathFailureClass(error) : .client))
                     self.writeError(status: .badGateway, message: error.displayDescription, context: ctx)
-                    self.onConnectionClosed(infoID)
                 }
             }
     }
@@ -1012,8 +1029,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             || ConnectionPoolError.isExchangeRetired(error)
     }
 
-    private func refuseLocally(_ error: Error, context: ChannelHandlerContext?, clientChannel: Channel? = nil, infoID: UUID) {
-        onRequestCompleted(.failed(.local), nil)
+    private func refuseLocally(_ error: Error, context: ChannelHandlerContext?, clientChannel: Channel? = nil, exchange: ProxyExchange) {
+        exchange.finish(.failed(.local))
         if let context {
             writeError(status: .badGateway, message: error.displayDescription, context: context)
         } else if let clientChannel {
@@ -1021,7 +1038,6 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             // can retry, not an ambiguous close.
             Self.writeBadGateway(error, to: clientChannel)
         }
-        onConnectionClosed(infoID)
     }
 
     /// Answers `error` with a 502 on the HTTP client channel, outside its
@@ -1196,20 +1212,18 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
     /// Whose failure a direct connect was. The origin's, unless the
     /// rebinding guard refused the resolved peer.
     static func directPathFailureClass(_ error: Error) -> RequestFailureClass {
-        error is MetadataBlocklist.BlockedAddressError ? .local : .origin
+        isLocalRefusal(error) || error is MetadataBlocklist.BlockedAddressError ? .local : .origin
     }
 
     private func attachDirectTunnel(
         clientContext: ChannelHandlerContext,
         upstreamChannel: Channel,
         target: String,
-        infoID: UUID,
+        exchange: ProxyExchange,
         directFailureLevel: LogLevel
     ) {
         let clientChannel = clientContext.channel
         let logger = self.logger
-        let onRequestCompleted = self.onRequestCompleted
-        let onConnectionClosed = self.onConnectionClosed
 
         // Edge (and Chromium in general) happily reset the CONNECT while we're
         // still waiting on the upstream TCP connect — connectTimeout is 10s, and
@@ -1222,8 +1236,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             // The client went away; nothing failed on our side.
             logger.log(.info, "Direct tunnel to \(target): client closed before upstream ready; discarding.", category: .proxy)
             upstreamChannel.close(mode: .all, promise: nil)
-            onRequestCompleted(.failed(.client), nil)
-            onConnectionClosed(infoID)
+            exchange.finish(.failed(.client))
             return
         }
 
@@ -1244,8 +1257,8 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                 clientChannel.pipeline.removeHandler(name: ProxyPipelineNames.serverEncoder)
             }
             .flatMap { () -> EventLoopFuture<Void> in
-                let clientRelay = DirectTunnelRelay(peer: upstreamChannel, onClose: { onConnectionClosed(infoID) })
-                let upstreamRelay = DirectTunnelRelay(peer: clientChannel)
+                let clientRelay = DirectTunnelRelay(peer: upstreamChannel, exchange: exchange, fromClient: true, onClose: { exchange.tunnelClosed() })
+                let upstreamRelay = DirectTunnelRelay(peer: clientChannel, exchange: exchange)
                 return clientChannel.pipeline.addHandler(clientRelay).flatMap {
                     upstreamChannel.pipeline.addHandler(upstreamRelay)
                 }
@@ -1258,7 +1271,7 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
             .whenComplete { result in
                 switch result {
                 case .success:
-                    onRequestCompleted(.succeeded, "DIRECT")
+                    exchange.established("DIRECT")
                 case .failure(let error):
                     // A pipeline lookup failure here means the client-side pipeline
                     // was torn down mid-setup (browser disconnected, TCP reset, or
@@ -1268,10 +1281,9 @@ final class HTTPProxyHandler: ChannelInboundHandler, RemovableChannelHandler, @u
                     // session as broken.
                     let level: LogLevel = Self.isBenignTunnelSetupRace(error) ? directFailureLevel : .error
                     logger.log(level, "Direct tunnel to \(target) aborted during setup: \(error.displayDescription)", category: .proxy)
+                    exchange.finish(.failed(Self.isBenignTunnelSetupRace(error) ? .client : .local))
                     clientChannel.close(mode: .all, promise: nil)
                     upstreamChannel.close(mode: .all, promise: nil)
-                    onRequestCompleted(.failed(Self.isBenignTunnelSetupRace(error) ? .client : .local), nil)
-                    onConnectionClosed(infoID)
                 }
             }
     }
@@ -1344,6 +1356,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
     private let targetDescription: String
     private let logger: any LogSink
     private let failureLevel: LogLevel
+    private let exchange: ProxyExchange?
     private let onTunnelEstablished: @Sendable () -> Void
     private let onRefusedResponseComplete: @Sendable () -> Void
     private let onFailure: @Sendable () -> Void
@@ -1354,7 +1367,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
         clientChannel: Channel,
         targetDescription: String,
         logger: any LogSink,
-        failureLevel: LogLevel,
+        failureLevel: LogLevel, exchange: ProxyExchange? = nil,
         onTunnelEstablished: @escaping @Sendable () -> Void,
         onRefusedResponseComplete: @escaping @Sendable () -> Void,
         onFailure: @escaping @Sendable () -> Void,
@@ -1364,6 +1377,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
         self.targetDescription = targetDescription
         self.logger = logger
         self.failureLevel = failureLevel
+        self.exchange = exchange
         self.onTunnelEstablished = onTunnelEstablished
         self.onRefusedResponseComplete = onRefusedResponseComplete
         self.onFailure = onFailure
@@ -1385,14 +1399,25 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
             sanitized.headers.replaceOrAdd(name: "Connection", value: "close")
             clientChannel.write(HTTPServerResponsePart.head(sanitized), promise: nil)
         case (.forwardingRefusal, .body(let body)):
-            clientChannel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(body)), promise: nil)
+            let written = clientChannel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(body)))
+            if let exchange, exchange.auditing {
+                let count = body.readableBytes
+                written.whenSuccess { exchange.received(count) }
+            }
         case (.forwardingRefusal, .end(let trailers)):
             state = .done
             let upstreamChannel = context.channel
             let onRefusedResponseComplete = self.onRefusedResponseComplete
             let client = clientChannel
-            clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers)).whenComplete { _ in
-                onRefusedResponseComplete()
+            let exchange = self.exchange
+            let onFailure = self.onFailure
+            clientChannel.writeAndFlush(HTTPServerResponsePart.end(trailers)).whenComplete { result in
+                switch result {
+                case .success: onRefusedResponseComplete()
+                case .failure:
+                    exchange?.finish(.failed(.client))
+                    onFailure()
+                }
                 client.close(mode: .all, promise: nil)
                 upstreamChannel.close(mode: .all, promise: nil)
             }
@@ -1456,7 +1481,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
         // safe: both NIO HTTP decoders enter upgrade mode after a 101/
         // upgrade request and buffer instead of parsing, delivering the
         // bytes raw on removal (`.forwardBytes`).
-        let upstreamRelay = DirectTunnelRelay(peer: clientChannel, startPaused: true)
+        let upstreamRelay = DirectTunnelRelay(peer: clientChannel, exchange: exchange, startPaused: true)
 
         // Defer one tick: the decoder delivers the 101's `.head` and `.end`
         // in the same read burst. The chain below removes this handler from
@@ -1485,6 +1510,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
         let client = clientChannel
         let onTunnelEstablished = self.onTunnelEstablished
         let onTunnelClosed = self.onTunnelClosed
+        let exchange = self.exchange
         let logger = self.logger
         let failureLevel = self.failureLevel
         let targetDescription = self.targetDescription
@@ -1515,7 +1541,7 @@ final class HTTPUpgradeResponseRelay: ChannelInboundHandler, RemovableChannelHan
                 client.pipeline.removeHandler(name: ProxyPipelineNames.serverExpectContinue)
             }
             .flatMap {
-                client.pipeline.addHandler(DirectTunnelRelay(peer: upstreamChannel, onClose: onTunnelClosed))
+                client.pipeline.addHandler(DirectTunnelRelay(peer: upstreamChannel, exchange: exchange, fromClient: true, onClose: onTunnelClosed))
             }
             .flatMap {
                 // Decoder last: its leftover bytes (frames the client sent
@@ -1560,6 +1586,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
     private let clientChannel: Channel
     private let ticket: TransitionTicket?
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
+    private let exchange: ProxyExchange?
     private let onComplete: () -> Void
     private let onError: (Error) -> Void
     private var backpressure: HTTPResponseBackpressureController?
@@ -1570,19 +1597,20 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
 
     package init(
         clientChannel: Channel, ticket: TransitionTicket? = nil,
-        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil, exchange: ProxyExchange? = nil,
         onComplete: @escaping () -> Void, onError: @escaping (Error) -> Void
     ) {
         self.clientChannel = clientChannel
         self.ticket = ticket
         self.eventSink = eventSink
+        self.exchange = exchange
         self.onComplete = onComplete
         self.onError = onError
     }
 
     package func handlerAdded(context: ChannelHandlerContext) {
         backpressure = HTTPResponseBackpressureController(
-            clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink
+            clientChannel: clientChannel, upstreamChannel: context.channel, eventSink: eventSink, exchange: exchange
         )
     }
 
@@ -1627,6 +1655,7 @@ package final class DirectHTTPResponseForwarder: ChannelInboundHandler {
             written.hop(to: context.eventLoop).assumeIsolated().whenComplete { result in
                 self.backpressure?.complete()
                 if case .failure(let error) = result {
+                    self.exchange?.finish(.failed(.client))
                     self.onError(error)
                     return
                 }
@@ -1672,7 +1701,12 @@ private final class DirectTunnelRelay: ChannelInboundHandler, @unchecked Sendabl
     private var pausedBytes = 0
     private static let maxPausedBytes = 1 << 20
 
-    init(peer: Channel, startPaused: Bool = false, onClose: (() -> Void)? = nil) {
+    private let exchange: ProxyExchange?
+    private let fromClient: Bool
+
+    init(peer: Channel, exchange: ProxyExchange?, fromClient: Bool = false, startPaused: Bool = false, onClose: (() -> Void)? = nil) {
+        self.exchange = exchange
+        self.fromClient = fromClient
         self.peer = peer
         self.paused = startPaused
         self.onClose = onClose
@@ -1685,6 +1719,7 @@ private final class DirectTunnelRelay: ChannelInboundHandler, @unchecked Sendabl
             guard pausedBytes <= Self.maxPausedBytes else {
                 // Bound everything: a peer flooding during the (millisecond)
                 // splice window doesn't get unbounded memory.
+                exchange?.finish(.failed(.local))
                 peer.close(mode: .all, promise: nil)
                 context.close(promise: nil)
                 return
@@ -1692,13 +1727,21 @@ private final class DirectTunnelRelay: ChannelInboundHandler, @unchecked Sendabl
             pausedBuffer.append(buf)
             return
         }
-        peer.writeAndFlush(buf, promise: nil)
+        forward(buf)
         if !peer.isWritable {
             context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
         }
     }
 
     /// Must be called on this handler's channel event loop.
+    private func forward(_ buffer: ByteBuffer) {
+        guard let exchange, exchange.auditing else {
+            peer.writeAndFlush(buffer, promise: nil)
+            return
+        }
+        exchange.observeRelayWrite(peer.writeAndFlush(buffer), count: buffer.readableBytes, fromClient: fromClient)
+    }
+
     func resumeForwarding() {
         guard paused else { return }
         paused = false
@@ -1706,7 +1749,7 @@ private final class DirectTunnelRelay: ChannelInboundHandler, @unchecked Sendabl
         pausedBuffer.removeAll()
         pausedBytes = 0
         for buf in buffered {
-            peer.writeAndFlush(buf, promise: nil)
+            forward(buf)
         }
     }
 
@@ -1724,6 +1767,7 @@ private final class DirectTunnelRelay: ChannelInboundHandler, @unchecked Sendabl
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        exchange?.finish(.failed(fromClient ? .client : .origin))
         gracefulClosePeer()
         context.close(promise: nil)
     }

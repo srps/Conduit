@@ -1,26 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
 import XCTest
 @testable import ProxyKernel
 
-/// Locks in the contract of the connection audit log (`audit.ndjson`).
-/// Two layers:
-///
-///   * `ConnectionAuditRecord` — the value type written one-per-line. Field
-///     names are wire-stable; renames break log pipelines.
-///   * `FileConnectionAuditSink` — bounded NDJSON writer with rotation.
-///     The bound discipline mirrors `RuntimeEventLog`: when the file
-///     reaches `maxBytes`, the existing file is renamed to `.1`
-///     (overwriting the previous `.1` if any) and a fresh file is opened.
-///     This guarantees disk usage stays within `2 × maxBytes` and the
-///     most recent records are always present.
-///
-/// The sink is the compliance / forensics surface for enterprise users:
-/// "what sites went through which upstream with which auth, when?"
-/// is answerable from the file alone, even when the daemon isn't running.
-/// Because the file may live on a shared disk and may be shipped to
-/// enterprise observability systems, credentials MUST be masked at
-/// record-emit time — there is no second chance to scrub them.
+/// The NDJSON fields are a contract with log readers. The file writer keeps complete
+/// records within the configured byte limit by trimming the oldest rows first.
 final class ConnectionAuditRecordTests: XCTestCase {
 
     // MARK: - Wire stability
@@ -424,232 +410,108 @@ final class DiscardingConnectionAuditSinkTests: XCTestCase {
     }
 }
 
-/// Integration-shaped test: confirms `ProxyOrchestrator` emits one
-/// `ConnectionAuditRecord` per `onConnectionClosed` callback. We don't
-/// stand up the full proxy pipeline here — the wire-level part is
-/// covered by the `OrchestratorScenarios` / `pm-sim` family. Instead we
-/// drive the snapshot's `activeConnections` store directly to
-/// reproduce the "open then close" lifecycle the wire-level paths
-/// produce, and assert the orchestrator's audit funnel found the
-/// closing connection's metadata and produced a faithful record.
-final class ProxyOrchestratorAuditEmissionTests: XCTestCase {
-
-    @RuntimeActor func testConnectionCloseEmitsAuditRecord() async throws {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
+/// Terminal state belongs to the exchange. RuntimeHostAuditTests exercises the
+/// actual listener and file, including several requests on one client (#434).
+final class ProxyExchangeTests: XCTestCase {
+    func testHandshakeCountsOnceButTheRecordIncludesIdleTimeUntilTunnelClose() throws {
+        let sink = RecordingConnectionAuditSink()
+        let closed = NIOLockedValueBox<[UUID]>([])
+        let completions = NIOLockedValueBox<[(RequestOutcome, String?)]>([])
+        let start = NIODeadline.now()
+        let exchange = ProxyExchange(
+            scheme: .connect, clientAddress: nil, sink: sink, start: start,
+            onClosed: { id in closed.withLockedValue { $0.append(id) } },
+            onCompleted: { outcome, endpoint in completions.withLockedValue { $0.append((outcome, endpoint)) } }
         )
-
-        let id = UUID()
         let info = ActiveConnectionInfo(
-            id: id,
-            destination: "github.com:443",
-            upstream: "Corp@proxy.corp:8080",
-            method: "CONNECT",
-            startedAt: Date().addingTimeInterval(-5),
-            lastActivityAt: Date(),
-            bytesSent: 4096,
-            bytesReceived: 16384,
-            tunnel: true,
-            authMethod: "Negotiate"
+            id: exchange.id, destination: "example.test:443", upstream: "initial:8080", method: "CONNECT",
+            startedAt: exchange.startedAt, lastActivityAt: exchange.startedAt, tunnel: true
         )
-        // Pass info: directly so the emission path doesn't need to look
-        // up the snapshot (the snapshot setter is private).
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
+        exchange.open(info, pac: .noOpinion, bypass: false)
+        exchange.select("initial:8080")
+        exchange.established("second:8080", authMethod: "Negotiate")
+        XCTAssertEqual(completions.withLockedValue { $0.map(\.0) }, [.succeeded])
+        XCTAssertEqual(completions.withLockedValue { $0.map(\.1) }, ["second:8080"])
+        XCTAssertTrue(sink.records().isEmpty)
+        XCTAssertTrue(closed.withLockedValue { $0.isEmpty })
 
-        let records = auditSink.records()
-        XCTAssertEqual(records.count, 1, "Exactly one audit record must be emitted per closing connection")
-        let r = try XCTUnwrap(records.first)
-        XCTAssertEqual(r.id, id)
-        XCTAssertEqual(r.target, "github.com:443")
-        XCTAssertEqual(r.chosenUpstream, "Corp@proxy.corp:8080")
-        XCTAssertEqual(r.scheme, .connect, "CONNECT method must surface as scheme=.connect")
-        XCTAssertEqual(r.authMethod, "Negotiate")
-        XCTAssertEqual(r.bytesSent, 4096)
-        XCTAssertEqual(r.bytesReceived, 16384)
-        XCTAssertGreaterThanOrEqual(r.durationMS, 5_000 - 1_000,
-                                    "Duration should be ~5 s (lastActivityAt - startedAt)")
-        XCTAssertEqual(r.outcome, .success)
+        exchange.sent(4096)
+        exchange.received(16384)
+        exchange.tunnelClosed(now: start + .seconds(5))
+        exchange.tunnelClosed(now: start + .seconds(6))
+        exchange.finish(.failed(.local))
+        XCTAssertEqual(closed.withLockedValue { $0 }, [exchange.id])
+        XCTAssertEqual(completions.withLockedValue { $0.count }, 1)
+        XCTAssertEqual(sink.records().count, 1)
+        let row = try XCTUnwrap(sink.records().first)
+        XCTAssertEqual(row.id, exchange.id)
+        XCTAssertEqual(row.timestamp, exchange.startedAt)
+        XCTAssertNil(row.clientAddress)
+        XCTAssertEqual(row.target, "example.test:443")
+        XCTAssertEqual(row.scheme, .connect)
+        XCTAssertEqual(row.chosenUpstream, "second:8080")
+        XCTAssertEqual(row.authMethod, "Negotiate")
+        XCTAssertEqual(row.bytesSent, 4096)
+        XCTAssertEqual(row.bytesReceived, 16384)
+        XCTAssertEqual(row.durationMS, 5000, "include idle time after the last activity through settlement (#434)")
+        XCTAssertEqual(row.outcome, .success)
     }
 
-    @RuntimeActor func testCloseForUnknownConnectionEmitsNoRecord() async {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
+    func testFailedRetryKeepsItsOwnRouteAndFirstTerminalResult() throws {
+        let sink = RecordingConnectionAuditSink()
+        let completions = NIOLockedValueBox<[RequestOutcome]>([])
+        let exchange = ProxyExchange(
+            scheme: .http, clientAddress: "127.0.0.1", sink: sink, onClosed: { _ in },
+            onCompleted: { result, _ in completions.withLockedValue { $0.append(result) } }
         )
-        // Close an ID that was never opened, no info supplied — the
-        // production path is "look up in snapshot, missing → silent no-op".
-        orchestrator.recordConnectionCloseForAudit(id: UUID())
-        XCTAssertTrue(auditSink.records().isEmpty,
-                      "Unknown-ID close must not synthesize a placeholder audit record")
-    }
-
-    @RuntimeActor func testAuditUsesPerConnectionAuthMethodNotGlobalLastOutcome() async throws {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
-        )
-        let id = UUID()
         let info = ActiveConnectionInfo(
-            id: id,
-            destination: "kerberos.example:443",
-            upstream: "Corp@proxy.corp:8080",
-            method: "CONNECT",
-            tunnel: true,
-            authMethod: "Negotiate"
+            id: exchange.id, destination: "https://example.test:8443/path?private", upstream: "guess:8080", method: "GET"
         )
-
-        // Simulate a later, unrelated connection changing the global UI chip
-        // to NTLM fallback before this Kerberos connection closes. The audit
-        // record must still use the closing connection's own auth method.
-        orchestrator.reportAuthOutcome(.ntlmFallback, host: "other-proxy.example:8080", reason: "test")
-        try await Task.sleep(for: .milliseconds(50))
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
-
-        XCTAssertEqual(auditSink.records().first?.authMethod, "Negotiate")
+        exchange.open(info, pac: .noOpinion, bypass: false, https: true)
+        exchange.select("first:8080", authMethod: "NTLM")
+        exchange.select("last:8080")
+        exchange.finish(.failed(.upstream))
+        exchange.finish(.succeeded)
+        XCTAssertEqual(completions.withLockedValue { $0 }, [.failed(.upstream)])
+        XCTAssertEqual(sink.records().count, 1)
+        let row = try XCTUnwrap(sink.records().first)
+        XCTAssertEqual(row.outcome, .failure(reason: "upstream"))
+        XCTAssertEqual(row.chosenUpstream, "last:8080")
+        XCTAssertNil(row.authMethod, "retrying a new endpoint must clear the previous mechanism (#434)")
+        XCTAssertEqual(row.scheme, .https)
+        XCTAssertEqual(row.target, "https://example.test:8443/path?<redacted>")
     }
 
-    @RuntimeActor func testHTTPSPortSurfacesAsHTTPSScheme() async {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
+    func testCancelledUploadNeverClosesAnUnopenedDisplayRow() throws {
+        let sink = RecordingConnectionAuditSink()
+        let exchange = ProxyExchange(
+            scheme: .http, clientAddress: nil, sink: sink,
+            onClosed: { _ in XCTFail("a partial upload never entered the active list (#434)") }
         )
-        let id = UUID()
-        let info = ActiveConnectionInfo(
-            id: id,
-            destination: "api.example.com:443",
-            upstream: "DIRECT",
-            method: "GET",
-            bytesSent: 256,
-            bytesReceived: 1024,
-            tunnel: false
-        )
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
-        XCTAssertEqual(auditSink.records().first?.scheme, .https,
-                       "HTTPS-port destination on a non-tunnel connection should surface as scheme=.https")
+        exchange.sent(7)
+        exchange.finish(.failed(.client))
+        exchange.finish(.failed(.local))
+        XCTAssertEqual(sink.records().map(\.outcome), [.failure(reason: "client")])
+        let row = try XCTUnwrap(sink.records().first)
+        XCTAssertNil(row.chosenUpstream)
+        XCTAssertEqual(row.bytesSent, 7)
+        XCTAssertEqual(row.target, "<unparsed>")
     }
 
-    @RuntimeActor func testSchemeDetectionUsesPortSuffixNotSubstring() async {
-        // `info.destination.contains(":443")`
-        // misclassified `:4431` as HTTPS and missed `:8443` as HTTP.
-        // The fix uses `hasSuffix(":443")`. Pin the corner cases here.
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
+    func testDisabledAuditStillSettlesTheActiveRowAndMetrics() {
+        let closed = NIOLockedValueBox<[UUID]>([])
+        let outcomes = NIOLockedValueBox<[RequestOutcome]>([])
+        let exchange = ProxyExchange(
+            scheme: .http, clientAddress: nil, sink: nil,
+            onClosed: { id in closed.withLockedValue { $0.append(id) } },
+            onCompleted: { result, _ in outcomes.withLockedValue { $0.append(result) } }
         )
-
-        // Port 4431 must NOT be HTTPS (substring trap).
-        let port4431 = ActiveConnectionInfo(
-            id: UUID(),
-            destination: "internal-api.example:4431",
-            upstream: "DIRECT",
-            method: "GET",
-            tunnel: false
-        )
-        orchestrator.recordConnectionCloseForAudit(id: port4431.id, info: port4431)
-
-        // Port 8443 (alternate HTTPS) — the heuristic only knows port 443
-        // is the standard. 8443 falls through to .http, which is honest:
-        // the audit record reports the wire-observable port, not the
-        // application-layer protocol the operator hopes is running.
-        let port8443 = ActiveConnectionInfo(
-            id: UUID(),
-            destination: "alt-https.example:8443",
-            upstream: "DIRECT",
-            method: "GET",
-            tunnel: false
-        )
-        orchestrator.recordConnectionCloseForAudit(id: port8443.id, info: port8443)
-
-        // Port 443 (standard HTTPS) — must be detected.
-        let port443 = ActiveConnectionInfo(
-            id: UUID(),
-            destination: "api.example:443",
-            upstream: "DIRECT",
-            method: "GET",
-            tunnel: false
-        )
-        orchestrator.recordConnectionCloseForAudit(id: port443.id, info: port443)
-
-        let records = auditSink.records()
-        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-        XCTAssertEqual(byID[port4431.id]?.scheme, .http,
-                       ":4431 must NOT be misclassified as HTTPS (substring trap)")
-        XCTAssertEqual(byID[port8443.id]?.scheme, .http,
-                       ":8443 falls through to .http; the heuristic only knows the standard port")
-        XCTAssertEqual(byID[port443.id]?.scheme, .https,
-                       ":443 (standard) must surface as HTTPS")
-    }
-
-    @RuntimeActor func testPlainHTTPMethodSurfacesAsHTTPScheme() async {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
-        )
-        let id = UUID()
-        let info = ActiveConnectionInfo(
-            id: id,
-            destination: "intranet.example:80",
-            upstream: "Corp@proxy.corp:8080",
-            method: "GET",
-            bytesSent: 256,
-            bytesReceived: 1024,
-            tunnel: false
-        )
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
-        XCTAssertEqual(auditSink.records().first?.scheme, .http)
-    }
-
-    @RuntimeActor func testSOCKS5MethodClassifiedAsSOCKS5Scheme() async {
-        let auditSink = RecordingConnectionAuditSink()
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink(),
-            auditSink: auditSink
-        )
-        let id = UUID()
-        let info = ActiveConnectionInfo(
-            id: id,
-            destination: "remote.host:22",
-            upstream: "SOCKS5",
-            method: "SOCKS5",
-            bytesSent: 512,
-            bytesReceived: 2048,
-            tunnel: true
-        )
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
-        XCTAssertEqual(auditSink.records().first?.scheme, .socks5,
-                       "SOCKS5 method must surface as scheme=.socks5, not .connect")
-    }
-
-    @RuntimeActor func testDefaultAuditSinkIsDiscarding() async {
-        // No `auditSink:` in init → DiscardingConnectionAuditSink → no
-        // crash, no records produced (proven by simply not blowing up).
-        let orchestrator = ProxyOrchestrator(
-            config: ProxyConfig.testFixture(),
-            logger: DiscardingLogSink()
-        )
-        let id = UUID()
-        let info = ActiveConnectionInfo(
-            id: id,
-            destination: "anywhere:443",
-            upstream: "DIRECT",
-            method: "GET"
-        )
-        orchestrator.recordConnectionCloseForAudit(id: id, info: info)
-        // Pass = no fatal error. The discarding sink swallows the call.
+        XCTAssertFalse(exchange.auditing)
+        exchange.open(ActiveConnectionInfo(id: exchange.id, destination: "/", upstream: "DIRECT", method: "GET"),
+                      pac: .noOpinion, bypass: true)
+        exchange.finish(.failed(.origin))
+        exchange.finish(.succeeded)
+        XCTAssertEqual(closed.withLockedValue { $0 }, [exchange.id])
+        XCTAssertEqual(outcomes.withLockedValue { $0 }, [.failed(.origin)])
     }
 }
-

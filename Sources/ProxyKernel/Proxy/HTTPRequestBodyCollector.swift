@@ -52,12 +52,14 @@ package final class HTTPRequestBodyCollector {
     /// by an asynchronous closure.
     package struct PendingRequest {
         package let head: HTTPRequestHead
+        let exchange: ProxyExchange?
         fileprivate let target: String
         fileprivate var state: BodyState
 
         /// Releases any buffered bytes and schedules deterministic cleanup of
         /// any in-flight spool once its queued writes settle.
-        package mutating func cancel() {
+        package mutating func cancel(_ reason: RequestFailureClass = .client) {
+            exchange?.finish(.failed(reason))
             switch state {
             case .empty, .buffering:
                 state = .empty
@@ -103,10 +105,10 @@ package final class HTTPRequestBodyCollector {
     }
 
     /// Starts collecting body chunks for a newly decoded request head.
-    package func beginRequest(head: HTTPRequestHead) {
+    package func beginRequest(head: HTTPRequestHead, exchange: ProxyExchange? = nil) {
         currentRequest?.cancel()
         currentRequest = PendingRequest(
-            head: head,
+            head: head, exchange: exchange,
             target: SensitiveValueSanitizer.observableTarget(head.uri),
             state: .empty
         )
@@ -132,6 +134,7 @@ package final class HTTPRequestBodyCollector {
         defer { currentRequest = request }
 
         let readableBytes = buffer.readableBytes
+        request.exchange?.sent(readableBytes)
         switch request.state {
         case .tooLarge:
             return
@@ -147,7 +150,7 @@ package final class HTTPRequestBodyCollector {
             }
             let created = startSpooling(
                 initialBody: buffer,
-                target: request.target,
+                target: request.target, exchange: request.exchange,
                 channel: channel,
                 eventLoop: eventLoop
             )
@@ -167,7 +170,7 @@ package final class HTTPRequestBodyCollector {
             }
             let created = startSpooling(
                 initialBody: buffered,
-                target: request.target,
+                target: request.target, exchange: request.exchange,
                 channel: channel,
                 eventLoop: eventLoop
             )
@@ -180,6 +183,7 @@ package final class HTTPRequestBodyCollector {
                 return
             }
             let target = request.target
+            let exchange = request.exchange
             let onWriteFailure = self.onWriteFailure
             let appended = chain.flatMap { spool in
                 spool.append(buffer, eventLoop: eventLoop)
@@ -187,6 +191,7 @@ package final class HTTPRequestBodyCollector {
                     .map { spool }
                     .flatMapErrorThrowing { error in
                         spool.cleanup()
+                        exchange?.finish(.failed(.local))
                         onWriteFailure(target, error, channel)
                         throw error
                     }
@@ -256,7 +261,7 @@ package final class HTTPRequestBodyCollector {
 
     private func startSpooling(
         initialBody: ByteBuffer,
-        target: String,
+        target: String, exchange: ProxyExchange?,
         channel: Channel,
         eventLoop: EventLoop
     ) -> EventLoopFuture<any RequestBodySpool> {
@@ -264,6 +269,7 @@ package final class HTTPRequestBodyCollector {
         let created = spoolFactory(initialBody, eventLoop, onHousekeepingFailure)
             .hop(to: eventLoop)
             .flatMapErrorThrowing { error -> any RequestBodySpool in
+                exchange?.finish(.failed(.local))
                 onWriteFailure(target, error, channel)
                 throw error
             }

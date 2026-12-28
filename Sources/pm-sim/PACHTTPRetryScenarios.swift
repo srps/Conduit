@@ -117,6 +117,7 @@ enum PACHTTPRetryScenarios {
             config.upstreams = [UpstreamProxy(name: "Healthy", host: "127.0.0.1", port: second, priority: 0)]
             let fixed = config
             let events = RuntimeEventLog(capacity: 32)
+            let audit = RecordingConnectionAuditSink(capacity: 4)
             let engine = PACRoutingEngine(configProvider: { fixed }, resolver: Plan(routes))
             try await engine.refresh(force: true)
             let logger = ConsoleLogSink(minLevel: verbose ? .debug : .error)
@@ -124,7 +125,7 @@ enum PACHTTPRetryScenarios {
                 logger: logger, configProvider: { fixed }, directModeProvider: { (false, .none) },
                 authenticatorProvider: { _ in NoSignInAuthenticator(onSignInRequested: { _ in }) },
                 directConnectDetector: DirectConnectDetector(group: group, logger: logger),
-                pacRoutingEngine: engine, onConnectionOpened: { _ in }, onConnectionClosed: { _ in }, onRequestCompleted: { _, _ in },
+                pacRoutingEngine: engine, auditSink: audit, onConnectionOpened: { _ in }, onConnectionClosed: { _ in }, onRequestCompleted: { _, _ in },
                 eventSink: { events.append($0) }
             )
             try await server.start()
@@ -137,7 +138,17 @@ enum PACHTTPRetryScenarios {
                 group: group, host: "127.0.0.1", port: port,
                 request: "POST http://\(host)/\(path) HTTP/1.1\r\nHost: \(host)\r\nContent-Length: \(content.utf8.count)\r\n\r\n\(content)"
             )
+            try await audit.waitForFirstRecord()
             await server.stop()
+            let rows = audit.records()
+            let chosen = retry ?? String(routes[0].dropFirst("PROXY ".count))
+            let applied = routes.filter { !strict || $0 != "DIRECT" }.joined(separator: "; ")
+            let disposition: ConnectionAuditRecord.Outcome = status == 200 ? .success : .failure(reason: "upstream")
+            assertions.append(.init(
+                "\(label) must audit one POST on \(chosen) with the effective PAC order and no replayed bytes (#434)",
+                rows.count == 1 && rows.first?.chosenUpstream == chosen && rows.first?.pacDecision == applied
+                    && rows.first?.bytesSent == content.utf8.count && rows.first?.outcome == disposition
+            ))
             let after = receivers.map { $0.withLockedValue { $0 } }
             let heads = zip(after, before).map { $0.heads - $1.heads }
             let complete = zip(after, before).map { $0.complete - $1.complete }

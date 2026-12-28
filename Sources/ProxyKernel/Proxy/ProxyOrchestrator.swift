@@ -332,8 +332,6 @@ package final class ProxyOrchestrator {
     /// be constructed without one in headless / test contexts. The
     /// SwiftUI app and `pm-proxy` (when audit is enabled in config) wire
     /// in `FileConnectionAuditSink` pointed at `$state-dir/audit.ndjson`.
-    /// One record per `onConnectionClosed` callback (see the
-    /// `localProxyServer` lazy initializer below).
     package let auditSink: any ConnectionAuditSink
     package private(set) var snapshot = ProxyOrchestratorSnapshot()
 
@@ -496,68 +494,6 @@ package final class ProxyOrchestrator {
         case .failed: .warning
         }
         logStore.log(level, "Recovery ladder outcome: \(event.event) \(event.detail ?? "")", category: .network)
-    }
-
-    /// Build and emit one `ConnectionAuditRecord` for the closing
-    /// connection. Called from `localProxyServer.onConnectionClosed`
-    /// BEFORE the entry is removed from `snapshot.activeConnections`,
-    /// so the lookup finds the destination/upstream/bytes that the
-    /// HTTP/CONNECT handlers wrote up through the activity callback.
-    ///
-    /// The auth method is sourced from `ActiveConnectionInfo.authMethod`,
-    /// which the upstream exchange / CONNECT / SOCKS paths update when
-    /// their per-connection upstream auth handshake succeeds. Do NOT use
-    /// `snapshot.lastAuthOutcome` here: that field is global
-    /// orchestrator state for UI chips and can represent a different
-    /// connection's later handshake.
-    ///
-    /// `outcome: .success` is used unconditionally: a connection that
-    /// reached `onConnectionClosed` was opened (the upstream callback
-    /// fired) and produced bytes. Connection-attempt failures that
-    /// don't open the upstream side never reach this code path; their
-    /// audit visibility lives in `RuntimeEvent` (`upstream.circuit_*`,
-    /// `auth.*` etc.) instead.
-    ///
-    /// Exposed as `package` (rather than `private`) so test code in the
-    /// kernel target can drive the audit funnel without standing up the
-    /// full pipeline; the production call site is still confined to the
-    /// `localProxyServer.onConnectionClosed` callback below.
-    ///
-    /// Tests can pass an explicit `info:` to short-circuit the snapshot
-    /// lookup. Production callers always pass `nil` and rely on the
-    /// snapshot — the lookup must succeed because the production
-    /// callback runs BEFORE the connection is removed from the
-    /// snapshot.
-    package func recordConnectionCloseForAudit(id: UUID, info: ActiveConnectionInfo? = nil) {
-        guard let info = info ?? snapshot.activeConnections.ordered.first(where: { $0.id == id }) else {
-            return
-        }
-        let scheme: ConnectionAuditRecord.Scheme
-        if info.method.uppercased() == "SOCKS5" {
-            scheme = .socks5
-        } else if info.method.uppercased() == "CONNECT" || info.tunnel {
-            scheme = .connect
-        } else if info.destination.hasSuffix(":443") {
-            scheme = .https
-        } else {
-            scheme = .http
-        }
-        let durationMS = Int(info.lastActivityAt.timeIntervalSince(info.startedAt) * 1_000)
-        let record = ConnectionAuditRecord(
-            id: info.id,
-            timestamp: info.startedAt,
-            clientAddress: nil,  // Per-connection client address is not on ActiveConnectionInfo today; revisit.
-            scheme: scheme,
-            target: SensitiveValueSanitizer.auditTarget(info.destination),
-            pacDecision: nil,    // Per-connection PAC routing isn't recorded in the snapshot today.
-            chosenUpstream: info.upstream.isEmpty ? nil : info.upstream,
-            authMethod: info.authMethod,
-            bytesSent: info.bytesSent,
-            bytesReceived: info.bytesReceived,
-            durationMS: max(0, durationMS),
-            outcome: .success
-        )
-        auditSink.record(record)
     }
 
     private func localPACScriptConfig() -> ProxyConfig {
@@ -1380,6 +1316,7 @@ package final class ProxyOrchestrator {
         authenticatorProvider: lateBoundAuthenticatorProvider,
         directConnectDetector: directConnectDetector,
         pacRoutingEngine: pacRoutingEngine,
+        auditSink: auditSink is DiscardingConnectionAuditSink ? nil : auditSink,
         onConnectionOpened: { [weak self] info in
             Task { @RuntimeActor in
                 guard let s = self else { return }
@@ -1391,12 +1328,6 @@ package final class ProxyOrchestrator {
         onConnectionClosed: { [weak self] id in
             Task { @RuntimeActor in
                 guard let s = self else { return }
-                // Emit audit record BEFORE removal so the lookup against
-                // `snapshot.activeConnections` finds the closing connection's
-                // bytes/upstream/destination metadata. The sink itself is
-                // safe to call regardless of state — discarding sink ignores
-                // the call when audit is off.
-                s.recordConnectionCloseForAudit(id: id)
                 s.snapshot.activeConnections.remove(id: id)
                 s.snapshot.runtimeStatus.metrics.openConnections = s.snapshot.activeConnections.count
                 s.emitSnapshotCoalesced()

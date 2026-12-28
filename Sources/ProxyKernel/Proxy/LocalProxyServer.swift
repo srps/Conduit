@@ -27,6 +27,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
     private let authenticatorProvider: (UpstreamProxy) throws -> ProxyAuthenticator
     private let directConnectDetector: DirectConnectDetector
     private let pacRoutingEngine: PACRoutingEngine?
+    private let auditSink: (any ConnectionAuditSink)?
     private let onConnectionOpened: @Sendable (ActiveConnectionInfo) -> Void
     private let onConnectionClosed: @Sendable (UUID) -> Void
     private let onConnectionActivity: @Sendable (ConnectionActivity) -> Void
@@ -175,6 +176,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
         authenticatorProvider: @escaping (UpstreamProxy) throws -> ProxyAuthenticator,
         directConnectDetector: DirectConnectDetector,
         pacRoutingEngine: PACRoutingEngine?,
+        auditSink: (any ConnectionAuditSink)? = nil,
         onConnectionOpened: @Sendable @escaping (ActiveConnectionInfo) -> Void,
         onConnectionClosed: @Sendable @escaping (UUID) -> Void,
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void = { _ in },
@@ -197,6 +199,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
         self.authenticatorProvider = authenticatorProvider
         self.directConnectDetector = directConnectDetector
         self.pacRoutingEngine = pacRoutingEngine
+        self.auditSink = auditSink
         self.onConnectionOpened = onConnectionOpened
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
@@ -345,6 +348,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
                 inboundBudget: self.inboundBudget,
                 handshakeTimeout: self.socksHandshakeTimeout,
                 eventSink: self.eventSink,
+                auditSink: self.auditSink,
                 onConnectionOpened: self.onConnectionOpened,
                 onConnectionClosed: self.onConnectionClosed,
                 onConnectionActivity: self.onConnectionActivity
@@ -592,6 +596,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
                     pacRoutingEngine: self.pacRoutingEngine,
                     gatewayMode: gatewayMode,
                     authSource: channel.remoteAddress?.ipAddress,
+                    auditSink: self.auditSink,
                     onConnectionOpened: self.onConnectionOpened,
                     onConnectionClosed: self.onConnectionClosed,
                     onConnectionActivity: self.onConnectionActivity,

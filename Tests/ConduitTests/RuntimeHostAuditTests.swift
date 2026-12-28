@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
+import NIOHTTP1
 import NIOPosix
 import XCTest
 import ConduitShared
@@ -108,21 +110,24 @@ final class RuntimeHostAuditTests: XCTestCase {
         XCTAssertNil(composed.host.status().bindings.proxyPort, "the Stop leaves no listener")
     }
 
-    /// The loopback origin. The test target has no shared HTTP origin (each suite's is file-private), so this is the smallest one: a
-    /// complete 200 on a connection's first read.
-    @RuntimeActor private func startOrigin() async throws -> Int {
+    /// Hold a partial response open until its client cancels. Other paths answer a complete request.
+    @RuntimeActor private func startOrigin(held: NIOLockedValueBox<Channel?>? = nil) async throws -> Int {
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-            .childChannelInitializer { channel in channel.pipeline.addHandler(AuditOrigin()) }
+            .childChannelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .dropBytes)))
+                    try channel.pipeline.syncOperations.addHandler(AuditOrigin())
+                    held?.withLockedValue { $0 = channel }
+                }
+            }
             .bind(host: "127.0.0.1", port: 0)
             .get()
         origin = channel
         return try XCTUnwrap(channel.localAddress?.port)
     }
 
-    /// Sends one absolute-form GET through the host's listener, its query carrying the secret, and waits until the host has handled and
-    /// served `served` requests and closed every connection. The orchestrator hands a connection's row to its sink in the same
-    /// main-actor step that closes it, queued after the request's completion, so these counts mean every row was handed over.
+    /// The exchange hands the row to its sink before reporting completion and closing its display row.
     @RuntimeActor private func request(through proxyPort: Int, origin originPort: Int, host: RuntimeHost, served: Int) async throws {
         let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .connect(host: "127.0.0.1", port: proxyPort)
@@ -176,11 +181,121 @@ final class RuntimeHostAuditTests: XCTestCase {
         XCTAssertEqual(row.outcome, .success)
     }
 
-    /// The orchestrator's connection callbacks through the actual path, under mixed-priority owner load: concurrent connections from
-    /// clients at every task priority, while owner jobs at every priority queue beside the callbacks' hops. A close whose hop ran before
-    /// its open's would find no row to audit and leave a stale one, so the counts are the order witness: no open connection or row is
-    /// left, and every connection has its one audit row. The hops themselves come from the event loop at that thread's priority; what
-    /// varies is the priority of everything queued beside them.
+    /// Serve a persistent client through the real listener. Local errors and delivered origin errors have
+    /// different dispositions even when the status is the same. A guessed endpoint never becomes an audit route.
+    @RuntimeActor func testKeepAliveAuditsEachExchangeWithItsOwnOutcomeAndBodyCounts() async throws {
+        let composed = try await compose { logging, _ in logging.auditLogEnabled = true }
+        let originPort = try await startOrigin()
+        let port = try await startProxy(composed)
+        let received = NIOLockedValueBox("")
+        let client = try await Self.client(port, received: received)
+        defer { client.close(promise: nil) }
+        let target = "127.0.0.1:\(originPort)"
+        func send(_ line: String, body: String = "") async throws {
+            let request = "\(line)?key=\(Self.secret) HTTP/1.1\r\nHost: \(target)\r\nCookie: fixture=\(Self.secret)\r\n"
+                + "Content-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            try await client.writeAndFlush(client.allocator.buffer(string: request)).get()
+        }
+        try await send("GET https://\(target)/scheme")
+        try await Self.wait { received.withLockedValue { $0.contains("HTTP/1.1 400") } }
+        try await send("POST http://\(target)/unavailable", body: "NOTE")
+        try await Self.wait { received.withLockedValue { $0.hasSuffix("later") } }
+        try await send("GET http://\(target)/missing")
+        try await Self.wait { received.withLockedValue { $0.hasSuffix("gone") } }
+        try await origin?.close().get()
+        origin = nil
+        try await send("GET http://\(target)/offline")
+        try await Self.wait { received.withLockedValue { $0.contains("HTTP/1.1 502") } }
+        try await Self.wait { composed.host.status().metrics.requestsHandled == 4 }
+        XCTAssertEqual(composed.host.status().metrics.failedRequests, 2)
+        try await stopProxy(composed)
+        let report = await composed.host.flushEvents()
+        XCTAssertEqual(report.audit, .drained)
+        let (text, rows) = try auditRows(at: defaultAuditFile(composed))
+        XCTAssertFalse(text.contains(Self.secret), "neither cookie nor query data belongs in the audit (#434)")
+        XCTAssertEqual(Set(rows.map(\.id)).count, 4)
+        XCTAssertEqual(rows.map(\.scheme), [.https, .http, .http, .http])
+        XCTAssertEqual(rows.map(\.outcome), [.failure(reason: "local"), .success, .success, .failure(reason: "origin")])
+        XCTAssertEqual(rows.map(\.chosenUpstream), [nil, "DIRECT", "DIRECT", "DIRECT"])
+        XCTAssertEqual(rows.map(\.bytesSent), [0, 4, 0, 0])
+        XCTAssertEqual(rows.map(\.bytesReceived), [0, 5, 4, 0])
+        XCTAssertTrue(rows.allSatisfy { $0.clientAddress == "127.0.0.1" && $0.pacDecision == nil })
+    }
+
+    @RuntimeActor func testCancelledResponseAuditsTheDeliveredPrefixOnce() async throws {
+        let composed = try await compose { logging, _ in logging.auditLogEnabled = true }
+        let held = NIOLockedValueBox<Channel?>(nil)
+        defer { held.withLockedValue { $0 }?.close(promise: nil) }
+        let target = "127.0.0.1:\(try await startOrigin(held: held))"
+        let port = try await startProxy(composed)
+        let received = NIOLockedValueBox("")
+        let client = try await Self.client(port, received: received)
+        defer { client.close(promise: nil) }
+        let request = "GET http://\(target)/partial HTTP/1.1\r\nHost: \(target)\r\n\r\n"
+        try await client.writeAndFlush(client.allocator.buffer(string: request)).get()
+        try await Self.wait { received.withLockedValue { $0.hasSuffix("abc") } }
+        try await client.close().get()
+        try await Self.wait { composed.host.orchestrator.auditSink.statistics.writtenRecords == 1 }
+        let peer = try XCTUnwrap(held.withLockedValue { $0 })
+        try await peer.writeAndFlush(peer.allocator.buffer(string: "defgh")).get()
+        try await Self.wait { composed.host.status().metrics.failedRequests == 1 }
+        try await stopProxy(composed)
+        _ = await composed.host.flushEvents()
+        let rows = try auditRows(at: defaultAuditFile(composed)).rows
+        XCTAssertEqual(rows.map(\.outcome), [.failure(reason: "client")], "a later socket close cannot settle a cancelled exchange twice (#434)")
+        XCTAssertEqual(rows.map(\.bytesReceived), [3])
+    }
+
+    @RuntimeActor func testEstablishedTunnelAuditsAtRelayCloseWithBothDirections() async throws {
+        let composed = try await compose { logging, _ in logging.auditLogEnabled = true }
+        let target = "127.0.0.1:\(try await startOrigin())"
+        let port = try await startProxy(composed)
+        let received = NIOLockedValueBox("")
+        let client = try await Self.client(port, received: received)
+        defer { client.close(promise: nil) }
+        let connect = "CONNECT \(target) HTTP/1.1\r\nHost: \(target)\r\n\r\n"
+        try await client.writeAndFlush(client.allocator.buffer(string: connect)).get()
+        try await Self.wait { received.withLockedValue { $0.hasSuffix("\r\n\r\n") } }
+        let handshake = received.withLockedValue { $0 }
+        XCTAssertTrue(handshake.hasPrefix("HTTP/1.1 200"))
+        let before = await composed.host.flushEvents()
+        XCTAssertEqual(before.auditStatistics.writtenRecords, 0, "a CONNECT response opens the relay (#434)")
+        let payload = "GET /missing HTTP/1.1\r\nHost: \(target)\r\n\r\n"
+        try await client.writeAndFlush(client.allocator.buffer(string: payload)).get()
+        try await Self.wait { received.withLockedValue { $0.hasSuffix("gone") } }
+        let delivered = received.withLockedValue { $0.utf8.count } - handshake.utf8.count
+        try await client.close().get()
+        try await Self.wait { composed.host.status().metrics.openConnections == 0 }
+        try await stopProxy(composed)
+        _ = await composed.host.flushEvents()
+        let rows = try auditRows(at: defaultAuditFile(composed)).rows
+        XCTAssertEqual(rows.map(\.scheme), [.connect])
+        XCTAssertEqual(rows.map(\.outcome), [.success])
+        XCTAssertEqual(rows.map(\.chosenUpstream), ["DIRECT"])
+        XCTAssertEqual(rows.map(\.bytesSent), [payload.utf8.count])
+        XCTAssertEqual(rows.map(\.bytesReceived), [delivered])
+    }
+
+    private static func client(_ port: Int, received: NIOLockedValueBox<String>) async throws -> Channel {
+        try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { channel in channel.pipeline.addHandler(building: { AuditReplies(received) }) }
+            .connect(host: "127.0.0.1", port: port).get()
+    }
+
+    @RuntimeActor private static func wait(
+        file: StaticString = #filePath, line: UInt = #line, until condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() {
+            if ContinuousClock.now >= deadline {
+                XCTFail("the audit fixture never reached the expected wire or settlement boundary (#434)", file: file, line: line)
+                throw NotStarted(outcome: "audit wait timed out")
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    /// Audit rows must survive owner load independently of the order in which the UI receives updates.
     @RuntimeActor func testConnectionTrackingUnderMixedPriorityLoadKeepsEachOpenBeforeItsClose() async throws {
         let composed = try await compose { logging, _ in logging.auditLogEnabled = true }
         let originPort = try await startOrigin()
@@ -211,7 +326,7 @@ final class RuntimeHostAuditTests: XCTestCase {
         try await stopProxy(composed)
         let report = await host.flushEvents()
         XCTAssertEqual(report.audit, .drained)
-        XCTAssertEqual(report.auditStatistics.writtenRecords, UInt64(connections), "every close found its open's row")
+        XCTAssertEqual(report.auditStatistics.writtenRecords, UInt64(connections), "every completed exchange was audited")
         let rows = try auditRows(at: defaultAuditFile(composed)).rows
         XCTAssertEqual(Set(rows.map(\.id)).count, connections, "one row for each connection")
     }
@@ -363,17 +478,40 @@ private final class FirstReadSignal: ChannelInboundHandler, @unchecked Sendable 
     }
 }
 
-/// Answers a connection's first read with a complete 200. Each connection carries one bodiless request, and a response may precede the
-/// rest of its request, so the first read is enough.
-private final class AuditOrigin: ChannelInboundHandler, @unchecked Sendable {
+private final class AuditReplies: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
-
-    private var answered = false
+    private let received: NIOLockedValueBox<String>
+    init(_ received: NIOLockedValueBox<String>) { self.received = received }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !answered else { return }
-        answered = true
-        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        context.writeAndFlush(NIOAny(context.channel.allocator.buffer(string: response)), promise: nil)
+        let bytes = unwrapInboundIn(data)
+        received.withLockedValue { collected in
+            if collected.utf8.count + bytes.readableBytes <= 16_384 { collected += String(buffer: bytes) }
+        }
+    }
+}
+
+private final class AuditOrigin: ChannelInboundHandler {
+    typealias InboundIn = HTTPServerRequestPart
+    private var path = ""
+    private var uploaded = 0
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        switch unwrapInboundIn(data) {
+        case .head(let head): path = head.uri
+        case .body(let body): uploaded += body.readableBytes
+        case .end:
+            let reply: String
+            if path.hasPrefix("/unavailable"), uploaded == 4 {
+                reply = "503 Service Unavailable\r\nContent-Length: 5\r\n\r\nlater"
+            } else if path.hasPrefix("/missing") {
+                reply = "404 Not Found\r\nContent-Length: 4\r\n\r\ngone"
+            } else if path == "/partial" {
+                reply = "200 OK\r\nContent-Length: 8\r\n\r\nabc"
+            } else {
+                reply = "200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
+            context.writeAndFlush(NIOAny(context.channel.allocator.buffer(string: "HTTP/1.1 " + reply)), promise: nil)
+        }
     }
 }
