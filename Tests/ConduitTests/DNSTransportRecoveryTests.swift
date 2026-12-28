@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import NIOCore
+import NIOConcurrencyHelpers
 import NIOPosix
 import XCTest
 @testable import ProxyKernel
@@ -68,6 +69,51 @@ final class DNSTransportRecoveryTests: XCTestCase {
 
         await orchestrator.handleNetworkPath(Self.wifi())
         XCTAssertTrue(orchestrator.dnsForwarder.networkPathSatisfied)
+    }
+
+    @RuntimeActor func testDirectCachesFollowThePathAndWakeEvenWithDNSStopped() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let first = try await AnsweringDoHProvider.start(group: group, ip: "192.0.2.18")
+        addTeardownBlock { try await first.channel.close().get() }
+        let second = try await AnsweringDoHProvider.start(group: group, ip: "192.0.2.19")
+        addTeardownBlock { try await second.channel.close().get() }
+        let orchestrator = makeOrchestrator()
+        let resolver = orchestrator.originResolver
+        let target = "169.254.1.1:80"
+        defer { LinkLocalFailureMemo.resetShared() }
+        func expect(_ provider: AnsweringDoHProvider, _ ip: String, line: UInt = #line) async throws {
+            orchestrator.config.dohProviders = ["http://127.0.0.1:\(provider.port)/dns-query"]
+            let answer = try await resolver.resolveOrigin(host: "origin.example", port: 443, on: group.next()).get()
+            XCTAssertEqual(answer.ipAddress, ip, "the origin must match the current path (#200)", line: line)
+        }
+
+        _ = orchestrator.settleNetworkPath(Self.wifi())
+        try await expect(first, "192.0.2.18")
+        LinkLocalFailureMemo.shared.recordFailure(target: target)
+        _ = orchestrator.settleNetworkPath(Self.wifi())
+        try await expect(second, "192.0.2.18")
+        XCTAssertNotNil(LinkLocalFailureMemo.shared.recentFailure(target: target), "an identical report preserves the memo")
+
+        let changed = Self.wifi(gateway: "192.168.1.2")
+        orchestrator.invalidateNetworkPath(changed)
+        try await expect(second, "192.0.2.19")
+        XCTAssertNil(LinkLocalFailureMemo.shared.recentFailure(target: target))
+        LinkLocalFailureMemo.shared.recordFailure(target: target)
+        _ = orchestrator.settleNetworkPath(changed)
+        try await expect(first, "192.0.2.18")
+        XCTAssertNil(LinkLocalFailureMemo.shared.recentFailure(target: target))
+
+        LinkLocalFailureMemo.shared.recordFailure(target: target)
+        await orchestrator.handleSystemWake()
+        try await expect(second, "192.0.2.19")
+        XCTAssertNil(LinkLocalFailureMemo.shared.recentFailure(target: target))
+
+        await orchestrator.handleVPNStateChange(.connected, interfaceName: "utun4")
+        try await expect(first, "192.0.2.18")
+        await orchestrator.handleVPNStateChange(.connected, interfaceName: "utun4")
+        try await expect(second, "192.0.2.18")
+        await orchestrator.handleVPNStateChange(.connected, interfaceName: "utun5")
+        try await expect(second, "192.0.2.19")
     }
 
     @RuntimeActor func testNetworkChangeEmitsTransportResetWhenDNSRunning() async throws {
@@ -197,10 +243,9 @@ final class DNSTransportRecoveryTests: XCTestCase {
         XCTAssertTrue(transportResetEvents(in: orchestrator.eventLog, since: cutoff).isEmpty, "DNS was not running")
     }
 
-    /// #198 review, revised by #292: a query out on the old path when the leading edge arrives is cancelled, gets no reply (its
-    /// window has no time left for a re-run here) and stores nothing. A query that starts after the leading edge and is answered during the settle stores its answer after that
-    /// edge cleared the cache. The settle clears it again, so that answer does not outlive the settle (#200 fences the store itself).
-    @RuntimeActor func testAnAnswerAQueryFromTheOldPathStoresDuringTheSettleDoesNotOutliveIt() async throws {
+    /// #198, #292: the first lookup has no time left to re-run after cancellation. A second lookup starts
+    /// on the new path and caches its result during the burst. Settlement drops that result (#200).
+    @RuntimeActor func testSettlementDropsAnAnswerCachedAfterTheLeadingEdge() async throws {
         let group = MultiThreadedEventLoopGroup.singleton
         let upstream = HeldDNSUpstream()
         let server = try await DatagramBootstrap(group: group)
@@ -283,6 +328,57 @@ final class DNSTransportRecoveryTests: XCTestCase {
         let quiet = Date()
         await orchestrator.handleNetworkPath(Self.wifi(gateway: "10.0.0.1"))
         XCTAssertTrue(orchestrator.eventLog.events.filter { $0.event == "dns.response_cache_cleared" && $0.timestamp >= quiet }.isEmpty)
+    }
+
+    /// recordQuery calls onMetrics after the final cancellation check and before a validated answer is stored.
+    func testAnAnswerPastCancellationCannotRepopulateAClearedCache() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let provider = try await AnsweringDoHProvider.start(group: group, ip: "192.0.2.18")
+        addTeardownBlock { try await provider.channel.close().get() }
+        var config = ProxyConfig.testFixture()
+        config.dnsEntries = []
+        config.upstreams = []
+        config.dohProviders = ["http://127.0.0.1:\(provider.port)/dns-query"]
+        let beforeStore = NIOLockedValueBox<(@Sendable () -> Void)?>(nil)
+        let stale = NIOLockedValueBox(0)
+        let forwarder = LocalDNSForwarder(
+            group: group, logger: DiscardingLogSink(), configProvider: { config },
+            onMetrics: {
+                let action = beforeStore.withLockedValue { action in
+                    defer { action = nil }
+                    return action
+                }
+                action?()
+            },
+            eventSink: { event in
+                if event.event == "dns.response_cache_stale" { stale.withLockedValue { $0 += 1 } }
+            }
+        )
+        try await forwarder.start(host: "127.0.0.1", port: 0)
+        addTeardownBlock { await forwarder.stop() }
+        let port = try XCTUnwrap(forwarder.listeningPort)
+        for reason in ["system_wake", "network_change", "network_settled"] {
+            let name = "cache-\(reason.replacingOccurrences(of: "_", with: "-")).example"
+            beforeStore.withLockedValue { action in
+                action = { [weak forwarder] in
+                    if reason != "network_settled" { forwarder?.resetUpstreamTransports(reason: reason) }
+                    if reason != "system_wake" { _ = forwarder?.clearResponseCache(reason: "network_settled") }
+                }
+            }
+            let old = try await SplitDNSProbe.resolve(name, port: port)
+            XCTAssertEqual(old, "192.0.2.18")
+            XCTAssertEqual(forwarder.cachedResponseCount, 0, "A completed lookup crossed \(reason). Fence the write under the cache lock (#200)")
+            let hits = forwarder.metricCounts?.cacheHits
+            let fresh = try await SplitDNSProbe.resolve(name, port: port)
+            XCTAssertEqual(fresh, old)
+            XCTAssertEqual(forwarder.metricCounts?.cacheHits, hits, "The next lookup must miss after \(reason) (#200)")
+            XCTAssertEqual(forwarder.cachedResponseCount, 1)
+            let repeated = try await SplitDNSProbe.resolve(name, port: port)
+            XCTAssertEqual(repeated, fresh)
+            XCTAssertEqual(forwarder.metricCounts?.cacheHits, hits.map { $0 + 1 }, "Cache the new generation's answer after \(reason) (#200)")
+            XCTAssertEqual(forwarder.clearResponseCache(reason: "test"), 1, "The count must come from the locked clear (#200)")
+        }
+        XCTAssertEqual(stale.withLockedValue { $0 }, 1, "Report the late stores once per burst (#200)")
     }
 
     // MARK: - handleSystemWake

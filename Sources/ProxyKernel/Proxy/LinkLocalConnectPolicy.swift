@@ -165,7 +165,14 @@ package final class LinkLocalFailureMemo: @unchecked Sendable {
         case lead(done: EventLoopPromise<LeaderOutcome>)
     }
 
-    package static let shared = LinkLocalFailureMemo(ttl: 60, capacity: 256)
+    private static let current = NIOLockedValueBox(LinkLocalFailureMemo(ttl: 60, capacity: 256))
+    package static var shared: LinkLocalFailureMemo { current.withLockedValue { $0 } }
+
+    /// Retire the whole memo. Existing HTTP and SOCKS dials finish against their captured instance, so an old
+    /// timeout can neither poison the new path nor remove a new leader for the same target (#200).
+    package static func resetShared() {
+        current.withLockedValue { $0 = LinkLocalFailureMemo(ttl: $0.ttl, capacity: $0.capacity) }
+    }
 
     package let ttl: TimeInterval
     package let capacity: Int
@@ -220,13 +227,6 @@ package final class LinkLocalFailureMemo: @unchecked Sendable {
     }
 
     package var count: Int { lock.withLock { failures.count } }
-
-    package func reset() {
-        lock.withLock {
-            failures.removeAll()
-            inFlight.removeAll()
-        }
-    }
 
     /// Called with the lock held.
     private func freshFailure(target: String, now: Date) -> RecentFailure? {

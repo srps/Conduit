@@ -84,8 +84,8 @@ final class LinkLocalConnectPolicyTests: XCTestCase {
     /// The shared dial: a link-local timeout is remembered, and the next dial
     /// to that target fails at once with an event, without connecting.
     func testDialRemembersALinkLocalTimeoutAndRefusesTheNextAttempt() async throws {
-        LinkLocalFailureMemo.shared.reset()
-        defer { LinkLocalFailureMemo.shared.reset() }
+        LinkLocalFailureMemo.resetShared()
+        defer { LinkLocalFailureMemo.resetShared() }
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let events = NIOLockedValueBox<[String]>([])
         let sink: @Sendable (RuntimeEvent) -> Void = { event in events.withLockedValue { $0.append(event.event) } }
@@ -116,6 +116,42 @@ final class LinkLocalConnectPolicyTests: XCTestCase {
         XCTAssertEqual(LinkLocalFailureMemo.shared.count, 1, "and is not remembered")
     }
 
+    func testTimeoutFromRetiredPathCannotPoisonOrDisplaceTheNextDial() async throws {
+        LinkLocalFailureMemo.resetShared()
+        defer { LinkLocalFailureMemo.resetShared() }
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let attempts = NIOLockedValueBox(0)
+        func dial(_ pending: EventLoopPromise<Channel>) -> EventLoopFuture<Channel> {
+            LinkLocalConnectPolicy.dial(host: "169.254.1.1", port: 80, on: loop, eventSink: nil) { _ in
+                attempts.withLockedValue { $0 += 1 }
+                return pending.futureResult
+            }
+        }
+
+        let old = loop.makePromise(of: Channel.self)
+        let previous = dial(old)
+        LinkLocalFailureMemo.resetShared()
+        let current = loop.makePromise(of: Channel.self)
+        let leader = dial(current)
+        old.fail(ChannelError.connectTimeout(LinkLocalConnectPolicy.connectTimeout))
+        do {
+            _ = try await previous.get()
+            XCTFail("the old dial timed out")
+        } catch { XCTAssertTrue(LinkLocalConnectPolicy.isConnectTimeout(error)) }
+        XCTAssertNil(LinkLocalFailureMemo.shared.recentFailure(target: "169.254.1.1:80"), "old timeouts must retire with the path (#200)")
+        let joiner = dial(current)
+        current.fail(ChannelError.connectTimeout(LinkLocalConnectPolicy.connectTimeout))
+        do {
+            _ = try await leader.get()
+            XCTFail("the new path has its own dial")
+        } catch { XCTAssertTrue(LinkLocalConnectPolicy.isConnectTimeout(error)) }
+        do {
+            _ = try await joiner.get()
+            XCTFail("the joiner should see its leader's timeout")
+        } catch is LinkLocalFailureMemo.RecentFailure {}
+        XCTAssertEqual(attempts.withLockedValue { $0 }, 2, "one leader on each path, even when the first ends late")
+    }
+
     func testRepeatedFailureIsLoggedQuietly() {
         let failure = LinkLocalFailureMemo.RecentFailure(target: "169.254.169.254:80", secondsAgo: 3, retryAfterSeconds: 60)
         XCTAssertEqual(DirectConnectFailure.level(failure, default: .error), .info)
@@ -128,8 +164,8 @@ final class LinkLocalConnectPolicyTests: XCTestCase {
     /// seconds, before there was anything to remember. A dial in flight is
     /// joined instead: one connect attempt, and the joiners fail with it.
     func testConcurrentDialsToALinkLocalTargetShareOneConnectAttempt() async throws {
-        LinkLocalFailureMemo.shared.reset()
-        defer { LinkLocalFailureMemo.shared.reset() }
+        LinkLocalFailureMemo.resetShared()
+        defer { LinkLocalFailureMemo.resetShared() }
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let events = NIOLockedValueBox<[String]>([])
         let sink: @Sendable (RuntimeEvent) -> Void = { event in events.withLockedValue { $0.append(event.event) } }
@@ -177,8 +213,8 @@ final class LinkLocalConnectPolicyTests: XCTestCase {
     /// is not refused: when the dial a joiner waited on succeeds, the
     /// joiner makes its own connection.
     func testAJoinerDialsItselfWhenTheFirstDialSucceeds() async throws {
-        LinkLocalFailureMemo.shared.reset()
-        defer { LinkLocalFailureMemo.shared.reset() }
+        LinkLocalFailureMemo.resetShared()
+        defer { LinkLocalFailureMemo.resetShared() }
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let attempts = NIOLockedValueBox(0)
         let first = loop.makePromise(of: Channel.self)
@@ -225,8 +261,8 @@ final class LinkLocalConnectPolicyTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        LinkLocalFailureMemo.shared.reset()
-        defer { LinkLocalFailureMemo.shared.reset() }
+        LinkLocalFailureMemo.resetShared()
+        defer { LinkLocalFailureMemo.resetShared() }
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         // Rides `loop`'s callbacks and outlives the awaits: a thread-safe loop.
         let connected = NIOAsyncTestingChannel()

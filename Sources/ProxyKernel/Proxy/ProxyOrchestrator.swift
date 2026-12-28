@@ -1477,14 +1477,26 @@ package final class ProxyOrchestrator {
         eventSink: { [eventLog] event in eventLog.append(event) }
     )
 
-    /// Readable in-module so a test can start a lookup through the production wiring.
-    private(set) lazy var originResolver: any OriginResolving = DoHOriginResolver(
-        logger: logStore,
-        configProvider: { [configBox] in configBox.current },
-        localProxyPort: { [server = localProxyServer] in server.listeningPort },
-        doHRoute: { [routingBox] in routingBox.withLockedValue { $0.doHRoute } },
-        eventSink: { [eventLog] event in eventLog.append(event) }
-    )
+    private var activeOriginResolver: DoHOriginResolver?
+
+    var originResolver: any OriginResolving {
+        if let activeOriginResolver { return activeOriginResolver }
+        let resolver = DoHOriginResolver(
+            logger: logStore,
+            configProvider: { [configBox] in configBox.current },
+            localProxyPort: { [server = localProxyServer] in server.listeningPort },
+            doHRoute: { [routingBox] in routingBox.withLockedValue { $0.doHRoute } },
+            eventSink: { [eventLog] event in eventLog.append(event) }
+        )
+        activeOriginResolver = resolver
+        return resolver
+    }
+
+    /// Direct dials outlive a stopped listener or forwarder. Retire only caches already in use (#200).
+    private func clearDirectPathCaches() {
+        activeOriginResolver?.clearCache()
+        LinkLocalFailureMemo.resetShared()
+    }
 
     private lazy var transparentProxy = TransparentTCPProxy(
         group: MultiThreadedEventLoopGroup.singleton,
@@ -2307,6 +2319,7 @@ package final class ProxyOrchestrator {
         // doesn't always trigger that path; this makes recovery deterministic
         // regardless of how the OS feels about emitting a network-change
         // notification on this particular wake.
+        clearDirectPathCaches()
         resetDNSTransportsForRecovery(source: "system_wake")
         networkTrustCoordinator.invalidateProbes()
         // Wake is the one Tier-C-shaped event where we DO want a probe in
@@ -2362,6 +2375,7 @@ package final class ProxyOrchestrator {
     /// would compare the new port with itself.
     private func followProxyListenerInDNS(source: String) {
         guard dnsLifecycle.admitsRunning, dnsForwarder.doHLocalProxyRouteIsStale else { return }
+        activeOriginResolver?.clearCache()
         resetDNSTransportsForRecovery(source: source)
     }
 
@@ -2468,6 +2482,7 @@ package final class ProxyOrchestrator {
                 $0.vpnInterfaceName = vpn.shownTunnel
             }
             if tunnelReplaced {
+                clearDirectPathCaches()
                 startStrandedSweeps(transition: "tunnel_changed")
             } else if afterBlind, vpn.definite != .reasserting {
                 resumeStrandedSweeps(recovered: "blind_recovered")
@@ -2483,6 +2498,7 @@ package final class ProxyOrchestrator {
         routingGeneration &+= 1
         let generation = routingGeneration
 
+        if state != .reasserting { clearDirectPathCaches() }
         publishVPNVerdictForDNS(connected: state == .connected)
         mutateSnapshot {
             $0.vpnState = vpn.observed
@@ -2922,6 +2938,7 @@ package final class ProxyOrchestrator {
             category: .network
         )
         networkPathInvalidatedSinceSettle = true
+        clearDirectPathCaches()
         if resetsDNS {
             resetDNSTransportsForRecovery(source: "network_change")
         }
@@ -2937,10 +2954,8 @@ package final class ProxyOrchestrator {
     /// Tier C trailing edge: one settled path report, before its refresh. Runs the leading edge again (a no-op for a path the
     /// updates already carried), then takes what the burst left owed (`networkPathInvalidatedSinceSettle`) and clears it:
     ///
-    /// - The DNS response cache is cleared again. The leading edge cleared it with the transports, but a query that started on
-    ///   the old path can finish on the old transports during the settle and store its answer, for up to 300 s (30 s for NXDOMAIN).
-    ///   The transports are kept: those in use now were made after the last change. A query still out when the burst settles can
-    ///   store after this; fencing the store by generation is #200. Emits `dns.response_cache_cleared source=network_settled`.
+    /// - Retire DNS answers, direct origins and link-local failures learned during the burst, including writes still
+    ///   pending (#200). Keep the transports established on the new path. Report the DNS count while it runs.
     /// - The report is admitted (`admitNetworkPath`) with the invalidation owed, so a burst that settles back on the path last acted
     ///   on (A, B, A) is still a change (`changed=returned`): its changes dropped the PAC answers and superseded any fetch, and only
     ///   the refresh fetches again. A report with nothing owed is admitted as before (#101).
@@ -2950,8 +2965,11 @@ package final class ProxyOrchestrator {
         invalidateNetworkPath(path)
         let owed = networkPathInvalidatedSinceSettle
         networkPathInvalidatedSinceSettle = false
-        if owed, let dropped = dnsForwarder.clearResponseCache(reason: "network_settled") {
-            emitEvent(.health, "dns.response_cache_cleared", detail: "source=network_settled entries=\(dropped)")
+        if owed {
+            clearDirectPathCaches()
+            if let dropped = dnsForwarder.clearResponseCache(reason: "network_settled") {
+                emitEvent(.health, "dns.response_cache_cleared", detail: "source=network_settled entries=\(dropped)")
+            }
         }
         return admitNetworkPath(path, invalidatedSince: owed)
     }

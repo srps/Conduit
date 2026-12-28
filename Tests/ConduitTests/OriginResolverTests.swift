@@ -66,6 +66,42 @@ final class OriginResolverTests: XCTestCase {
 /// The transparent proxy's direct path resolves through the same DoH route as the forwarder. With client traffic routed
 /// directly, the local proxy would only repeat the direct attempt.
 final class OriginResolverRouteTests: XCTestCase {
+    func testResetDuringOriginLookupRejectsBothOldAnswersAndOldFailures() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let provider = try await AnsweringDoHProvider.start(group: group, ip: "192.0.2.18")
+        addTeardownBlock { try await provider.channel.close().get() }
+        let url = "http://127.0.0.1:\(provider.port)/dns-query"
+        // A config read follows the cache miss, before either encoding can finish. Reset there on each
+        // of the first two lookups so a stale success would hide the failure, and vice versa (#200).
+        let reset = NIOLockedValueBox<DoHOriginResolver?>(nil)
+        let reads = NIOLockedValueBox(0)
+        let resolver = DoHOriginResolver(logger: DiscardingLogSink(), configProvider: {
+            let count = reads.withLockedValue { $0 += 1; return $0 }
+            reset.withLockedValue { pending in
+                pending?.clearCache()
+                pending = nil
+            }
+            var config = ProxyConfig.testFixture()
+            config.upstreams = []
+            config.dohProviders = [count == 2 ? "http://[" : url]
+            return config
+        }, doHRoute: { .directOnly })
+
+        func lookup() -> EventLoopFuture<SocketAddress> {
+            resolver.resolveOrigin(host: "origin.example", port: 443, on: group.next())
+        }
+        reset.withLockedValue { $0 = resolver }
+        let first = try await lookup().get()
+        XCTAssertEqual(first.ipAddress, "192.0.2.18")
+        reset.withLockedValue { $0 = resolver }
+        await Self.expectUnresolved(lookup())
+        let fresh = try await lookup().get()
+        XCTAssertEqual(fresh.ipAddress, first.ipAddress, "an older failure must not block a new path")
+        let cached = try await lookup().get()
+        XCTAssertEqual(cached.ipAddress, first.ipAddress)
+        XCTAssertEqual(reads.withLockedValue { $0 }, 3, "the current answer should survive until the next reset")
+    }
+
     func testADirectOnlyRouteNeverAsksTheLocalProxy() async throws {
         let connections = try await listenerConnectionsAfterACacheMiss(route: .directOnly)
         XCTAssertEqual(connections, 0, "no origin lookup went through the local proxy")
