@@ -10,6 +10,35 @@ final class NetworkTrustHoldTests: XCTestCase {
         XCTAssertTrue(trusted)
     }
 
+    func testCancellationBeforeLookupTakesPrecedenceOverAnOpenHold() async {
+        let hold = NetworkTrustHold()
+        let lookup = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await hold.trustInEffect()
+        }
+        let trusted = await lookup.value
+        XCTAssertFalse(trusted, "Check cancellation before returning the open decision, even without a wait (#453, decision 0061)")
+        XCTAssertEqual(hold.waiterCount, 0)
+    }
+
+    func testWithholdingAndOpeningAloneNeverReturnUntrusted() async {
+        let hold = NetworkTrustHold()
+        let writer = Task.detached {
+            for _ in 0..<8192 {
+                _ = hold.withhold()
+                hold.open()
+            }
+        }
+        for _ in 0..<8192 {
+            guard await hold.trustInEffect() else {
+                XCTFail("Decide from one phase. A newer hold cannot expire an open lookup without expiry or cancellation (#453, decision 0061)")
+                break
+            }
+        }
+        await writer.value
+        XCTAssertEqual(hold.waiterCount, 0)
+    }
+
     func testAWaitingLookupGetsTrustWhenTheReadingLands() async throws {
         let hold = NetworkTrustHold()
         _ = hold.withhold()
