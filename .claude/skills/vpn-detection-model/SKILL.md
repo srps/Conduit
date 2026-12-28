@@ -138,6 +138,8 @@ Each atomic step and why it is one:
 
 ## What it leaves out
 
+- Resolver inspection after a configuration edit or during legacy adoption (#445). The model has one configured entry and no journal or directory permissions. An inaccessible file for a deleted entry now keeps the Swift repair pending through the existing residue guard. The ordering in `PlatformRun`, `RecordKeeps` and `Retry` is unchanged. `SplitDNSEntryFileRepairTests`, `DNSManagerOwnershipTests` and `pm-sim split-dns-helper-retry` cover denied access and retry.
+
 - The two-tunnel timer, Settings window changes, names (`connectedInterfaceName`, `liveInterfaceNames`), disconnect reasons and malformed keys: `VPNFlapTimerModelCheckTests` and `VPNStatusMonitorTests`.
 - The attempt numbers that decide which failures emit `vpn.store_failed`: every failure is modelled as emitting.
 - A Stop of DNS or tunnels alone (the model's Stops take down everything, or the proxy alone), so also the monitor stop of a later Stop of DNS alone after a Stop of the proxy alone, or after a kept Stop, a Stop during a Start, lifecycle-lane supersession, the DNS and tunnel members (only the time their starts take, as `HStartObservers`), intercept resolver files and their refresh retry in `settleResolverSwitchBaseline`, residue, config reloads and the resolver switch, launch recovery, and files left by a crash.

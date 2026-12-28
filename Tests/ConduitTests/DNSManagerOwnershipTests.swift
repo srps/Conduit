@@ -393,6 +393,116 @@ final class DNSManagerOwnershipTests: XCTestCase {
         return config
     }
 
+    func testUpgradeRetriesOnlyUnreadableInterceptionsAfterCleaningAReadableSibling() throws {
+        var config = makeInterceptConfig()
+        config.dnsInterceptRules += ["ready.example", "foreign.example", "missing.example"].map { DNSInterceptRule(pattern: "*.\($0)") }
+        let contents = "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)"
+        try writeResolverFile("cursor.sh", contents)
+        try writeResolverFile("ready.example", contents)
+        try writeResolverFile("foreign.example", "nameserver 192.0.2.1")
+        let path = journalDirectory.appendingPathComponent("cursor.sh").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        defer { XCTAssertNoThrow(try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)) }
+
+        let first = makeManager().recoverLegacyOwnership(
+            configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil
+        )
+        let event = LaunchRecovery.event(for: first, surface: .resolverFile)
+        XCTAssertEqual(event.event, "platform.launch_recovery_failed", "An incomplete scan must remain retryable after a sibling was removed (#445).")
+        XCTAssertTrue(event.detail?.contains("cursor.sh") == true, "Identify the resolver that could not be read (#445).")
+        XCTAssertEqual(removedDomains(), ["ready.example"], "Only a confirmed match authorizes removal (#445).")
+        XCTAssertFalse(journal.hasRecords(for: .resolverFile), "A pending inspection cannot authorize removal (#445).")
+        XCTAssertFalse(journal.knowsSurfaceIsIdle(.resolverFile), "Uninspected names still need recovery (#445).")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        // The user replaced a previously inspected file. A retry has no claim on it.
+        try writeResolverFile("foreign.example", contents)
+        let reopened = DNSManager(privilegeClient: recording, resolverDirectory: journalDirectory.path,
+                                  journal: PlatformStateJournal(fileURL: journal.fileURL))
+        let second = reopened.recoverLegacyOwnership(configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil)
+        guard case .adoptedLegacyFiles(let adoption) = second else { return XCTFail("Resume incomplete adoption on reopen (#445): \(second)") }
+        XCTAssertEqual(adoption.adopted, ["cursor.sh"])
+        XCTAssertTrue(adoption.removed)
+        XCTAssertEqual(removedDomains(), ["ready.example", "cursor.sh"], "Never rescan a previously judged name (#445).")
+        XCTAssertEqual(reopened.recoverLegacyOwnership(configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil),
+                       .nothingToDo(.alreadySettled))
+    }
+
+    func testManagedUpgradeRetainsReadableMatchesAndRetriesOnlyOutstandingInspectionsAtSwitchOff() throws {
+        var config = makeInterceptConfig()
+        config.dnsInterceptRules.append(DNSInterceptRule(pattern: "*.blocked.example"))
+        let contents = "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)"
+        try writeResolverFile("cursor.sh", contents)
+        try writeResolverFile("blocked.example", contents)
+        let path = journalDirectory.appendingPathComponent("blocked.example").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        defer { XCTAssertNoThrow(try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)) }
+        let first = makeManager().recoverLegacyOwnership(
+            configs: [config], configFilePredatesLaunch: true, resolversManaged: true, logger: nil
+        )
+        guard case .failed = first else { return XCTFail("Report an incomplete scan even when a sibling was adopted (#445).") }
+        XCTAssertEqual(journal.scopes(for: .resolverFile), ["cursor.sh"], "Retain the positive match without granting authority over the unreadable file (#445).")
+        let reopened = DNSManager(privilegeClient: recording, resolverDirectory: journalDirectory.path,
+                                  journal: PlatformStateJournal(fileURL: journal.fileURL))
+        XCTAssertThrowsError(try reopened.clearRecorded(configs: [config], logger: nil))
+        XCTAssertEqual(removedDomains(), ["cursor.sh"])
+        XCTAssertTrue(reopened.hasManagedState(), "The marker must survive removal of the last readable sibling (#445).")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        try reopened.clearRecorded(configs: [config], logger: nil)
+        XCTAssertEqual(removedDomains(), ["cursor.sh", "blocked.example"])
+        XCTAssertFalse(reopened.hasManagedState())
+    }
+
+    func testRestoringAccessAfterRemovingARuleDoesNotGiveThePendingNameOwnership() throws {
+        let config = makeInterceptConfig()
+        try writeResolverFile("cursor.sh", "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)")
+        try journal.recordResolverScan(adopted: [], pending: ["cursor.sh"])
+        let reopened = DNSManager(privilegeClient: recording, resolverDirectory: journalDirectory.path,
+                                  journal: PlatformStateJournal(fileURL: journal.fileURL))
+        let outcome = reopened.recoverLegacyOwnership(configs: [makeConfig()], configFilePredatesLaunch: true, resolversManaged: false, logger: nil)
+        guard case .adoptedLegacyFiles(let scan) = outcome else { return XCTFail("Recheck the file after the rule was removed (#445).") }
+        XCTAssertEqual(scan.unjudged, ["cursor.sh"], "A pending name alone cannot identify our old intercept file (#445).")
+        XCTAssertTrue(removedDomains().isEmpty)
+        XCTAssertFalse(reopened.hasManagedState())
+    }
+
+    func testUnwritableJournalCannotSettleAnUpgradeScanInMemory() throws {
+        let config = makeInterceptConfig()
+        try writeResolverFile("cursor.sh", "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)")
+        journal.recordPrior(surface: .systemProxy, scope: "Wi-Fi", value: nil)
+        func launch() -> LaunchRecoveryOutcome {
+            makeManager().recoverLegacyOwnership(configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journalDirectory.path)
+        defer { XCTAssertNoThrow(try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journalDirectory.path)) }
+        guard case .failed = launch() else { return XCTFail("Report the failed adoption write so the scan can retry (#445).") }
+        XCTAssertTrue(removedDomains().isEmpty, "Save the scan before clearing a match (#445).")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journalDirectory.path)
+        guard case .adoptedLegacyFiles = launch() else { return XCTFail("Retry after journal writes are restored (#445).") }
+        XCTAssertEqual(removedDomains(), ["cursor.sh"])
+    }
+
+    func testDirectoryDenialCannotSettleAnEmptyUpgradeScan() throws {
+        let config = makeInterceptConfig()
+        let root = journalDirectory.appendingPathComponent("resolvers")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        try "nameserver 127.0.0.1\nport \(config.dnsForwarderPort)".write(
+            to: root.appendingPathComponent("cursor.sh"), atomically: true, encoding: .utf8
+        )
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path)
+        defer { XCTAssertNoThrow(try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)) }
+        func launch() -> LaunchRecoveryOutcome {
+            DNSManager(privilegeClient: recording, resolverDirectory: root.path, journal: PlatformStateJournal(fileURL: journal.fileURL))
+                .recoverLegacyOwnership(configs: [config], configFilePredatesLaunch: true, resolversManaged: false, logger: nil)
+        }
+        guard case .failed = launch() else { return XCTFail("Directory denial is not a confirmed absence (#445).") }
+        XCTAssertTrue(removedDomains().isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+        guard case .adoptedLegacyFiles(let adoption) = launch() else { return XCTFail("Retry after traversal is restored (#445).") }
+        XCTAssertTrue(adoption.removed)
+        XCTAssertEqual(removedDomains(), ["cursor.sh"])
+    }
+
     /// An install upgraded from a release without per-domain records has a
     /// readable journal that has never seen this surface, files that release
     /// wrote, and — because turning the switch off did not remove them — a

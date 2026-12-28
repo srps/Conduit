@@ -25,7 +25,8 @@ package enum PlatformSurface: String, Codable, Sendable, CaseIterable {
     /// Scope: variable name. Keys: `value`.
     case launchdEnvironment
 
-    /// Scope: resolver domain. Keys: `contents` (the whole file as written).
+    /// Scope: owned resolver domain. An existing file has a resolverIdentity prior.
+    /// Pending legacy inspections live only on the marker and never authorize removal.
     case resolverFile
 }
 
@@ -50,6 +51,8 @@ package struct PlatformStateRecord: Codable, Equatable, Sendable {
     package var locationID: String? = nil
     package var serviceID: String? = nil
     package var appliedValue: [String: String]? = nil
+    /// Only on the resolver marker. A subset of the configured entry and intercept names at upgrade (#445).
+    var pendingResolverDomains: [String]? = nil
 }
 
 /// Remembers what the machine looked like before Conduit changed it, so
@@ -142,6 +145,7 @@ package final class PlatformStateJournal: @unchecked Sendable {
     /// caller clears unconditionally rather than risk stranding.
     package func knowsSurfaceIsIdle(_ surface: PlatformSurface) -> Bool {
         guard fileState != .unreadable else { return false }
+        if surface == .resolverFile && pendingResolverDomains != nil { return false }
         return !isMarkedApplied(surface: surface) && !hasRecords(for: surface)
     }
 
@@ -289,6 +293,39 @@ package final class PlatformStateJournal: @unchecked Sendable {
         setOwnership(surface: surface, ownership: nil, now: now)
     }
 
+    var pendingResolverDomains: [String]? {
+        locked {
+            loadLocked().first { $0.surface == .resolverFile && $0.scope == Self.appliedMarkerScope }?.pendingResolverDomains
+        }
+    }
+
+    /// Commit the positive matches and the still-unread names together. A crash between separate writes
+    /// would leave real scopes that look like a completed one-time scan. The marker is excluded from scopes.
+    func recordResolverScan(adopted: [String], pending: [String]) throws {
+        try locked {
+            var records = loadLocked()
+            let committed = records
+            records.removeAll { $0.surface == .resolverFile && $0.scope == Self.appliedMarkerScope }
+            let known = Set(records.lazy.filter { $0.surface == .resolverFile }.map(\.scope))
+            for domain in adopted where !known.contains(domain) {
+                records.append(PlatformStateRecord(surface: .resolverFile, scope: domain, priorValue: nil, recordedAt: .now))
+            }
+            if !pending.isEmpty {
+                records.append(PlatformStateRecord(surface: .resolverFile, scope: Self.appliedMarkerScope, priorValue: nil,
+                                                   recordedAt: .now, pendingResolverDomains: pending.sorted()))
+            } else if known.isEmpty && adopted.isEmpty {
+                records.append(PlatformStateRecord(surface: .resolverFile, scope: Self.appliedMarkerScope,
+                                                   priorValue: [Self.ownershipKey: Self.releasedOwnership], recordedAt: .now))
+            }
+            // A corrupt journal deliberately keeps the switch-off fallback in memory (#431).
+            // A readable journal must be able to resume the same scan after a restart (#445).
+            if !saveLocked(records, operation: .recordPrior, surface: .resolverFile), fileStateBox != .unreadable {
+                loaded = committed
+                throw NetworkSettingsError.persistenceFailed
+            }
+        }
+    }
+
     /// Records that teardown ran and put the prior values back.
     ///
     /// Unlike the prior values, which are dropped once restored, this outlives
@@ -337,6 +374,7 @@ package final class PlatformStateJournal: @unchecked Sendable {
             }) else {
                 return .unknown
             }
+            if surface == .resolverFile && marker.pendingResolverDomains != nil { return .unknown }
             // A marker written before this key existed carries no payload and meant
             // exactly "applied", so that is what it keeps meaning.
             return marker.priorValue?[Self.ownershipKey] == Self.releasedOwnership ? .released : .applied

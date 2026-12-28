@@ -234,6 +234,40 @@ final class SplitDNSEntryFileRepairTests: XCTestCase {
         XCTAssertEqual(events.last?.detail, "operation=remove source=vpn_transition failed=true newer=1")
     }
 
+    func testDeniedResidueInspectionKeepsTheFailedRemovalUntilAnActualRetry() throws {
+        let config = makeConfig()
+        let log = RuntimeEventLog()
+        manager = DNSManager(privilegeClient: machine, resolverDirectory: machine.resolverDirectory.path, journal: journal,
+                             eventSink: { log.append($0) })
+        try manager.applyEntryFiles(config: config, logger: nil)
+        machine.privilege.failingDomains = ["corp.example"]
+        var repair = SplitDNSEntryFileRepair()
+        let down = gate(.disconnected(reason: .networkLost))
+        let failure = try XCTUnwrap(down.reconcileEntryFiles(config: config, dnsManager: manager, logger: DiscardingLogSink(), runtimeStarted: true))
+        repair.record(failure, source: .vpnTransition, report: report)
+        var edited = config
+        edited.dnsEntries = []
+        let root = machine.resolverDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root)
+        defer { XCTAssertNoThrow(try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root)) }
+        XCTAssertFalse(manager.isCleared(config: edited), "A failed traversal cannot establish a clean resolver directory (#445).")
+        try manager.clearEntryFiles(config: edited, logger: nil)
+        let observed = SplitDNSEntryFileRepair.Observation.after(.succeeded(.remove), config: edited, dnsManager: manager)
+        repair.record(observed.outcome, source: .vpnTransition, residue: observed.residue, report: report)
+        XCTAssertNotNil(repair.pending, "An empty sweep cannot cancel the failed removal when inspection failed (#445).")
+        XCTAssertFalse(names().contains("platform.split_dns_repaired"))
+        XCTAssertTrue(log.events.contains { $0.event == "platform.resolver_inspection_failed" && $0.detail?.contains("corp.example") == true },
+                      "A failed inspection needs a reason and a domain so an operator can restore access (#445).")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root)
+        XCTAssertNotNil(machine.resolverFile(for: "corp.example"))
+        machine.privilege.failingDomains = []
+        retry(&repair, gate: down, config: edited)
+        XCTAssertNil(repair.pending)
+        XCTAssertNil(machine.resolverFile(for: "corp.example"))
+        XCTAssertFalse(journal.hasRecords(for: .resolverFile))
+        XCTAssertEqual(names().filter { $0 == "platform.split_dns_repaired" }.count, 1)
+    }
+
     /// Codex review: a deleted entry's file is swept only by a retry, so a
     /// success elsewhere must not settle the repair while it is on disk.
     func testASuccessThatLeavesAnUnconfiguredRecordedFileDoesNotSettle() throws {
