@@ -1,18 +1,53 @@
 // SPDX-License-Identifier: Apache-2.0
-// Pure-helper tests for `LogView.filter`. The view's body wires this through
-// a `@State` cache (`filteredEntries`) updated only on input-changed events
-// — `searchText`, `selectedCategories`, `minimumLevel`, and
-// `logStore.entries.count`. The cache invariant ("recompute only on
-// input change") isn't directly testable without a SwiftUI host, but the
-// filter logic itself is pure — these tests pin down the level / category /
-// substring contract that `recomputeFilter()` runs against the cached state.
-
+import Combine
+import Foundation
 import XCTest
 @testable import ProxyKernel
 @testable import Conduit
 
 @MainActor
-final class LogViewFilterCacheTests: XCTestCase {
+final class LogViewFilterTests: XCTestCase {
+    func testOneOpenViewFollowsSameCountBatchesAndClear() {
+        let store = AppLogStore(destinationGuard: UncheckedRecordFileDestination(), eventLog: RuntimeEventLog())
+        store.minBufferedLevel = .info
+        let view = LogView(logStore: store)
+        var changes = 0
+        let observation = store.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        var next = 0
+        for size in [2_000, 257, 257, 2_000] {
+            // Hold main while the producer fills the hand-off. The last line
+            // on main appends the batch and itself in one published mutation.
+            changes = 0
+            let batch = next..<(next + size)
+            let ready = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                for index in batch.dropLast() { store.log(.info, "row \(index)") }
+                ready.signal()
+            }
+            guard ready.wait(timeout: .now() + 5) == .success else {
+                return XCTFail("the log producer stalled before publishing batch \(batch) (#478)")
+            }
+            next = batch.upperBound
+            store.log(.info, "row \(next - 1)")
+            XCTAssertEqual(changes, 1, "publish batch \(batch) once, including a same-size trim (#478)")
+            XCTAssertEqual(store.entries.count, 2_000)
+            let rows = view.filteredEntries
+            XCTAssertEqual(rows.first?.message, "row \(next - 1)", "the newest row is missing after batch \(batch) (#478)")
+            XCTAssertEqual(rows.last?.message, "row \(next - 2_000)", "evicted history is still visible after batch \(batch) (#478)")
+            XCTAssertTrue(rows.elementsEqual(store.entries.reversed()), "visible rows must match current history (#478)")
+            let copied = AppLogStore.formattedText(for: rows)
+            let expected = store.entries.reversed().map { $0.formatted() }.joined(separator: "\n")
+            XCTAssertTrue(copied == expected, "Copy Filtered must use the visible rows in newest-first order (#478)")
+        }
+        changes = 0
+        store.clearEntries()
+        XCTAssertEqual(changes, 1, "clearing history must invalidate the view (#478)")
+        XCTAssertTrue(view.filteredEntries.isEmpty)
+        XCTAssertTrue(AppLogStore.formattedText(for: view.filteredEntries).isEmpty)
+    }
+
 
     // MARK: - Reversal
 
@@ -128,15 +163,11 @@ final class LogViewFilterCacheTests: XCTestCase {
         // Drop debug (level), drop proxy (category), keep "kerberos failed",
         // drop "ntlm fallback" (no kerberos substring).
         XCTAssertEqual(result.map(\.message), ["kerberos failed"])
+        XCTAssertEqual(AppLogStore.formattedText(for: result), entries[1].formatted(),
+                       "Copy Filtered must omit the excluded levels, categories and messages (#478)")
     }
 
-    // MARK: - Performance characteristic (smoke check)
-
-    /// Pin the assumption that the filter is O(N): a 2000-entry input runs
-    /// in well under 50ms on the dev machine. Mostly a regression guard so
-    /// nobody accidentally introduces an O(N²) substring search inside the
-    /// filter loop and degrades the cached-recompute path.
-    func testFilterScalesLinearlyWith2000Entries() {
+    func testFullHistorySearchStaysWithinTheSmokeTestBudget() {
         let entries: [LogEntry] = (0..<2000).map {
             LogEntry(
                 level: .info,
@@ -152,9 +183,9 @@ final class LogViewFilterCacheTests: XCTestCase {
             minimumLevel: .debug,
             search: "kerberos"
         )
-        let elapsed = Date().timeIntervalSince(start)
-
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "Filtering the full log history must remain interactive (#478).")
         XCTAssertEqual(result.count, 2000, "Every entry contains 'kerberos'.")
-        XCTAssertLessThan(elapsed, 0.5, "2000-entry filter should be well under 500ms.")
+        XCTAssertEqual(result.first?.id, entries.last?.id)
+        XCTAssertEqual(result.last?.id, entries.first?.id)
     }
 }

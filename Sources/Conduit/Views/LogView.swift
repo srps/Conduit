@@ -10,22 +10,8 @@ struct LogView: View {
     @State private var selectedCategories: Set<LogCategory> = Set(LogCategory.allCases)
     @State private var minimumLevel: LogLevel = .debug
 
-    // Cached filter result. Filtering 2000 ring-buffer entries 3× per body
-    // refresh (header counter + Copy Filtered button + List) was the dominant
-    // cost when LogView was open during burst log activity. We recompute only
-    // when an input changes:
-    //   - filter inputs: searchText, selectedCategories, minimumLevel
-    //   - source: logStore.entries.count (a proxy for "new entry appended")
-    //
-    // Caveat: if the ring buffer rolls over (entries.count stays at maxEntries
-    // but contents change), the cache stays one render stale until the next
-    // input change. Acceptable for a logs UI: the visible diff is at most one
-    // entry per render after rollover, and the next user filter interaction
-    // recomputes. Tracked by `LogViewFilterCacheTests`.
-    @State private var filteredEntries: [LogEntry] = []
-
-    private func recomputeFilter() {
-        filteredEntries = LogView.filter(
+    var filteredEntries: [LogEntry] {
+        Self.filter(
             entries: logStore.entries,
             categories: selectedCategories,
             minimumLevel: minimumLevel,
@@ -33,11 +19,6 @@ struct LogView: View {
         )
     }
 
-    /// Pure filter helper. Extracted from `recomputeFilter` so the filter
-    /// rules (level / category / case-insensitive substring) are testable
-    /// without standing up a SwiftUI view tree. Reverses the input so the
-    /// most-recent entries appear at the top of the list (matches the
-    /// existing display contract).
     static func filter(
         entries: [LogEntry],
         categories: Set<LogCategory>,
@@ -56,22 +37,23 @@ struct LogView: View {
     }
 
     var body: some View {
+        // A whole batch can replace history without changing its count (#478).
+        // Filter once per render so the counter, copy action and list agree.
+        let rows = filteredEntries
         VStack(alignment: .leading, spacing: 0) {
-            filterBar
+            filterBar(filteredEntries: rows)
             Divider()
-            logList
+            List(rows) { entry in
+                logRow(entry)
+            }
+            .listStyle(.plain)
         }
         .frame(minWidth: 520, minHeight: 380)
-        .onAppear { recomputeFilter() }
-        .onChange(of: searchText) { _, _ in recomputeFilter() }
-        .onChange(of: selectedCategories) { _, _ in recomputeFilter() }
-        .onChange(of: minimumLevel) { _, _ in recomputeFilter() }
-        .onChange(of: logStore.entries.count) { _, _ in recomputeFilter() }
     }
 
     // MARK: - Filters
 
-    private var filterBar: some View {
+    private func filterBar(filteredEntries: [LogEntry]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -167,13 +149,6 @@ struct LogView: View {
 
     // MARK: - Log List
 
-    private var logList: some View {
-        List(filteredEntries) { entry in
-            logRow(entry)
-        }
-        .listStyle(.plain)
-    }
-
     private func logRow(_ entry: LogEntry) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -221,8 +196,7 @@ struct LogView: View {
 
     private func copyButton(title: String, entries: [LogEntry]) -> some View {
         Button {
-            let text = entries.map { $0.formatted() }.joined(separator: "\n")
-            copyToClipboard(text)
+            copyToClipboard(AppLogStore.formattedText(for: entries))
         } label: {
             Label(title, systemImage: "doc.on.doc")
         }

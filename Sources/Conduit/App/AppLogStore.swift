@@ -344,6 +344,10 @@ package final class AppLogStore: ObservableObject, LogSink {
     }
 
     package func exportDiagnosticLog() -> String {
+        Self.formattedText(for: entries)
+    }
+
+    static func formattedText(for entries: [LogEntry]) -> String {
         entries.map { $0.formatted() }.joined(separator: "\n")
     }
 
