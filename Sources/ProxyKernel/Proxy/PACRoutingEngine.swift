@@ -133,8 +133,8 @@ package final class PACRoutingEngine: @unchecked Sendable {
     package static let pendingWaiterLimit = 256
     /// Evaluations that may be queued on the serial evaluator at once, across
     /// all keys. A stalled script otherwise lets a stream of unique URLs queue
-    /// closures without bound — each times out for its caller but stays on
-    /// the queue. Past the limit a request is answered without routes.
+    /// closures without bound. A timed-out job keeps its slot until the
+    /// queue skips it or its running script returns (#438).
     private let queuedEvaluationLimit: Int
     private var queuedEvaluations = 0
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
@@ -423,13 +423,15 @@ package final class PACRoutingEngine: @unchecked Sendable {
     private func compile(_ pacScript: String) throws -> any PacScriptEvaluating {
         let resolver = self.resolver
         let timeout = evalTimeoutSeconds
+        let deadline = DispatchTime.now() + timeout
         nonisolated(unsafe) var result: Result<any PacScriptEvaluating, Error>?
         let semaphore = DispatchSemaphore(value: 0)
         jsQueue.async {
+            guard DispatchTime.now() < deadline else { return }
             result = Result { try resolver.makeEvaluator(pacScript: pacScript) }
             semaphore.signal()
         }
-        if semaphore.wait(timeout: .now() + timeout) == .timedOut {
+        if semaphore.wait(timeout: deadline) == .timedOut {
             throw PACResolverError.evaluationFailed("PAC script evaluation timed out after \(Int(timeout))s")
         }
         return try result!.get()
@@ -525,6 +527,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
         let evalTimeout: DispatchTime = .now() + 2.0
         let semaphore = DispatchSemaphore(value: 0)
         jsQueue.async {
+            guard DispatchTime.now() < evalTimeout else { return }
             let start = now()
             result = Result { try evaluator.resolveProxyChain(for: requestURL) }
             elapsed = now().timeIntervalSince(start)
@@ -746,6 +749,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
     private func startEvaluation(_ job: EvaluationJob, leader: EventLoopPromise<PACDecision>?) {
         let completion = PACRouteEvaluationCompletion()
         let timeout = evalTimeoutSeconds
+        let deadline = DispatchTime.now() + timeout
         let now = self.now
         let host = job.host
 
@@ -764,7 +768,21 @@ package final class PACRoutingEngine: @unchecked Sendable {
             }
         }
 
+        let timeOut: @Sendable () -> Void = {
+            completion.complete {
+                self.logger?.log(.warning, "PAC evaluation timed out (\(Int(timeout))s) for \(host)", category: .pac)
+                finish(.noUsableAnswer(.timeout, rejected: []), nil)
+            }
+        }
+
         jsQueue.async {
+            // The timer may have settled the callers, or its delivery may
+            // itself be late. Neither case should delay a fresh PAC compile.
+            guard completion.canStart(before: deadline) else {
+                self.lock.withLock { self.queuedEvaluations -= 1 }
+                timeOut()
+                return
+            }
             let start = now()
             let result = Result { try job.evaluator.resolveProxyChain(for: job.requestURL) }
             let elapsed = now().timeIntervalSince(start)
@@ -796,12 +814,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
             }
         }
 
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) {
-            completion.complete {
-                self.logger?.log(.warning, "PAC evaluation timed out (\(Int(timeout))s) for \(host)", category: .pac)
-                finish(.noUsableAnswer(.timeout, rejected: []), nil)
-            }
-        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: timeOut)
     }
 
     /// A background re-evaluation that nobody waited for has finished
@@ -950,8 +963,8 @@ package final class PACRoutingEngine: @unchecked Sendable {
         return outcome
     }
 
-    /// Evaluations running or queued, one per cache key and generation
-    /// (tests and pm-sim wait on it to reach zero).
+    /// Evaluations awaiting a decision, one per cache key and generation.
+    /// Timed-out work can still occupy a physical slot on the queue.
     package func pendingEvaluationCount() -> Int {
         lock.withLock { pendingEvaluations.count }
     }
@@ -1081,6 +1094,10 @@ private final class PACRefreshOperation: @unchecked Sendable {
 private final class PACRouteEvaluationCompletion: @unchecked Sendable {
     private let lock = NSLock()
     private var completed = false
+
+    func canStart(before deadline: DispatchTime) -> Bool {
+        lock.withLock { !completed && DispatchTime.now() < deadline }
+    }
 
     func complete(_ body: () -> Void) {
         let shouldRun = lock.withLock { () -> Bool in

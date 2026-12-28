@@ -409,30 +409,76 @@ final class PACRoutingEngineTests: XCTestCase {
         XCTAssertEqual(routes, .routes(PACChain(routes: [.direct])))
     }
 
-    func testRouteChainFutureTimesOutWhenEvaluatorQueueIsBlocked() async throws {
+    func testTimedOutEvaluationsHoldTheirSlotsUntilDrainedButDoNotRun() async throws {
         var config = ProxyConfig.testFixture()
         config.pacURL = "http://example.com/proxy.pac"
         config.pacRoutingEnabled = true
-
+        let gate = GatedPacScriptEvaluator()
+        defer {
+            gate.release.signal()
+            gate.release.signal()
+        }
         let engine = PACRoutingEngine(
-            configProvider: { config },
-            resolver: StaticPacEvaluator(scriptEvaluator: SlowPacScriptEvaluator(delay: 2.0)),
-            refreshInterval: 300,
-            evalTimeoutSeconds: 0.1,
-            pacLoader: { _ in "function FindProxyForURL(url, host) { return \"DIRECT\"; }" }
+            configProvider: { config }, resolver: StaticPacEvaluator(scriptEvaluator: gate),
+            evalTimeoutSeconds: 0.25, queuedEvaluationLimit: 2
         )
         try await engine.refresh(force: true)
 
-        let eventLoop = MultiThreadedEventLoopGroup.singleton.next()
-        let start = Date()
-        let routes = try await engine.decisionFuture(
-            for: "https://blocked.example/resource",
-            host: "blocked.example",
-            on: eventLoop
-        ).get()
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        func request(_ key: String) -> EventLoopFuture<PACDecision> {
+            engine.decisionFuture(for: "https://blocked.example/\(key)", host: "blocked.example", on: loop)
+        }
+        let running = request("running")
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        let queued = request("queued")
+        let joined = request("queued")
+        let answers = try await EventLoopFuture.whenAllSucceed([running, queued, joined], on: loop).get()
+        XCTAssertEqual(answers, Array(repeating: .noUsableAnswer(.timeout, rejected: []), count: 3),
+                       "the running request, queued request and its waiter must all time out behind the gate (#438)")
+        XCTAssertEqual(engine.pendingEvaluationCount(), 0)
+        let full = try await request("extra").get()
+        XCTAssertEqual(full, .noUsableAnswer(.refused, rejected: []), "timeout must not free a physical slot (#438)")
 
-        XCTAssertEqual(routes, .noUsableAnswer(.timeout, rejected: []), "Timed-out PAC evaluations should fail closed to the default route chain")
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0, "Timeout must not wait for the blocked evaluator queue")
+        // A refresh compiles on the same queue. Only the running call gets a permit.
+        gate.release.signal()
+        try await engine.refresh(force: true)
+        XCTAssertNil(engine.backoffRemaining())
+        XCTAssertEqual(gate.entered.wait(timeout: .now()), .timedOut, "the expired job must never reach the resolver (#438)")
+        gate.answer.withLockedValue { $0 = "DIRECT" }
+        let retry = request("running")
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success, "the retry must reach the resolver (#438)")
+        let second = request("queued")
+        let beyondLimit = try await request("extra").get()
+        XCTAssertEqual(beyondLimit, .noUsableAnswer(.refused, rejected: []), "each drained slot returns once (#438)")
+        gate.release.signal()
+        gate.release.signal()
+        let fresh = try await EventLoopFuture.whenAllSucceed([retry, second], on: loop).get()
+        XCTAssertEqual(fresh.map(\.routes), [[.direct], [.direct]], "both slots must work and neither may serve a late answer (#438)")
+    }
+
+    func testARefreshThatExpiredInTheQueueDoesNotCompileAfterRecovery() async throws {
+        var config = ProxyConfig.testFixture()
+        config.pacURL = "http://example.com/proxy.pac"
+        config.pacRoutingEnabled = true
+        let gate = GatedPacScriptEvaluator()
+        defer { gate.release.signal() }
+        let resolver = StaticPacEvaluator(scriptEvaluator: gate)
+        let engine = PACRoutingEngine(configProvider: { config }, resolver: resolver, evalTimeoutSeconds: 0.25)
+        try await engine.refresh(force: true)
+        let held = engine.decisionFuture(for: "https://held.example/", host: "held.example",
+                                         on: MultiThreadedEventLoopGroup.singleton.next())
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        do {
+            try await engine.refresh(force: true)
+            XCTFail("the refresh behind a held resolver must time out (#438)")
+        } catch PACResolverError.evaluationFailed {
+            XCTAssertNotNil(engine.backoffRemaining())
+        }
+        gate.release.signal()
+        _ = try await held.get()
+        try await engine.refresh(force: true)
+        XCTAssertEqual(resolver.compilations.withLockedValue { $0 }, 2, "compile only the initial and recovery scripts (#438)")
+        XCTAssertNil(engine.backoffRemaining())
     }
 
     func testConcurrentFuturesForOneKeyShareASingleEvaluation() async throws {
@@ -649,6 +695,7 @@ private enum LoaderError: Error {
 
 private final class StaticPacEvaluator: PacEvaluator, @unchecked Sendable {
     private let scriptEvaluator: any PacScriptEvaluating
+    let compilations = NIOLockedValueBox(0)
 
     init(scriptEvaluator: any PacScriptEvaluating) {
         self.scriptEvaluator = scriptEvaluator
@@ -659,7 +706,8 @@ private final class StaticPacEvaluator: PacEvaluator, @unchecked Sendable {
     }
 
     func makeEvaluator(pacScript _: String) throws -> any PacScriptEvaluating {
-        scriptEvaluator
+        compilations.withLockedValue { $0 += 1 }
+        return scriptEvaluator
     }
 
     func routeChain(for entries: [String]) -> PACChain {
@@ -671,11 +719,15 @@ private final class StaticPacEvaluator: PacEvaluator, @unchecked Sendable {
 private final class GatedPacScriptEvaluator: PacScriptEvaluating, @unchecked Sendable {
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
+    let answer = NIOLockedValueBox("PROXY old.proxy.example.com:8080")
 
     func resolveProxyChain(for _: URL) throws -> [String] {
+        let result = answer.withLockedValue { $0 }
         entered.signal()
-        _ = release.wait(timeout: .now() + 5)
-        return ["PROXY old.proxy.example.com:8080"]
+        guard release.wait(timeout: .now() + 5) == .success else {
+            throw PACResolverError.evaluationFailed("the test did not release its gated PAC evaluation")
+        }
+        return [result]
     }
 }
 
