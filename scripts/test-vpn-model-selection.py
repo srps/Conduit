@@ -168,6 +168,18 @@ class ShardTests(Case):
         self.assertIn("ov-no-per-query-failover", rest)
         self.assertFalse({"override-liveness", "override-helper-faults"} & set(rest))
 
+    def test_large_searches_move_with_their_mutants_only_at_full_bounds(self):
+        for spec, shard, cases in (
+                ("detection", "helper-liveness", ["liveness-helper-outage", "retry-skips-unknown"]),
+                ("override", "relay-safety", ["override-safety-relay"])):
+            with self.subTest(shard=shard):
+                self.assertExits(check.select, spec=spec, shard=shard, mutants=True)
+                default = names(check.select(spec=spec, shard="rest", mutants=True))
+                self.assertTrue(set(cases) <= set(default), default)
+                self.assertEqual(names(check.select(spec=spec, shard=shard, full_specs={spec}, mutants=True)),
+                                 cases, "Move the long search and its linked mutants together so the full "
+                                 "reference can check them independently (decision 0071).")
+
     def test_every_mutant_is_kept(self):
         full = frozenset(check.SPECS)
         self.assertEqual(sorted(names(check.select(full_specs=full, mutants=True))[len(check.CHECKS):]),

@@ -225,8 +225,8 @@ jobs:
   vpn-model-shard:
     # The TLA+ model of the VPN detection chain (formal/vpn-detection, skill
     # vpn-detection-model), one job per shard, checked with tlx:
-    # safety-orchestrator and its mutants beside the rest, and in the full
-    # tier the combined-outage liveness check on its own. `vpn-model
+    # safety-orchestrator and its mutants beside the rest, with separate
+    # full-tier jobs for the expensive helper outage checks. `vpn-model
     # (detection)` gathers them. Pull requests and pushes check the default
     # tier; the nightly and manual runs, and the release workflow on a tag,
     # check the full tier.
@@ -348,11 +348,8 @@ jobs:
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.reference-matrix) }}
     name: vpn-model reference (${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    # TLC sets the time: about 10 minutes for the default tier's slowest
-    # shard on a 4-core runner. In the full tier (override, helper-faults)
-    # is the slowest, TLC about 80 minutes, then (override, liveness) about
-    # 45 and (detection, rest) about 60; one runner can be 1.5 times slower
-    # than another.
+    # Keep headroom for slower runners. The full tier splits the expensive
+    # helper outage and relay searches out of the default shards (0071).
     timeout-minutes: 240
     permissions:
       contents: read

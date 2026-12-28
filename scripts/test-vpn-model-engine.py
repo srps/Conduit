@@ -362,6 +362,46 @@ class RunTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "unable to measure physical memory.*decision 0057"):
                 check.preflight("combined", check.Budget(memory_gib=12))
 
+    def test_combined_cleanup_uses_spill_filesystem_and_leaves_room_for_tools(self):
+        budget = check.CHECK_NAMED["liveness-restart-helper-store-outage"].budget
+        threshold = (budget.disk_gib + 1) * 2**30
+        with mock.patch.object(check.shutil, "disk_usage") as usage:
+            usage.return_value.free = threshold - 1
+            self.assertFalse(check.combined_disk_ready(), "Leave one GiB for installing the tools before "
+                             "the combined preflight checks the actual spill budget (decision 0071).")
+            usage.assert_called_once_with(check.HERE)
+            check.OUT.mkdir()
+            usage.return_value.free = threshold
+            self.assertTrue(check.combined_disk_ready(), "Skip costly SDK removal when the combined search "
+                            "and its tools already fit (decision 0071).")
+            usage.assert_called_with(check.OUT)
+            usage.side_effect = OSError("no disk reading")
+            with self.assertRaisesRegex(OSError, "no disk reading"):
+                check.combined_disk_ready()
+
+    def test_disk_script_only_requests_cleanup_for_a_low_space_linux_runner(self):
+        # Exercise the actual shell guard in a fixture with no destructive command.
+        script = CHECK_PY.parents[2] / "scripts/free-runner-disk.sh"
+        guarded, separator, _ = script.read_text().partition("\nsudo rm ")
+        self.assertTrue(separator, "Adapt this fixture to the SDK removal in free-runner-disk.sh so the "
+                        "decision 0071 cleanup test can never remove real SDKs.")
+        (self.tmp / "formal/vpn-detection").mkdir(parents=True)
+        candidate = self.tmp / "scripts/free-runner-disk.sh"
+        candidate.parent.mkdir()
+        candidate.write_text(guarded + "\necho removing-sdks\n")
+        for actions, system, decision, code, cleanup in (
+                ("false", "Linux", "clean", 2, False), ("true", "Darwin", "clean", 2, False),
+                ("true", "Linux", "skip", 0, False), ("true", "Linux", "clean", 0, True),
+                ("true", "Linux", "unexpected", 1, False), ("true", "Linux", None, 3, False)):
+            with self.subTest(actions=actions, system=system, decision=decision):
+                stand_in(self.tmp / "bin/uname", system, 0)
+                stand_in(self.tmp / "bin/python3", decision or "", 0 if decision else 3)
+                env = dict(os.environ, GITHUB_ACTIONS=actions, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}")
+                result = subprocess.run(["bash", str(candidate)], env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual("removing-sdks" in result.stdout, cleanup, "Only an explicit low-space result "
+                                 "on a GitHub Linux runner may trigger SDK removal (decision 0071).")
+
     def test_budget_too_large_for_the_machine_stops_first(self):
         with self.assertRaises(SystemExit) as raised:
             self.verify(tlx=(PASS, 0), budget=check.Budget(memory_gib=10**6))

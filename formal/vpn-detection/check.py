@@ -102,12 +102,13 @@ class Spec:
 
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
+# At full bounds the helper liveness and relay safety searches each warrant a runner.
 # `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", list(COVERAGE["detection"]), MODEL, {"GatewayUnderManagedDomain": "TRUE"},
-                 shards=("rest", "orchestrator"), full_shards=("combined",))
+                 shards=("rest", "orchestrator"), full_shards=("helper-liveness", "combined"))
 # TLC's full tier of liveness and helper-faults is most of the override's time; each runs beside the rest.
 OVERRIDE = Spec("override", "VPNDNSOverride", list(COVERAGE["override"]), OVERRIDE_MODEL, {},
-                shards=("rest", "liveness", "helper-faults"))
+                shards=("rest", "liveness", "helper-faults"), full_shards=("relay-safety",))
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
 SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPublishedAfterStop",
@@ -158,16 +159,20 @@ BOTH_ENGINES = ("tlx", "tlc")
 
 class Check:
     def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None,
-                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None):
+                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None, full_shard=None):
         self.name, self.bounds = name, bounds  # None: a `--full` check only
         self.full = full or bounds  # the bounds `--full` runs
         self.invariants, self.properties = list(invariants), list(properties)
         self.spec = spec
         self.shard = shard or spec.shards[0]
+        self.full_shard = full_shard or self.shard
         self.budget = budget
         # The engines that can finish it. TLC skips a tlx-only check and says why, so a run with
         # TLC alone checks what it always did and a run with both compares what both can finish.
         self.engines, self.why_tlx_only = engines, why_tlx_only
+
+    def shard_for(self, full):
+        return self.full_shard if full else self.shard
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this check."""
@@ -199,7 +204,7 @@ CHECKS = [
     # By default one Start and no store outage. `--full` adds the store outage: the repair must
     # then remove the files while the proxy runs and the gate stays .unknown.
     Check("liveness-helper-outage", dict(HELPER, MaxStarts=1, MaxStoreBreaks=0), invariants=["TypeOK"],
-          properties=LIVENESS, full=dict(HELPER, MaxStarts=1)),
+          properties=LIVENESS, full=dict(HELPER, MaxStarts=1), full_shard="helper-liveness"),
     # Two Starts with the helper outage and no store outage: after a Stop of the proxy alone the
     # monitor runs on, so a report landing while the next Start applies queues a correction,
     # which can fail while the helper is down. `--full` only; the next check adds the store outage.
@@ -241,7 +246,7 @@ CHECKS += [
     Check("override-safety-process", OVERRIDE_PROCESS, invariants=OVERRIDE_SAFETY,
           full=dict(OVERRIDE_PROCESS, MaxVersions=3, MaxConfigdRestarts=1), spec=OVERRIDE),
     Check("override-safety-relay", OVERRIDE_RELAY, invariants=OVERRIDE_SAFETY,
-          full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE),
+          full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE, full_shard="relay-safety"),
     Check("override-liveness", OVERRIDE_LIVE, invariants=["TypeOK"], properties=OVERRIDE_LIVENESS,
           full=dict(OVERRIDE_LIVE, MaxGateFlaps=1, MaxLostReplies=1), spec=OVERRIDE, shard="liveness"),
     Check("override-helper-faults", OVERRIDE_HELPER_FAULTS, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
@@ -267,7 +272,9 @@ class Mutant:
         # `check`: the check that catches it, at that check's bounds in each tier (`bounds_for`).
         self.check = check
         self.bounds = bounds or (LIVENESS_BOUNDS if live else SAFETY_BOUNDS)
-        self.shard = CHECK_NAMED[check].shard if check else spec.shards[0]
+
+    def shard_for(self, full):
+        return CHECK_NAMED[self.check].shard_for(full) if self.check else self.spec.shards[0]
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this mutant."""
@@ -667,6 +674,14 @@ def physical_memory_gib():
     return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
 
 
+def combined_disk_ready():
+    """Before installing the tools, reserve one extra GiB for downloads and extraction.
+    The normal preflight still checks the actual space and memory just before launch."""
+    checks, _ = selects(DETECTION, "combined", full=True)
+    needed = max(c.budget.disk_gib for c in checks) + 1
+    return shutil.disk_usage(OUT if OUT.exists() else HERE).free >= needed * 2**30
+
+
 def preflight(name, budget):
     """Exit when this machine cannot give a tlx run the memory and disk its budget asks for."""
     try:
@@ -889,7 +904,7 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
 
     def wanted(item):
         return ((only is None or only == item.name) and (spec is None or spec == item.spec.name)
-                and (shard is None or shard == item.shard))
+                and (shard is None or shard == item.shard_for(item.spec.name in full_specs)))
 
     checks = [(c, b) for c in CHECKS if wanted(c)
               and (b := c.bounds_for(c.spec.name in full_specs, only)) is not None]
@@ -905,9 +920,10 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
 
 def selects(spec, shard, full):
     """The checks and mutants one shard runs in one tier, or nothing (without exiting)."""
-    checks = [c for c in CHECKS if c.spec is spec and c.shard == shard
+    checks = [c for c in CHECKS if c.spec is spec and c.shard_for(full) == shard
               and c.bounds_for(full, None) is not None]
-    mutants = [m for m in MUTANTS if m.spec is spec and m.shard == shard and m.bounds_for(full, None) is not None]
+    mutants = [m for m in MUTANTS if m.spec is spec and m.shard_for(full) == shard
+               and m.bounds_for(full, None) is not None]
     return checks, mutants
 
 
@@ -916,8 +932,11 @@ def validate():
     in each tier it is in, so no shard job passes by running nothing, and a full-only shard runs
     nothing in the default tier, so no work hides in a shard the default matrix leaves out."""
     for item in CHECKS + MUTANTS:
-        if item.shard not in item.spec.shards:
-            sys.exit(f"{item.name}: shard {item.shard!r} is not one of {item.spec.name}'s {item.spec.shards}")
+        for full in (False, True):
+            shard = item.shard_for(full)
+            if shard not in item.spec.shards:
+                sys.exit(f"{item.name}: shard {shard!r} is not one of {item.spec.name}'s {item.spec.shards}. "
+                         "Declare it on the spec so the CI matrix includes this work (decision 0071).")
     for check in CHECKS:
         if not set(check.engines) <= set(BOTH_ENGINES) or "tlx" not in check.engines:
             sys.exit(f"{check.name}: engines {check.engines} must include tlx and name only tlx and tlc")
@@ -1125,10 +1144,11 @@ def main():
     checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
     engines = engines_for(args.engine)
-    if not mutants and not any(e in check.engines for check, _ in checks for e in engines):
+    needed = [e for e in engines if mutants or any(e in check.engines for check, _ in checks)]
+    if not needed:
         sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
                  + "; ".join(f"{c.name}: {c.why_tlx_only}" for c, _ in checks))
-    tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in engines}
+    tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in needed}
     texts = {name: spec.text() for name, spec in SPECS.items()}
     failures = []
 
