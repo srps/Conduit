@@ -9,13 +9,13 @@ final class SNIParserTests: XCTestCase {
     // MARK: - Valid ClientHello
 
     func testExtractsSNIFromMinimalClientHello() {
-        let bytes = buildClientHello(hostname: "api2.cursor.sh")
+        let bytes = ClientHelloFixture.bytes(hostname: "api2.cursor.sh")
         let result = SNIParser.extractSNI(from: bytes)
         XCTAssertEqual(result, "api2.cursor.sh")
     }
 
     func testExtractsSNIFromByteBuffer() {
-        let bytes = buildClientHello(hostname: "example.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "example.com")
         var buf = ByteBuffer()
         buf.writeBytes(bytes)
         let result = SNIParser.extractSNI(from: buf)
@@ -23,14 +23,14 @@ final class SNIParserTests: XCTestCase {
     }
 
     func testNormalizesToLowercase() {
-        let bytes = buildClientHello(hostname: "API2.Cursor.SH")
+        let bytes = ClientHelloFixture.bytes(hostname: "API2.Cursor.SH")
         let result = SNIParser.extractSNI(from: bytes)
         XCTAssertEqual(result, "api2.cursor.sh")
     }
 
     func testLongSubdomain() {
         let host = "very-long-subdomain.nested.deep.cursor.sh"
-        let bytes = buildClientHello(hostname: host)
+        let bytes = ClientHelloFixture.bytes(hostname: host)
         XCTAssertEqual(SNIParser.extractSNI(from: bytes), host)
     }
 
@@ -38,6 +38,67 @@ final class SNIParserTests: XCTestCase {
         let host = "multi-ext.example.com"
         let bytes = buildClientHelloWithExtraExtensions(hostname: host)
         XCTAssertEqual(SNIParser.extractSNI(from: bytes), host)
+    }
+
+    func testEveryRecordBoundaryIncludingTheHandshakeHeaderAndHostname() {
+        let host = "split.example.test"
+        let payload = ClientHelloFixture.bytes(hostname: host).dropFirst(5)
+        for split in payload.indices.dropFirst() {
+            let first = ClientHelloFixture.record(payload[..<split])
+            let second = ClientHelloFixture.record(payload[split...])
+            XCTAssertNil(SNIParser.extractSNI(from: first), "record ending at \(split) has an incomplete handshake")
+            XCTAssertEqual(SNIParser.extractSNI(from: first + second), host, "lost a TLS record at \(split) (#436)")
+        }
+    }
+
+    func testOneByteTCPReadsAcrossSingleAndFragmentedRecords() {
+        let host = "incremental.example.test"
+        let hello = ClientHelloFixture.bytes(hostname: host)
+        let fragments = hello.indices.dropFirst(5).flatMap { ClientHelloFixture.record(hello[$0...$0]) }
+        for wire in [hello, fragments] {
+            var parser = SNIParser()
+            var buffer = ByteBuffer(string: "prefix")
+            buffer.moveReaderIndex(to: buffer.writerIndex)
+            for byte in wire.dropLast() {
+                buffer.writeInteger(byte)
+                XCTAssertNil(parser.serverName(in: buffer), "a partial record cannot start a dial (#436)")
+            }
+            buffer.writeInteger(wire.last!)
+            XCTAssertEqual(parser.serverName(in: buffer), host)
+            XCTAssertEqual(Array(buffer.readableBytesView), wire, "the relay still needs the exact wire records (#436)")
+        }
+    }
+
+    func testContinuationMustBeAnotherHandshakeRecord() {
+        let hello = ClientHelloFixture.bytes(hostname: "split.example.test")
+        let first = ClientHelloFixture.record(hello[5..<7])
+        var rest = ClientHelloFixture.record(hello[7...])
+        rest[0] = 0x17
+        XCTAssertNil(SNIParser.extractSNI(from: first + rest), "application data cannot complete a ClientHello")
+        rest[0] = 0x16
+        rest[2] = 0
+        XCTAssertNil(SNIParser.extractSNI(from: first + rest), "the version check also applies to a continuation")
+    }
+
+    func testThePeekBudgetIncludesEveryRecordHeader() {
+        let host = "budget.example.test"
+        func records(total: Int) -> [UInt8] {
+            // Pad before SNI, then divide the handshake among four records of at most 16 KiB.
+            let size = total - 4 * 5 - (ClientHelloFixture.bytes(hostname: host).count - 5) - 4
+            let padding = [0x00, 0x15] + UInt16(size).beBytes + [UInt8](repeating: 0, count: size)
+            let extensions = padding + ClientHelloFixture.buildSNIExtension(Array(host.utf8))
+            var payload = ClientHelloFixture.wrapInClientHello(extensions: extensions).dropFirst(5)
+            var wire: [UInt8] = []
+            while !payload.isEmpty {
+                let part = payload.prefix(16_384)
+                wire += ClientHelloFixture.record(part)
+                payload = payload.dropFirst(part.count)
+            }
+            XCTAssertEqual(wire.count, total)
+            return wire
+        }
+        XCTAssertEqual(SNIParser.extractSNI(from: records(total: 65_536)), host)
+        XCTAssertNil(SNIParser.extractSNI(from: records(total: 65_537)), "peeked past the wire budget (#436)")
     }
 
     // MARK: - Invalid / Missing SNI
@@ -51,19 +112,19 @@ final class SNIParserTests: XCTestCase {
     }
 
     func testReturnsNilForNonTLSContent() {
-        var bytes = buildClientHello(hostname: "example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "example.com")
         bytes[0] = 0x15
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testReturnsNilForNonHandshakeRecord() {
-        var bytes = buildClientHello(hostname: "example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "example.com")
         bytes[5] = 0x02
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testReturnsNilForTruncatedClientHello() {
-        let bytes = buildClientHello(hostname: "example.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "example.com")
         let truncated = Array(bytes[0..<40])
         XCTAssertNil(SNIParser.extractSNI(from: truncated))
     }
@@ -96,32 +157,32 @@ final class SNIParserTests: XCTestCase {
     // MARK: - Security: Hostname Validation
 
     func testRejectsHostnameWithoutDot() {
-        let bytes = buildClientHello(hostname: "localhost")
+        let bytes = ClientHelloFixture.bytes(hostname: "localhost")
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testRejectsHostnameWithSpaces() {
-        let bytes = buildClientHello(hostname: "bad host.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "bad host.com")
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testRejectsHostnameWithUnderscore() {
-        let bytes = buildClientHello(hostname: "bad_host.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "bad_host.com")
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testRejectsHostnameStartingWithDash() {
-        let bytes = buildClientHello(hostname: "-invalid.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "-invalid.com")
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testRejectsHostnameEndingWithDash() {
-        let bytes = buildClientHello(hostname: "invalid-.com")
+        let bytes = ClientHelloFixture.bytes(hostname: "invalid-.com")
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testAcceptsIPAddressAsSNI() {
-        let bytes = buildClientHello(hostname: "127.0.0.1")
+        let bytes = ClientHelloFixture.bytes(hostname: "127.0.0.1")
         let result = SNIParser.extractSNI(from: bytes)
         XCTAssertEqual(result, "127.0.0.1")
     }
@@ -135,44 +196,37 @@ final class SNIParserTests: XCTestCase {
         let longLabel = String(repeating: "a", count: 63)
         let host = "\(longLabel).\(longLabel).\(longLabel).\(longLabel)"
         XCTAssertTrue(host.count > 253)
-        let bytes = buildClientHello(hostname: host)
+        let bytes = ClientHelloFixture.bytes(hostname: host)
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     // MARK: - TLS Version Variants
 
     func testAcceptsTLS10Version() {
-        var bytes = buildClientHello(hostname: "tls10.example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "tls10.example.com")
         bytes[2] = 0x01
         XCTAssertEqual(SNIParser.extractSNI(from: bytes), "tls10.example.com")
     }
 
     func testAcceptsTLS12Version() {
-        var bytes = buildClientHello(hostname: "tls12.example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "tls12.example.com")
         bytes[2] = 0x03
         XCTAssertEqual(SNIParser.extractSNI(from: bytes), "tls12.example.com")
     }
 
     func testRejectsTLS09Version() {
-        var bytes = buildClientHello(hostname: "old.example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "old.example.com")
         bytes[2] = 0x00
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     func testRejectsTLS05Version() {
-        var bytes = buildClientHello(hostname: "future.example.com")
+        var bytes = ClientHelloFixture.bytes(hostname: "future.example.com")
         bytes[2] = 0x05
         XCTAssertNil(SNIParser.extractSNI(from: bytes))
     }
 
     // MARK: - Builders
-
-    private func buildClientHello(hostname: String) -> [UInt8] {
-        let hostnameBytes = Array(hostname.utf8)
-        let sniExtension = buildSNIExtension(hostnameBytes)
-        let extensionsPayload = sniExtension
-        return wrapInClientHello(extensions: extensionsPayload)
-    }
 
     private func buildClientHelloWithExtraExtensions(hostname: String) -> [UInt8] {
         let hostnameBytes = Array(hostname.utf8)
@@ -183,16 +237,16 @@ final class SNIParserTests: XCTestCase {
         // supported_groups (type 0x000A)
         extensions += [0x00, 0x0A, 0x00, 0x04, 0x00, 0x02, 0x00, 0x17]
         // SNI
-        extensions += buildSNIExtension(hostnameBytes)
+        extensions += ClientHelloFixture.buildSNIExtension(hostnameBytes)
 
-        return wrapInClientHello(extensions: extensions)
+        return ClientHelloFixture.wrapInClientHello(extensions: extensions)
     }
 
     private func buildClientHelloNoSNI() -> [UInt8] {
         var extensions = [UInt8]()
         // ec_point_formats only
         extensions += [0x00, 0x0B, 0x00, 0x02, 0x01, 0x00]
-        return wrapInClientHello(extensions: extensions)
+        return ClientHelloFixture.wrapInClientHello(extensions: extensions)
     }
 
     private func buildClientHelloWithEmptyHostname() -> [UInt8] {
@@ -202,10 +256,20 @@ final class SNIParserTests: XCTestCase {
         // name_type = 0x00 (host_name), name_length = 0
         sniPayload += [0x00, 0x00, 0x00]
         let ext: [UInt8] = [0x00, 0x00] + UInt16(sniPayload.count).beBytes + sniPayload
-        return wrapInClientHello(extensions: ext)
+        return ClientHelloFixture.wrapInClientHello(extensions: ext)
+    }
+}
+
+enum ClientHelloFixture {
+    static func bytes(hostname: String) -> [UInt8] {
+        wrapInClientHello(extensions: buildSNIExtension(Array(hostname.utf8)))
     }
 
-    private func buildSNIExtension(_ hostnameBytes: [UInt8]) -> [UInt8] {
+    static func record(_ payload: ArraySlice<UInt8>) -> [UInt8] {
+        [0x16, 0x03, 0x01] + UInt16(payload.count).beBytes + payload
+    }
+
+    fileprivate static func buildSNIExtension(_ hostnameBytes: [UInt8]) -> [UInt8] {
         var sniPayload = [UInt8]()
         let nameLength = UInt16(hostnameBytes.count)
         let listLength = nameLength + 3
@@ -221,7 +285,7 @@ final class SNIParserTests: XCTestCase {
         return ext
     }
 
-    private func wrapInClientHello(extensions: [UInt8]) -> [UInt8] {
+    fileprivate static func wrapInClientHello(extensions: [UInt8]) -> [UInt8] {
         let sessionID: [UInt8] = [0x00] // empty session ID
         let cipherSuites: [UInt8] = [0x00, 0x02, 0x00, 0x2F] // TLS_RSA_WITH_AES_128_CBC_SHA
         let compression: [UInt8] = [0x01, 0x00] // null compression
@@ -247,14 +311,7 @@ final class SNIParserTests: XCTestCase {
         ]
         handshake += handshakeBody
 
-        let recordLength = UInt16(handshake.count)
-        var record = [UInt8]()
-        record += [0x16] // ContentType: Handshake
-        record += [0x03, 0x01] // TLS 1.0 record layer (normal for ClientHello)
-        record += recordLength.beBytes
-        record += handshake
-
-        return record
+        return record(handshake[...])
     }
 }
 

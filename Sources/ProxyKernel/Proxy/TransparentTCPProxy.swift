@@ -116,7 +116,6 @@ package final class TransparentTCPProxy: @unchecked Sendable {
 final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
-    private static let maxPeekBytes = 65_536
     private static let handshakeTimeoutSeconds: Int64 = 10
 
     private let connectCoordinator: CONNECTCoordinator
@@ -128,6 +127,7 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
     private let gatewayModeProvider: @Sendable () -> Bool
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private var accumulated = ByteBuffer()
+    private var hello = SNIParser()
     private let tunnelFailureReporter: TunnelFailureReporter
     private var resolved = false
     private var clientGone = false
@@ -175,13 +175,13 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
         var buf = unwrapInboundIn(data)
         accumulated.writeBuffer(&buf)
 
-        if accumulated.readableBytes > Self.maxPeekBytes {
+        if accumulated.readableBytes > SNIParser.maxPeekBytes {
             logger.log(.warning, "Transparent proxy: exceeded peek buffer without valid ClientHello, closing.", category: .proxy)
             context.close(promise: nil)
             return
         }
 
-        guard let sniHost = SNIParser.extractSNI(from: accumulated) else {
+        guard let sniHost = hello.serverName(in: accumulated) else {
             return
         }
 
@@ -463,34 +463,46 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
 
 // MARK: - TLS ClientHello SNI Parser
 
-package enum SNIParser {
+package struct SNIParser {
+    static let maxPeekBytes = 65_536
+    private var nextRecord = 0
+    private var handshake: [UInt8] = []
+    private var finished = false
+
     package static func extractSNI(from buffer: ByteBuffer) -> String? {
-        guard buffer.readableBytes >= 5 else { return nil }
-        let bytes = buffer.getBytes(at: buffer.readerIndex, length: buffer.readableBytes)!
-        return extractSNI(from: bytes)
+        var parser = SNIParser()
+        return parser.serverName(in: buffer)
     }
 
     package static func extractSNI(from bytes: [UInt8]) -> String? {
-        guard bytes.count >= 5 else { return nil }
+        extractSNI(from: ByteBuffer(bytes: bytes.prefix(maxPeekBytes)))
+    }
 
-        guard bytes[0] == 0x16 else { return nil }
-        guard bytes[1] == 0x03, bytes[2] >= 0x01, bytes[2] <= 0x04 else { return nil }
+    /// TCP reads can divide a record anywhere, and TLS records can divide even the handshake header
+    /// (RFC 8446 §5.1). Visit each complete record once. The caller keeps the wire bytes for the relay.
+    mutating func serverName(in buffer: ByteBuffer) -> String? {
+        guard !finished else { return nil }
+        let wire = buffer.readableBytesView.prefix(Self.maxPeekBytes)
+        while nextRecord + 5 <= wire.count {
+            let start = wire.startIndex + nextRecord
+            let length = Int(wire[start + 3]) << 8 | Int(wire[start + 4])
+            guard wire[start] == 0x16, wire[start + 1] == 3, (1...4).contains(wire[start + 2]),
+                  length > 0, nextRecord + 5 + length <= wire.count else { return nil }
+            handshake.append(contentsOf: wire[(start + 5)..<(start + 5 + length)])
+            nextRecord += 5 + length
+            guard handshake.count >= 4 else { continue }
+            let size = Int(handshake[1]) << 16 | Int(handshake[2]) << 8 | Int(handshake[3])
+            guard handshake.count >= 4 + size else { continue }
+            finished = true
+            defer { handshake.removeAll() }
+            guard handshake[0] == 0x01 else { return nil }
+            return Self.parseClientHello(handshake, end: 4 + size)
+        }
+        return nil
+    }
 
-        let recordLength = (Int(bytes[3]) << 8) | Int(bytes[4])
-        let recordEnd = min(5 + recordLength, bytes.count)
-        guard recordEnd >= 43 else { return nil }
-
-        var offset = 5
-
-        guard bytes[offset] == 0x01 else { return nil }
-        offset += 1
-
-        let handshakeLength = (Int(bytes[offset]) << 16) | (Int(bytes[offset + 1]) << 8) | Int(bytes[offset + 2])
-        offset += 3
-        let handshakeEnd = min(offset + handshakeLength, recordEnd)
-
-        offset += 2
-        offset += 32
+    private static func parseClientHello(_ bytes: [UInt8], end handshakeEnd: Int) -> String? {
+        var offset = 4 + 2 + 32 // Handshake header, legacy version, random.
 
         guard offset < handshakeEnd else { return nil }
         let sessionIDLen = Int(bytes[offset])
