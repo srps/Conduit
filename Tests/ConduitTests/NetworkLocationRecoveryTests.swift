@@ -244,6 +244,7 @@ final class NetworkLocationRecoveryTests: XCTestCase {
             (Data(repeating: 0x20, count: FileProxyEndpointWitness.maximumBytes + 1), "oversized"),
             (Data(#"{"version":2,"host":"127.0.0.1","port":52870}"#.utf8), "unsupported_version"),
             (Data(#"{"version":1,"host":"127.0.0.1","port":0}"#.utf8), "invalid_endpoint"),
+            (Data(#"{"version":1,"host":"127.example","port":52870}"#.utf8), "invalid_endpoint"),
             (Data(#"{"version":1,"host":"proxy.example","port":52870}"#.utf8), "invalid_endpoint")
         ]
         for (bytes, reason) in cases {
@@ -1006,6 +1007,33 @@ final class NetworkLocationRecoveryTests: XCTestCase {
             XCTAssertEqual(gone, .notLive)
             XCTAssertEqual(recovery.recover(kind: .proxies, config: ProxyConfig(), ownership: { SurfaceOwnership(probe: gone, witness: nil) }), .restored(.ownerGone(.portRefused(witness: nil))))
             XCTAssertEqual(try store.snapshot().services[0].proxies, original.services[0].proxies)
+        }
+    }
+
+    func testLoopbackClassificationPrecedesListenerAndPACOwnershipChecks() throws {
+        try withRecovery { store, _, recovery, _ in
+            let config = ProxyConfig()
+            let fingerprint = SystemProxyManager.LocalListenerFingerprint(config: config)
+            for host in ["127.example", "127.0.0.1.example", "127.0.0.256", "127.1", "localhost.example", "127.0.0.1\0.example"] {
+                XCTAssertFalse(LocationSettingsRecovery.isLoopback(host), "Require a complete loopback literal or localhost for \(host) (#447).")
+            }
+            for (host, local) in [("127.example", false), ("127.8.9.10", true), ("LOCALHOST", true),
+                                  ("[::1]", true), ("[0:0:0:0:0:0:0:1]", true)] {
+                let url = "http://\(host):7777/proxy.pac"
+                XCTAssertEqual(fingerprint.matchesPACURL(url), local, "Only a local PAC may migrate from an old port (#447) \(url)")
+                for fields: [String: NetworkSettingValue] in [
+                    ["HTTPEnable": .number(1), "HTTPProxy": .text(host), "HTTPPort": .number(7777)],
+                    ["ProxyAutoConfigEnable": .number(1), "ProxyAutoConfigURLString": .text(url)]
+                ] {
+                    store.edit { $0.services[0].proxies = fields }
+                    let result = try recovery.proxyListenerLiveness(config: config, probe: { _ in .live })
+                    XCTAssertEqual(result, local ? .live : .notLive, "Only local ports may protect a listener (#447) \(host)")
+                }
+            }
+            XCTAssertFalse(fingerprint.matchesPACURL("http://127.example:\(config.localPACPort)/other.pac"),
+                           "A matching port cannot establish ownership on a remote host (#447).")
+            XCTAssertFalse(fingerprint.matchesPACURL("http://localhost:7777/other.pac"),
+                           "A local host alone cannot identify Conduit's PAC (#447).")
         }
     }
 
