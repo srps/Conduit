@@ -11,6 +11,7 @@
     python3 formal/vpn-detection/check.py --spec detection --shard orchestrator --mutants  # one CI shard
     python3 formal/vpn-detection/check.py --engine both --mutants  # tlx and TLC side by side, compared
     python3 formal/vpn-detection/check.py --matrix detection  # the CI shard matrix, as JSON
+    python3 formal/vpn-detection/check.py --ci-plan pull_request origin/main  # preview CI's model jobs
     python3 formal/vpn-detection/check.py --changed origin/main  # the covered files a branch changes
     python3 formal/vpn-detection/check.py --full-for origin/main # the specs those files belong to
 
@@ -27,6 +28,7 @@ formal/vpn-detection/.out/<check>/tlx.out or tlc.out; a tlx violation also write
 trace.json there.
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -71,9 +73,9 @@ ENGINES = ("auto", "tlx", "tlc", "both")
 # The code each spec covers. The release notes and the nightly run ask for a spec's full tier when any of it changed
 # (`--full-for`); `scripts/check-model-drift.py` holds each change to it against the model (decision 0067).
 COVERAGE = json.loads((HERE / "coverage.json").read_text())
-MODEL = ["formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/check.py",
-         ".claude/skills/vpn-detection-model/"]
-OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/check.py",
+HARNESS = "formal/vpn-detection/check.py"
+MODEL = ["formal/vpn-detection/VPNDetection.tla", HARNESS, ".claude/skills/vpn-detection-model/"]
+OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", HARNESS,
                   ".claude/skills/vpn-dns-override-model/"]
 
 
@@ -930,10 +932,77 @@ def validate():
                     sys.exit(f"{spec.name} shard {shard} runs no check{' with --full' if full else ''}")
 
 
-def models_changed(ref):
-    """The specs whose state machine, or the bounds and mutants it is checked with, differ from `ref`."""
-    files = set(changed(ref))
-    return [spec.name for spec in SPECS.values() if files & {p for p in spec.model if p.endswith((".tla", ".py"))}]
+def models_for(files):
+    """The specs whose state machine, bounds or mutants these files can change."""
+    return [spec.name for spec in SPECS.values()
+            if any(path in files and path.endswith((".tla", ".py")) for path in spec.model)]
+
+
+def full_for(ref, report=False):
+    """The specs whose covered or model files changed, with the paths for the nightly log."""
+    specs = []
+    for spec in SPECS.values():
+        files = changed(ref, [spec])
+        if files:
+            specs.append(spec.name)
+            if report:
+                print(f"{spec.name} full tier for {', '.join(files)}", file=sys.stderr)
+    return specs
+
+
+def checker_pins_changed(ref):
+    """Compare the pinned versions and artifacts without executing the base revision's Python.
+
+    Both models share check.py. Editing a bound or a mutant there needs tlx, while changing
+    even one platform's pinned binary also needs the independent comparison (decision 0070).
+    """
+    pins = {"TLA_VERSION": TLA_VERSION, "TLA_SHA256": TLA_SHA256,
+            "TLX_VERSION": TLX_VERSION, "TLX_BUILDS": TLX_BUILDS}
+    path = f"{ref}:{HARNESS}"
+    result = subprocess.run(["git", "show", path], cwd=HERE.parent.parent, capture_output=True, text=True)
+    if result.returncode:
+        print(f"Cannot read {path} ({result.stderr.strip()}). Comparing both engines.", file=sys.stderr)
+        return True
+    try:
+        before = {node.targets[0].id: ast.literal_eval(node.value)
+                  for node in ast.parse(result.stdout).body
+                  if isinstance(node, ast.Assign) and len(node.targets) == 1
+                  and isinstance(node.targets[0], ast.Name) and node.targets[0].id in pins}
+    except (SyntaxError, ValueError, TypeError) as error:
+        print(f"Cannot read checker pins in {path} ({error}). Comparing both engines.", file=sys.stderr)
+        return True
+    return before != pins
+
+
+def ci_plan(event, base):
+    """Plan swift.yml's tlx jobs and the independent TLC comparison separately (0067, 0070)."""
+    full = event in ("schedule", "workflow_dispatch")
+    if not full and event not in ("pull_request", "push"):
+        sys.exit(f"Unknown VPN model event {event!r}. Update ci_plan and its selection tests before adding "
+                 "a trigger to swift.yml so CI cannot skip a required comparison (decision 0070).")
+    specs = list(SPECS)
+    compare = True
+    if event == "workflow_dispatch":
+        reason = "manual full run"
+    elif not base or subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+                                    cwd=HERE.parent.parent, stdout=subprocess.DEVNULL).returncode:
+        # Without a base we cannot rule out a checker change.
+        reason = f"no readable base ({base or 'missing'}), checking both models"
+    elif full:
+        specs = full_for(base, report=True)
+        reason = f"covered or model files changed since nightly {base}"
+    else:
+        files = changed(base)
+        specs = models_for(files)
+        compare = HARNESS in files and checker_pins_changed(base)
+        reason = f"checker pins changed or unknown since {base}" if compare else f"model changes since {base}"
+
+    names = ",".join(specs)
+    print(f"VPN models ({reason}): {names or 'none'}. TLC reference: {names if compare and names else 'none'}.",
+          file=sys.stderr)
+    return {"full": full, "detection": "detection" in specs, "override": "override" in specs,
+            "detection-matrix": matrix("detection", full=full),
+            "reference-matrix": matrix(names, full=full, reference=True) if compare and names else None}
 
 
 def matrix(specs, full=False, reference=False):
@@ -1019,6 +1088,8 @@ def main():
                         help="print the specs (comma-separated) whose covered or model files changed since REF")
     parser.add_argument("--models-changed", metavar="REF",
                         help="print the specs (comma-separated) whose spec or checks changed since REF")
+    parser.add_argument("--ci-plan", nargs=2, metavar=("EVENT", "BASE"),
+                        help="print swift.yml's model job outputs for EVENT and BASE (empty for a manual run)")
     parser.add_argument("--matrix", nargs="?", const="all", metavar="SPECS",
                         help="print the CI shard matrix of these specs (comma-separated, default all) as JSON; "
                              "with --full the full tier's shards, with --engine tlc or both only shards TLC runs")
@@ -1029,10 +1100,16 @@ def main():
         print("\n".join(changed(args.changed)))
         return
     if args.full_for:
-        print(",".join(spec.name for spec in SPECS.values() if changed(args.full_for, [spec])))
+        print(",".join(full_for(args.full_for)))
         return
     if args.models_changed:
-        print(",".join(models_changed(args.models_changed)))
+        print(",".join(models_for(changed(args.models_changed))))
+        return
+    if args.ci_plan:
+        for key, value in ci_plan(*args.ci_plan).items():
+            # An explicit skip survives GitHub's omission of empty outputs. A missing plan must fail.
+            encoded = "none" if value is None else json.dumps(value, separators=(",", ":"))
+            print(f"{key}={encoded}")
         return
     if args.matrix:
         reference = args.engine in ("tlc", "both")

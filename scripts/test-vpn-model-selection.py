@@ -7,7 +7,11 @@ that a selection naming nothing, or something unknown, fails instead of passing 
 import contextlib
 import importlib.util
 import io
+import json
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,6 +37,101 @@ class Case(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             quietly(fn, *args, **kwargs)
         self.assertNotIn(raised.exception.code, (0, None))
+
+
+class PlanTests(Case):
+    """Run the workflow's CLI against real Git history without fetching or starting either checker."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="vpn-model-plan-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        self.harness = self.root / "formal/vpn-detection/check.py"
+        self.harness.parent.mkdir(parents=True)
+        self.harness.write_text(CHECK_PY.read_text())
+        self.harness.with_name("coverage.json").write_text(json.dumps(
+            {"detection": ["Monitor.swift"], "override": ["Publisher.swift"]}))
+        for path in (self.root / "Monitor.swift", self.root / "Publisher.swift",
+                     self.harness.with_name("VPNDetection.tla"), self.harness.with_name("VPNDNSOverride.tla")):
+            path.write_text(path.name)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                       cwd=self.root, env=self.env, check=True)
+
+    def assertPlan(self, event, specs, *, compare=False, full=False, base="HEAD"):
+        result = subprocess.run([sys.executable, str(self.harness), "--ci-plan", event, base],
+                                cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        self.assertEqual(outputs["full"], json.dumps(full))
+        for name in check.SPECS:
+            self.assertEqual(outputs[name], json.dumps(name in specs), result.stderr)
+        self.assertEqual(json.loads(outputs["detection-matrix"]), check.matrix("detection", full=full))
+        if compare:
+            self.assertNotEqual(outputs["reference-matrix"], "none", result.stderr)
+            self.assertEqual(json.loads(outputs["reference-matrix"]),
+                             check.matrix(",".join(specs), full=full, reference=True), result.stderr)
+        else:
+            self.assertEqual(outputs["reference-matrix"], "none", result.stderr)
+
+    def test_only_changed_models_run_on_tlx(self):
+        for event in ("pull_request", "push"):
+            self.assertPlan(event, [])
+        self.harness.with_name("VPNDetection.tla").write_text("new state machine")
+        self.assertPlan("pull_request", ["detection"])
+        self.assertPlan("push", ["detection"])
+        self.git("restore", "formal/vpn-detection/VPNDetection.tla")
+        self.harness.with_name("VPNDNSOverride.tla").write_text("new state machine")
+        self.assertPlan("pull_request", ["override"])
+        self.assertPlan("push", ["override"])
+        self.git("restore", "formal/vpn-detection/VPNDNSOverride.tla")
+        self.harness.write_text(CHECK_PY.read_text() + "\n# changed shared checks\n")
+        self.assertPlan("pull_request", ["detection", "override"])
+        self.assertPlan("push", ["detection", "override"])
+
+    def test_upgrading_either_checker_includes_both_models_and_the_reference(self):
+        source = CHECK_PY.read_text()
+        digests = [digest for build in check.TLX_BUILDS.values() for digest in build[1:]]
+        for pin in (check.TLA_VERSION, check.TLA_SHA256, check.TLX_VERSION, *digests):
+            self.assertIn(pin, source)
+            self.harness.write_text(source.replace(pin, "new-pin"))
+            for event in ("pull_request", "push"):
+                self.assertPlan(event, ["detection", "override"], compare=True)
+
+    def test_base_code_is_read_as_data(self):
+        source = CHECK_PY.read_text()
+        self.harness.write_text('raise RuntimeError("do not run the old harness")\n' + source)
+        self.git("commit", "-qam", "old code with identical pins")
+        self.harness.write_text(source)
+        self.assertPlan("pull_request", ["detection", "override"])
+
+    def test_covered_code_selects_only_the_nightly_full_tier(self):
+        self.assertPlan("schedule", [], full=True)
+        (self.root / "Monitor.swift").write_text("new reading")
+        self.assertPlan("pull_request", [])
+        self.assertPlan("push", [])
+        self.assertPlan("schedule", ["detection"], full=True, compare=True)
+        self.harness.with_name("VPNDNSOverride.tla").write_text("new state machine")
+        self.assertPlan("schedule", ["detection", "override"], full=True, compare=True)
+
+    def test_manual_runs_and_unreadable_history_compare_both_models(self):
+        for event, base in (("workflow_dispatch", "HEAD"), ("schedule", ""), ("schedule", "gone")):
+            self.assertPlan(event, ["detection", "override"], base=base, full=True, compare=True)
+        for event, base in (("push", "0" * 40), ("pull_request", "gone")):
+            self.assertPlan(event, ["detection", "override"], base=base, compare=True)
+        self.assertExits(check.ci_plan, "unknown-event", "")
+
+    def test_unreadable_old_pins_cannot_skip_a_comparison(self):
+        self.harness.write_text("TLX_VERSION = read_version()\n")
+        self.git("commit", "-qam", "old pin format")
+        self.harness.write_text(CHECK_PY.read_text())
+        self.assertPlan("pull_request", ["detection", "override"], compare=True)
 
 
 class ShardTests(Case):
@@ -146,6 +245,12 @@ class LostNotificationTests(unittest.TestCase):
 
 
 WHY = {
+    PlanTests: (
+        "model-ci-plan",
+        "Ordinary PRs and main pushes need tlx alone. Skipping the reference on a checker upgrade, a selected "
+        "nightly model or a manual run would hide disagreement between the engines.",
+        "docs/decisions/0070-tlx-on-pull-requests-and-main.md",
+        "check ci_plan(), checker_pins_changed() and the outputs of check.py --ci-plan EVENT BASE in swift.yml"),
     ShardTests: (
         "shards-partition",
         "check.py owns the CI shards, so swift.yml and release.yml list none (#353). A check or mutant in no shard would "

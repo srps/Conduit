@@ -179,12 +179,9 @@ jobs:
       run: python3 scripts/check.py --job simulator --only "$ONLY"
 
   vpn-model-plan:
-    # Which TLA+ model jobs run, at which tier, and the detection spec's
-    # shards, all from formal/vpn-detection/check.py, so a shard added
-    # there runs here with no edit to this file. On a pull request or a push
-    # a model is checked, with tlx and the TLC reference, when the model or
-    # its checks change (decision 0067). `scripts/check-model-drift.py`, in
-    # `checks`, is what holds a change to the covered code against the model.
+    # check.py selects changed models for tlx. Checker upgrades also need
+    # the TLC reference, as do the nightly and manual full tiers (0067, 0070).
+    # The checks job separately checks covered Swift code for model drift.
     name: vpn-model plan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -213,68 +210,17 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         EVENT: ${{ github.event_name }}
-        BASE_REF: ${{ github.base_ref }}
-        BEFORE: ${{ github.event.before }}
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
       run: |
         set -euo pipefail
-        check=formal/vpn-detection/check.py
-        full=false
-        run=detection,override
-        if [ "$EVENT" = schedule ] || [ "$EVENT" = workflow_dispatch ]; then
-          full=true
-        fi
         if [ "$EVENT" = schedule ]; then
-          # Each model's full tier runs only when its covered or model files
-          # changed since the last green nightly run.
-          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow swift.yml --event schedule \
-            --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"
-          if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
-            echo "No green nightly run to compare with; checking the full tiers"
-          else
-            run="$(python3 "$check" --full-for "$last")"
-            echo "Changed since the last green nightly run ($last), for: ${run:-nothing}"
-            python3 "$check" --changed "$last"
+          if ! BASE="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow swift.yml --event schedule \
+            --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')"; then
+            echo "::warning::Could not look up the last green nightly. Checking both full tiers with both engines."
+            BASE=""
           fi
         fi
-        # On a pull request or push, the specs whose state machine or checks
-        # it changes; every planned spec on the nightly and manual runs.
-        # Unknown history checks both.
-        if [ "$EVENT" = pull_request ]; then
-          since="origin/$BASE_REF"
-        elif [ "$EVENT" = push ]; then
-          since="$BEFORE"
-        else
-          since=""
-        fi
-        if [ -n "$since" ]; then
-          if git cat-file -e "$since^{commit}" 2>/dev/null; then
-            run="$(python3 "$check" --models-changed "$since")"
-            echo "Models changed since $since: ${run:-none}"
-          else
-            echo "Cannot read $since; checking both models"
-          fi
-        fi
-        tier=""
-        if [ "$full" = true ]; then tier=--full; fi
-        echo "full=$full" >> "$GITHUB_OUTPUT"
-        echo "detection-matrix=$(python3 "$check" --matrix detection $tier)" >> "$GITHUB_OUTPUT"
-        planned=""
-        for spec in detection override; do
-          if printf '%s' "$run" | tr ',' '\n' | grep -qx "$spec"; then
-            echo "$spec=true" >> "$GITHUB_OUTPUT"
-            planned="$planned${planned:+,}$spec"
-          else
-            echo "Skipping $spec"
-            echo "$spec=false" >> "$GITHUB_OUTPUT"
-          fi
-        done
-        if [ -n "$planned" ]; then
-          echo "TLC reference for: $planned"
-          echo "reference-matrix=$(python3 "$check" --matrix "$planned" $tier --engine both)" >> "$GITHUB_OUTPUT"
-        else
-          echo "No model to check"
-          echo "reference-matrix=" >> "$GITHUB_OUTPUT"
-        fi
+        python3 formal/vpn-detection/check.py --ci-plan "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
 
   vpn-model-shard:
     # The TLA+ model of the VPN detection chain (formal/vpn-detection, skill
@@ -392,11 +338,11 @@ jobs:
   vpn-model-reference:
     # The independent reference: TLC 1.7.4 beside tlx on the same tier and
     # shard, failing on any difference in verdict, mutant caught, or states
-    # and depth of a completed search. It runs when a model changes, on the
-    # nightly run beside the full tier and by hand; a check only tlx finishes
-    # is skipped here and says so (decisions 0057 and 0067).
+    # and depth of a completed search. Only checker changes need this on
+    # PRs and main pushes. The full tier compares all shared shards on
+    # nightly and manual runs (decisions 0057 and 0070).
     needs: vpn-model-plan
-    if: needs.vpn-model-plan.outputs.reference-matrix != ''
+    if: needs.vpn-model-plan.outputs.reference-matrix != 'none'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.reference-matrix) }}
@@ -440,7 +386,7 @@ jobs:
     # Linux runners above: the override spec's default tier, compared with
     # TLC, whenever the TLC reference runs.
     needs: vpn-model-plan
-    if: needs.vpn-model-plan.outputs.reference-matrix != ''
+    if: needs.vpn-model-plan.outputs.reference-matrix != 'none'
     strategy:
       fail-fast: false
       matrix:

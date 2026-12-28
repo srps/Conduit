@@ -58,6 +58,7 @@ The owner authorized the migration: tlx pinned and verified, in `-tlc` mode, on 
 
 ## Implementation evidence
 
+- [0070](0070-tlx-on-pull-requests-and-main.md) records the pilot results and the owner's decision on 2026-12-27 to move routine comparisons to the nightly run before the proposed 30 days. It retains the checker-upgrade, manual and release comparisons.
 - [`formal/vpn-detection/check.py`](../../formal/vpn-detection/check.py): the pinned tlx builds and digests (`TLX_BUILDS`), `tlx_binary`, `outcome`, `caught`, `unfinished`, `parity`, `Budget` and `preflight`, the `--engine` and `--timeout` options, and the tlx-only `liveness-restart-helper-store-outage` check in the `combined` shard.
 - [`scripts/test-vpn-model-engine.py`](../../scripts/test-vpn-model-engine.py) and [`scripts/test-vpn-model-selection.py`](../../scripts/test-vpn-model-selection.py), run by `vpn-model plan` and the release plan.
 - [`.github/workflows/swift.yml`](../../.github/workflows/swift.yml) (`vpn-model-*` jobs), [`.github/workflows/release.yml`](../../.github/workflows/release.yml) (`vpn-model full`) and [`scripts/free-runner-disk.sh`](../../scripts/free-runner-disk.sh).

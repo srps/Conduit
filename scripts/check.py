@@ -442,11 +442,11 @@ def run_here(checks):
 def note_models(files):
     """CI checks a changed VPN model in jobs of their own; say when this changes one."""
     model = load(ROOT / 'formal' / 'vpn-detection' / 'check.py')
-    touched = sorted(name for name, spec in model.SPECS.items()
-                     if any(path in spec.model and path.endswith(('.tla', '.py')) for path in files or ()))
+    touched = model.models_for(files or ())
     if touched:
-        print(f'NOTE this changes the {" and ".join(touched)} VPN model, which CI checks and this does not.\n'
-              f'     To check it here: python3 formal/vpn-detection/check.py --engine tlx --mutants --spec {touched[0]}')
+        spec = f' --spec {touched[0]}' if len(touched) == 1 else ''
+        print(f'NOTE CI runs the {" and ".join(touched)} VPN checks separately.\n'
+              f'     Run locally with python3 formal/vpn-detection/check.py --engine tlx --mutants{spec}')
 
 
 def main():

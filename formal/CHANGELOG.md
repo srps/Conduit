@@ -30,6 +30,28 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-27 — Routine pull requests and pushes to main use tlx alone
+
+[Decision 0070](../docs/decisions/0070-tlx-on-pull-requests-and-main.md)
+moves the independent comparison off the path of a routine model edit.
+The same changed specs run at default bounds with mutants on tlx 0.2.1
+in `-tlc` mode. A version, target or digest change to either checker
+also runs the TLC 1.7.4 reference and the two arm64 platform jobs.
+Nightly, manual and release runs keep their full-tier comparisons.
+
+The models, bounds and mutants are unchanged. In a local run, tlx passed
+all 13 default searches and caught all 44 mutants. At full bounds it
+passed all 15 searches and caught all 45 mutants. Generated and distinct
+states, depth and the properties each mutant violated matched the recorded
+[default](https://github.com/srps/Conduit/actions/runs/52066690532) and
+[full](https://github.com/srps/Conduit/actions/runs/52080952770) results
+for both engines wherever both ran. Only tlx checks
+`liveness-restart-helper-store-outage`.
+
+A disagreement introduced by a routine model edit can now go undetected
+until the next nightly. Run `check.py --engine both --mutants` to compare
+the default tier locally before merging.
+
 ## 2026-12-27 — Coverage and release checks for 0.8.1
 
 The two VPN specifications and their bounds are unchanged since 0.8.0.
