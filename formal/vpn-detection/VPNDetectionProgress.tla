@@ -75,7 +75,8 @@ Settles == [][Decreases]_vars
 \* checks that TLC examines edges to states it has already seen.
 CycleNext ==
     \/ Next
-    \/ /\ store' = [store EXCEPT !.tunnel = IF @ = "up" THEN "none" ELSE "up"]
+    \/ /\ Init
+       /\ store' = [store EXCEPT !.tunnel = IF @ = "up" THEN "none" ELSE "up"]
        /\ UNCHANGED <<budget, monVars, hostVars, orchVars, ghost>>
 
 =============================================================================

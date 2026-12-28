@@ -21,7 +21,9 @@ def validate(spec, text, proof):
         used = set(re.findall(r"->\s*(\w+)", actions))
         valid = used <= fair and len(used) == 7
         goals = {"EventuallyWithdrawn": "[]<>WithdrawalOK", "KeyReturns": "[]<>ReturnOK"}
-    if not valid or not all(f"{name} == {goal}" in text.splitlines() for name, goal in goals.items()):
+    lines = text.splitlines()
+    valid = valid and r"Spec == Init /\ [][Next]_vars /\ Fairness" in lines
+    if not valid or not all(f"{name} == {goal}" in lines for name, goal in goals.items()):
         sys.exit(f"{spec.module}Progress: review the fair actions and temporal goals against {spec.module}.tla "
                  "and update the progress argument and controls. The proof must imply the direct properties "
                  "under their actual fairness assumptions (decision 0071).")
