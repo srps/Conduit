@@ -9,7 +9,7 @@ whose archive or binary digest is wrong.
 """
 import contextlib
 import hashlib
-import importlib.util
+import json
 import io
 import os
 import stat
@@ -24,10 +24,10 @@ from pathlib import Path
 from unittest import mock
 
 CHECK_PY = Path(__file__).resolve().parent.parent / "formal" / "vpn-detection" / "check.py"
-spec = importlib.util.spec_from_file_location("vpn_model_check_engine", CHECK_PY)
-check = importlib.util.module_from_spec(spec)
-sys.modules["vpn_model_check_engine"] = check
-spec.loader.exec_module(check)
+sys.path.insert(0, str(CHECK_PY.parent))
+import check
+import ci
+import progress
 
 STATS = ("{g} states generated, {d} distinct states found, {left} states left on queue.\n"
          "The depth of the complete state graph search is {depth}.\n")
@@ -407,6 +407,154 @@ class RunTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.verify(tlx=(PASS, 0), budget=check.Budget(memory_gib=10**6))
         self.assertIn("needs 1000000 GiB of memory", str(raised.exception))
+
+
+class EvidenceTests(unittest.TestCase):
+    """Compare reports without network access or checker installations."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="vpn-evidence-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        env = mock.patch.dict(os.environ, GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="2",
+                              GITHUB_STEP_SUMMARY=str(self.root / "summary"))
+        env.start()
+        self.addCleanup(env.stop)
+        # Test the Linux evidence format on every host, including machines where tlx has no build.
+        linux = mock.patch.object(check, "tlx_build", return_value=(check.TLX_BUILDS["Linux", "x86_64"], None))
+        linux.start()
+        self.addCleanup(linux.stop)
+        self.specs = ["detection"]
+        self.required = ci.expected(self.specs, True)
+        self.reports = {}
+        for engine in check.BOTH_ENGINES:
+            self.reports[engine] = dict(identity=ci.identity(engine), cases=[
+                self.result(engine, search) for (e, _), search in self.required.items() if engine == e])
+        self.save()
+
+    @staticmethod
+    def result(engine, search):
+        target = search.expect
+        if target == "pass":
+            code, output = 0, PASS
+        elif target in check.TEMPORAL:
+            code = 13
+            output = TLC_TEMPORAL if engine == "tlc" else TLX_TEMPORAL.replace("NoStuckUnknown", target)
+        elif target.startswith("action:"):
+            code, output = 13, f"Error: Action property {target.split(':')[1]} is violated.\n"
+        else:
+            code, output = 12, INVARIANT.replace("KeyAnswered", target)
+        return dict(name=search.name, inputs=ci.inputs(search.files), code=code, output=output, seconds=1.5)
+
+    def save(self):
+        for engine, report in self.reports.items():
+            (self.root / engine).mkdir(exist_ok=True)
+            (self.root / engine / "vpn-results.json").write_text(json.dumps(report))
+
+    def case(self, engine, name):
+        return next(c for c in self.reports[engine]["cases"] if c["name"] == name)
+
+    def rejected(self, reason):
+        self.save()
+        with self.assertRaisesRegex(SystemExit, reason):
+            quietly(ci.compare, self.root, self.specs, True)
+
+    def test_release_matrix_runs_each_required_search_once(self):
+        matrix = ci.release_matrix()["include"]
+        actual = [(job["engine"], s.name) for job in matrix for s in ci.job_searches(**job, full=True)]
+        required = ci.expected(check.SPECS, True)
+        self.assertCountEqual(actual, required.keys(), "Repair the release matrix so each engine runs its "
+                              "checks, mutants and controls exactly once (decision 0071).")
+        self.assertEqual(len(actual), 139, "Account for 60 tlx results, 59 direct TLC results, six progress "
+                         "proofs and 14 proof controls. Update this count with the verification log (0071).")
+        self.assertEqual([s.name for s in required.values() if s.final_liveness and "tlc" not in s.engines],
+                         ["liveness-restart-helper-store-outage"])
+        for (engine, name), search in required.items():
+            if name.startswith(("mutant-", "progress-")):
+                self.assertFalse(search.final_liveness, name)
+            if engine == "tlc" and search.final_liveness:
+                self.assertIn((engine, f"progress-{name}"), required, name)
+                self.assertIn("SPECIFICATION Spec", search.files[f"{search.module}.cfg"], name)
+
+    def test_progress_preserves_the_original_spec_bounds_and_invariants(self):
+        required = ci.expected(check.SPECS, True)
+        for (engine, name), search in required.items():
+            if engine != "tlc" or not search.final_liveness:
+                continue
+            trial = required[engine, f"progress-{name}"]
+            self.assertEqual(search.files[f"{search.module}.tla"], trial.files[f"{search.module}.tla"])
+            cfg = trial.files[f"{trial.module}.cfg"]
+            self.assertTrue(cfg.startswith("INIT Init\nNEXT Next\n"), name)
+            for line in search.files[f"{search.module}.cfg"].splitlines():
+                if line.startswith(("  ", "INVARIANTS ")):
+                    self.assertIn(line, cfg, name)
+            self.assertNotIn("CONSTRAINT", cfg)
+            self.assertIn("PROPERTY ", cfg)
+
+    def test_progress_requires_the_full_reference_and_individual_fairness(self):
+        for engine, full in (("tlx", True), ("tlc", False)):
+            with self.assertRaisesRegex(SystemExit, "require TLC"):
+                ci.job_searches(engine, "detection", "progress", full)
+        for spec, action in ((check.DETECTION, "MonStep"), (check.OVERRIDE, "HTick")):
+            proof = (check.HERE / f"{spec.module}Progress.tla").read_text()
+            with self.assertRaisesRegex(SystemExit, "fair actions"):
+                progress.validate(spec, spec.text().replace(f"WF_vars({action})", "TRUE"), proof)
+
+    def test_complete_comparison_includes_both_direct_and_trial_results(self):
+        _, out = quietly(ci.compare, self.root, self.specs, True)
+        self.assertIn("liveness-helper-outage | 1.5 | 1.5 | 1.5", out)
+        self.assertIn("liveness-restart-helper-store-outage | 1.5 | — | —", out)
+        self.assertIn("Verified all", (self.root / "summary").read_text())
+
+    def test_missing_duplicate_unexpected_and_empty_evidence_fail(self):
+        cases = self.reports["tlx"]["cases"]
+        combined = self.case("tlx", "liveness-restart-helper-store-outage")
+        cases.remove(combined)
+        self.rejected("missing results")
+        cases.extend([combined, combined])
+        self.rejected("duplicate result")
+        cases[-1] = dict(combined, name="unknown")
+        self.rejected("unexpected")
+        cases.clear()
+        self.rejected("contains no checks")
+
+    def test_stale_attempt_revision_pin_or_effective_inputs_fail(self):
+        for field in ("run", "attempt", "commit", "version", "sha256", "engine"):
+            with self.subTest(field=field), mock.patch.dict(self.reports["tlc"]["identity"], {field: "stale"}):
+                self.rejected("different commit")
+        self.case("tlc", "progress-liveness")["inputs"] = "old module"
+        self.rejected("different module")
+
+    def test_unfinished_failed_and_different_counts_fail(self):
+        for name in ("liveness", "progress-liveness"):
+            case = self.case("tlc", name)
+            for code, output, reason in ((0, PASS.replace("40 distinct", "41 distinct"), "counts differ"),
+                                         (0, PASS.replace("0 states left", "1 states left"), "expected pass"),
+                                         (0, "missing statistics", "expected pass"), (255, RESOURCE, "expected pass")):
+                with self.subTest(name=name, code=code), mock.patch.dict(case, code=code, output=output):
+                    self.rejected(reason)
+
+    def test_wrong_property_wrong_exit_or_unnamed_tlx_violation_fail(self):
+        case = self.case("tlx", "mutant-a1-no-prime")
+        for code, output in ((13, TLC_TEMPORAL), (12, INVARIANT), (0, PASS),
+                             (12, INVARIANT.replace("KeyAnswered", "NoStuckUnknown"))):
+            with mock.patch.dict(case, code=code, output=output):
+                self.rejected("mutant-a1-no-prime")
+        self.case("tlc", "progress-cycle")["output"] = TLC_TEMPORAL
+        self.rejected("action:Settles")
+
+    def test_report_hashes_the_files_that_actually_ran(self):
+        with mock.patch.object(check, "OUT", self.root / "out"):
+            job = ci.identity("tlc")
+            search = self.required["tlc", "liveness"]
+            work = search.prepare()
+            result = check.Run("tlc", PASS, 0, 1, work)
+            self.assertEqual(ci.report(job, [(search, result)])["cases"][0]["inputs"], ci.inputs(search.files))
+            (work / f"{search.module}.cfg").write_text("different bounds")
+            self.assertNotEqual(ci.report(job, [(search, result)])["cases"][0]["inputs"], ci.inputs(search.files))
+            timed_out = check.Run("tlc", PASS, 0, 1, work, timed_out=True)
+            with self.assertRaisesRegex(SystemExit, "did not finish"):
+                ci.report(job, [(search, timed_out)])
 
 
 class CommandLineTests(unittest.TestCase):

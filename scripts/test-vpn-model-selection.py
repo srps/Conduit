@@ -76,7 +76,7 @@ class PlanTests(Case):
         if compare:
             self.assertNotEqual(outputs["reference-matrix"], "none", result.stderr)
             self.assertEqual(json.loads(outputs["reference-matrix"]),
-                             check.matrix(",".join(specs), full=full, reference=True), result.stderr)
+                             check.reference_matrix(specs, full), result.stderr)
         else:
             self.assertEqual(outputs["reference-matrix"], "none", result.stderr)
 
@@ -127,6 +127,17 @@ class PlanTests(Case):
             self.assertPlan(event, ["detection", "override"], base=base, compare=True)
         self.assertExits(check.ci_plan, "unknown-event", "")
 
+    def test_trial_changes_select_their_model_without_starting_tlc_on_a_pr(self):
+        trial = self.harness.with_name("VPNDNSOverrideProgress.tla")
+        trial.write_text("changed proof")
+        self.git("add", ".")
+        self.assertPlan("pull_request", ["override"])
+        self.assertPlan("schedule", ["override"], compare=True, full=True)
+        self.harness.with_name("ci.py").write_text("changed result comparison")
+        self.git("add", ".")
+        self.assertPlan("push", ["detection", "override"])
+        self.assertPlan("schedule", ["detection", "override"], compare=True, full=True)
+
     def test_unreadable_old_pins_cannot_skip_a_comparison(self):
         self.harness.write_text("TLX_VERSION = read_version()\n")
         self.git("commit", "-qam", "old pin format")
@@ -171,6 +182,7 @@ class ShardTests(Case):
     def test_large_searches_move_with_their_mutants_only_at_full_bounds(self):
         for spec, shard, cases in (
                 ("detection", "helper-liveness", ["liveness-helper-outage", "retry-skips-unknown"]),
+                ("detection", "helper-safety", ["safety-helper-outage"]),
                 ("override", "relay-safety", ["override-safety-relay"])):
             with self.subTest(shard=shard):
                 self.assertExits(check.select, spec=spec, shard=shard, mutants=True)
@@ -202,6 +214,15 @@ class ShardTests(Case):
         full = check.matrix("all", full=True, reference=True)["include"]
         self.assertNotIn({"spec": "detection", "shard": "combined"}, full)
         self.assertEqual(check.matrix("all", reference=True), check.matrix("all"))
+
+    def test_trials_supplement_every_shared_full_shard_and_never_run_on_checker_upgrades(self):
+        for specs in (["detection"], ["override"], list(check.SPECS)):
+            for full in (False, True):
+                direct = check.matrix(",".join(specs), full=full, reference=True)["include"]
+                trials = [{"spec": spec, "shard": "progress"} for spec in specs] if full else []
+                self.assertCountEqual(check.reference_matrix(specs, full)["include"], direct + trials,
+                                      "Keep all direct TLC searches. Add the separate progress trial only "
+                                      "to each selected full tier (decision 0071).")
 
     def test_tlx_only_checks_say_why(self):
         for c in check.CHECKS:

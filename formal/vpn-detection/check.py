@@ -75,7 +75,7 @@ ENGINES = ("auto", "tlx", "tlc", "both")
 # (`--full-for`); `scripts/check-model-drift.py` holds each change to it against the model (decision 0067).
 COVERAGE = json.loads((HERE / "coverage.json").read_text())
 HARNESS = "formal/vpn-detection/check.py"
-SHARED = [HARNESS, "formal/vpn-detection/progress.py"]
+SHARED = [HARNESS, "formal/vpn-detection/ci.py", "formal/vpn-detection/progress.py"]
 MODEL = [*SHARED, "formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/VPNDetectionProgress.tla",
          ".claude/skills/vpn-detection-model/"]
 OVERRIDE_MODEL = [*SHARED, "formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/VPNDNSOverrideProgress.tla",
@@ -105,10 +105,10 @@ class Spec:
 
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
-# At full bounds the helper liveness and relay safety searches each warrant a runner.
+# At full bounds the two helper outage searches and relay safety each warrant a runner.
 # `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", list(COVERAGE["detection"]), MODEL, {"GatewayUnderManagedDomain": "TRUE"},
-                 shards=("rest", "orchestrator"), full_shards=("helper-liveness", "combined"))
+                 shards=("rest", "orchestrator"), full_shards=("helper-liveness", "helper-safety", "combined"))
 # TLC's full tier of liveness and helper-faults is most of the override's time; each runs beside the rest.
 OVERRIDE = Spec("override", "VPNDNSOverride", list(COVERAGE["override"]), OVERRIDE_MODEL, {},
                 shards=("rest", "liveness", "helper-faults"), full_shards=("relay-safety",))
@@ -200,7 +200,8 @@ CHECKS = [
     Check("lost-notification", LOST_NOTIFICATION, invariants=SAFETY, properties=LIVENESS),
     # The outcomes of operations queued around a helper outage, recorded in any order, are the
     # costliest interleavings: one Start by default, two with `--full`.
-    Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER),
+    Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER,
+          full_shard="helper-safety"),
     Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY, shard="orchestrator"),
     Check("orchestrator-prompts", ORCHESTRATOR_PROMPTS, invariants=SAFETY, shard="orchestrator"),
     Check("liveness", LIVENESS_BOUNDS, invariants=["TypeOK"], properties=LIVENESS),
@@ -1079,7 +1080,19 @@ def ci_plan(event, base):
           file=sys.stderr)
     return {"full": full, "detection": "detection" in specs, "override": "override" in specs,
             "detection-matrix": matrix("detection", full=full),
-            "reference-matrix": matrix(names, full=full, reference=True) if compare and names else None}
+            "reference-matrix": reference_matrix(specs, full) if compare and names else None}
+
+
+def reference_matrix(specs, full):
+    """Direct TLC shards, plus a separate proof trial for each full model."""
+    jobs = matrix(",".join(specs), full=full, reference=True)
+    if full:
+        # Offer the long searches first when runner slots are scarce. Correctness
+        # and the comparison do not depend on GitHub honoring this order.
+        long_searches = {"helper-liveness", "helper-safety", "liveness", "helper-faults", "relay-safety"}
+        jobs["include"].sort(key=lambda row: row["shard"] not in long_searches)
+        jobs["include"].extend({"spec": name, "shard": "progress"} for name in specs)
+    return jobs
 
 
 def matrix(specs, full=False, reference=False):

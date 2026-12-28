@@ -150,20 +150,22 @@ jobs:
         run: python3 scripts/test-vpn-model-engine.py
       - name: List every model's shards
         id: plan
-        run: echo "matrix=$(python3 formal/vpn-detection/check.py --matrix --full)" >> "$GITHUB_OUTPUT"
+        run: |
+          matrix="$(python3 formal/vpn-detection/ci.py release-matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # The full tier of both TLA+ models, which pull requests skip for speed.
   # The draft release needs every shard of it, checked by tlx and by TLC as
   # the independent reference, with the same verdicts and, for each
-  # completed search, the same states and depth (decision 0057). A check
-  # only tlx finishes runs on tlx and says that TLC skipped it.
+  # completed search, the same states and depth (0057). Only tlx checks
+  # the combined outage. Each full tier also tests its progress proof (0071).
   vpn-model-full:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: vpn-model-plan
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.vpn-model-plan.outputs.matrix) }}
-    name: vpn-model full (${{ matrix.spec }}, ${{ matrix.shard }})
+    name: vpn-model full (${{ matrix.engine }}, ${{ matrix.spec }}, ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # Keep headroom for slower release runners. check.py splits the longest
     # full searches out of the default shards (decision 0071).
@@ -171,31 +173,54 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-        if: matrix.shard != 'combined'
+        if: matrix.engine == 'tlc'
         with:
           distribution: temurin
           java-version: "25"
       - name: Make room for the combined check's spill files
         if: matrix.shard == 'combined'
         run: ./scripts/free-runner-disk.sh
-      - name: Model-check the full tier with tlx and TLC, and compare them
+      - name: Run the full model checks
         env:
+          ENGINE: ${{ matrix.engine }}
           SPEC: ${{ matrix.spec }}
           SHARD: ${{ matrix.shard }}
-        run: python3 formal/vpn-detection/check.py --engine both --spec "$SPEC" --shard "$SHARD" --full="$SPEC" --mutants
+        run: python3 formal/vpn-detection/ci.py run "$ENGINE" "$SPEC" "$SHARD" --full true
+      - name: Save results for comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vpn-results-${{ github.run_attempt }}-${{ matrix.engine }}-${{ matrix.spec }}-${{ matrix.shard }}
+          path: vpn-results.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Keep the model-checker output of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vpn-model-full-${{ matrix.spec }}-${{ matrix.shard }}
+          name: vpn-model-full-${{ matrix.engine }}-${{ matrix.spec }}-${{ matrix.shard }}
           path: formal/vpn-detection/.out/
           # .out is hidden, which upload-artifact leaves out by default.
           include-hidden-files: true
           retention-days: 30
 
+  vpn-model-compare:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: vpn-model-full
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: vpn-results-${{ github.run_attempt }}-*
+          path: vpn-results
+          merge-multiple: false
+      - name: Require both full tiers and compare the completed searches
+        run: python3 formal/vpn-detection/ci.py compare vpn-results --detection true --override true --full true
+
   draft-release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, vpn-model-full]
+    needs: [build, vpn-model-full, vpn-model-compare]
     runs-on: ubuntu-latest
     permissions:
       contents: write

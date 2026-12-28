@@ -20,6 +20,7 @@ SKIPPABLE = {
     'simulator': ('changes', 'simulator', 'none'),
     'vpn-model-shard': ('vpn-model-plan', 'detection', 'false'),
     'vpn-model-reference': ('vpn-model-plan', 'reference-matrix', 'none'),
+    'vpn-model-compare': ('vpn-model-plan', 'reference-matrix', 'none'),
     'vpn-model-platform': ('vpn-model-plan', 'reference-matrix', 'none'),
 }
 WHY = (
