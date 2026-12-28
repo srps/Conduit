@@ -49,6 +49,39 @@ final class TunnelHealthProbeTests: XCTestCase {
         wait(for: [expectation], timeout: 0.1)
     }
 
+    func testReplacingAProbeWhileItReadsTargetsCannotDeliverTheOldPortToEitherCallback() throws {
+        let prober = TunnelHealthProber()
+        let id = UUID()
+        let listener = try HeldTCPListener()
+        let port = listener.port
+        let reading = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let delivered = expectation(description: "the new probe reached the replacement listener")
+        defer {
+            resume.signal()
+            prober.stop()
+            withExtendedLifetime(listener) {}
+        }
+
+        prober.start(interval: 0.01, tunnels: {
+            reading.signal()
+            if resume.wait(timeout: .now() + 5) != .success { XCTFail("the test did not release the first probe (#437)") }
+            return [(id, "127.0.0.1", 0)]
+        }, onResult: { _ in
+            XCTFail("a cancelled health tick delivered to its old callback (#437)")
+        })
+        guard reading.wait(timeout: .now() + 5) == .success else {
+            return XCTFail("the first probe never read its targets, so replacement was not exercised (#437)")
+        }
+        prober.start(interval: 0.01, tunnels: { [(id, "127.0.0.1", port)] }, onResult: { results in
+            prober.stop()
+            XCTAssertEqual(results, [id: true], "the old port's failure must not reach the new callback (#437)")
+            delivered.fulfill()
+        })
+        resume.signal()
+        wait(for: [delivered], timeout: 5)
+    }
+
     func testHealthProberDetectsListeningPort() throws {
         let prober = TunnelHealthProber()
         let expectation = XCTestExpectation(description: "probe runs")

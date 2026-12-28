@@ -2165,53 +2165,36 @@ package final class ProxyOrchestrator {
     /// Probes the published bindings for `epoch`. A result that lands after a newer start or stop describes listeners that operation
     /// replaced or closed, so it is dropped.
     private func startTunnelHealthProbing(epoch: Int) {
-        // Capture probe targets keyed by the binding's stable id (sourced from
-        // `TunnelDefinition.id`). Matching health results back to bindings by id is unambiguous
-        // even when two tunnels share an effective label (possible with duplicate user-defined
-        // labels or identical auto-generated `port→host:port` labels).
-        let probeTargets = snapshot.bindings.tunnels.map { b in
-            (id: b.id, host: b.localHost, port: b.localPort)
+        let targets = snapshot.bindings.tunnels.map { (id: $0.id, host: $0.localHost, port: $0.localPort) }
+        tunnelHealthProber.start(interval: 30, tunnels: { targets }) { [weak self] results in
+            self?.applyTunnelHealth(results, epoch: epoch)
         }
+    }
 
-        tunnelHealthProber.start(
-            interval: 30,
-            tunnels: { probeTargets },
-            onResult: { [weak self] results in
-                Task { @RuntimeActor in
-                    guard let s = self, s.tunnelLifecycle.isCurrent(epoch) else { return }
-
-                    // Collect the per-binding health deltas first, then commit them atomically
-                    // inside a single `mutateSnapshot` that also derives the run-state
-                    // transition from the post-update state. This guarantees exactly one
-                    // `onSnapshotChange` fires per probe cycle: the earlier code mutated
-                    // bindings in-place outside `mutateSnapshot`, then called `mutateSnapshot`
-                    // (one emission) AND `onSnapshotChange` again (a second, redundant
-                    // emission). That double-fire inflated the NDJSON status stream and any
-                    // observer that counts emissions.
-                    var pending: [(index: Int, healthy: Bool)] = []
-                    for i in s.snapshot.bindings.tunnels.indices {
-                        let bindingID = s.snapshot.bindings.tunnels[i].id
-                        if let healthy = results[bindingID],
-                           s.snapshot.bindings.tunnels[i].healthy != healthy {
-                            pending.append((i, healthy))
-                        }
-                    }
-                    guard !pending.isEmpty else { return }
-
-                    s.mutateSnapshot { snap in
-                        for update in pending {
-                            snap.bindings.tunnels[update.index].healthy = update.healthy
-                        }
-                        let anyDegraded = snap.bindings.tunnels.contains { !$0.healthy }
-                        if anyDegraded && snap.tunnelsRunState == .running {
-                            snap.tunnelsRunState = .warning
-                        } else if !anyDegraded && snap.tunnelsRunState == .warning {
-                            snap.tunnelsRunState = .running
-                        }
-                    }
-                }
+    /// One event and one snapshot for the whole tick, including any run-state transition.
+    func applyTunnelHealth(_ results: [UUID: Bool], epoch: Int) {
+        guard tunnelLifecycle.isCurrent(epoch) else { return }
+        var bindings = snapshot.bindings.tunnels
+        var changed = 0
+        for index in bindings.indices {
+            if let healthy = results[bindings[index].id], healthy != bindings[index].healthy {
+                bindings[index].healthy = healthy
+                changed += 1
             }
-        )
+        }
+        guard changed > 0 else { return }
+        let unhealthy = bindings.count(where: { !$0.healthy })
+        let event = RuntimeEvent(kind: .health, event: "tunnel.health_changed", detail: "changed=\(changed) unhealthy=\(unhealthy)")
+        eventLog.append(event)
+        logStore.log(unhealthy == 0 ? .notice : .warning, "\(event.event): \(event.detail ?? "")", category: .tunnel)
+        mutateSnapshot { snapshot in
+            snapshot.bindings.tunnels = bindings
+            if unhealthy > 0 && snapshot.tunnelsRunState == .running {
+                snapshot.tunnelsRunState = .warning
+            } else if unhealthy == 0 && snapshot.tunnelsRunState == .warning {
+                snapshot.tunnelsRunState = .running
+            }
+        }
     }
 
     /// Reconciles the running tunnels as one effect under the latest epoch, which is the start that bound them. Stopped tunnels stay
@@ -2244,6 +2227,7 @@ package final class ProxyOrchestrator {
             maxPerTunnel: currentConfig.maxSessionsPerTunnel
         )
         await runInfallibleEffect(tunnelLifecycle, epoch: epoch, category: .tunnel) {
+            let previousListeners = self.tunnelForwarder.listenersByID
             let result = await self.tunnelForwarder.reconcile(
                 newDefinitions: currentConfig.tunnelDefinitions,
                 listenHost: currentConfig.effectiveTunnelListenHost
@@ -2251,17 +2235,14 @@ package final class ProxyOrchestrator {
             guard self.tunnelLifecycle.isCurrent(epoch) else { return }
             self.mutateSnapshot {
                 $0.tunnelDNSOverrideStatus = result.dnsOverrideStatus
-                // Merge per-binding health from the previous snapshot so a reconcile doesn't
-                // silently flip every binding back to `healthy: true` (the default on the rebuilt
-                // `TunnelBindingInfo`) until the next probe cycle — otherwise a hot-reload opens
-                // a false-OK window up to one probe interval wide.
-                let previousHealthy = Dictionary(
-                    uniqueKeysWithValues: $0.bindings.tunnels.map { ($0.id, $0.healthy) }
-                )
+                // Carry a failed probe across a metadata edit, never across a rebind with the same definition ID (#437).
+                let unhealthy = Set($0.bindings.tunnels.filter { !$0.healthy }.map(\.id))
                 $0.bindings.tunnels = result.bindings.map { binding in
-                    var merged = binding
-                    merged.healthy = previousHealthy[binding.id] ?? true
-                    return merged
+                    guard unhealthy.contains(binding.id), let previous = previousListeners[binding.id],
+                          previous === self.tunnelForwarder.listenersByID[binding.id] else { return binding }
+                    var kept = binding
+                    kept.healthy = false
+                    return kept
                 }
                 $0.tunnelSessionCount = self.tunnelForwarder.sessionTracker.totalActiveSessions
                 $0.tunnelActiveCount = result.started

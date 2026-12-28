@@ -748,25 +748,32 @@ final class RuntimePhysicalOrderingTests: XCTestCase {
 
         await orchestrator.startTunnels()
         XCTAssertEqual(orchestrator.snapshot.tunnelsRunState, .running)
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: port))
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: port))
+        let first = tracker.makeListener()
+        XCTAssertTrue(tracker.tryAcquire(first))
+        XCTAssertTrue(tracker.tryAcquire(first))
         let running = try await sessionHop(on: orchestrator) { signal(9) }
         XCTAssertEqual(running, 2, "running: the locked count, not the value the signal carried")
 
         await orchestrator.stopTunnels()
         XCTAssertEqual(tracker.totalActiveSessions, 0, "the stop reset the tracker")
-        // A session acquired after the stop, as a late child handler's would be, signals its own locked count of one.
-        let stopped = try await sessionHop(on: orchestrator) { XCTAssertTrue(tracker.tryAcquire(tunnelPort: port)) }
+        // A synthetic admission keeps the guard observable even though stopped listeners now refuse late children.
+        let synthetic = tracker.makeListener()
+        let stopped = try await sessionHop(on: orchestrator) { XCTAssertTrue(tracker.tryAcquire(synthetic)) }
         XCTAssertEqual(stopped, 0, "after the admitted stop: zero, not the late session's locked count")
-        tracker.release(tunnelPort: port)
+        tracker.release(synthetic)
 
         await orchestrator.startTunnels()
         XCTAssertEqual(orchestrator.snapshot.tunnelsRunState, .running, "a start after a stop runs")
         let restarted = try await sessionHop(on: orchestrator) { signal(7) }
         XCTAssertEqual(restarted, 0, "restarted with no session: the locked count, not the value the signal carried")
-        let acquired = try await sessionHop(on: orchestrator) { XCTAssertTrue(tracker.tryAcquire(tunnelPort: port)) }
+        let current = tracker.makeListener()
+        let acquired = try await sessionHop(on: orchestrator) { XCTAssertTrue(tracker.tryAcquire(current)) }
         XCTAssertEqual(acquired, 1)
-        tracker.release(tunnelPort: port)
+        tracker.release(first)
+        tracker.release(first)
+        let drained = try await sessionHop(on: orchestrator) { signal(0) }
+        XCTAssertEqual(drained, 1, "closing children from the old run must leave the new count intact (#437)")
+        tracker.release(current)
     }
 
     /// The DNS metrics signal carries no values: its hop reads the running core's counters, under their lock, when it lands, and only while
