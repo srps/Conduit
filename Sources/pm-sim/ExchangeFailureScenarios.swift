@@ -49,6 +49,7 @@ enum ExchangeFailureScenarios {
         }
         let fixed = config
 
+        let audit = RecordingConnectionAuditSink(capacity: 3)
         let events = RuntimeEventLog(capacity: 64)
         let logger = RecordingLogSink(minLevel: verbose ? .debug : .info)
         let server = LocalProxyServer(
@@ -56,7 +57,7 @@ enum ExchangeFailureScenarios {
             directModeProvider: { (false, .none) },
             authenticatorProvider: { _ in MockAuthenticator() },
             directConnectDetector: DirectConnectDetector(group: group, logger: DiscardingLogSink(), ttlSeconds: 30, baseTimeoutMS: 500),
-            pacRoutingEngine: nil, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
+            pacRoutingEngine: nil, auditSink: audit, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
             onRequestCompleted: { _, _ in },
             eventSink: { events.append($0) }
         )
@@ -85,6 +86,12 @@ enum ExchangeFailureScenarios {
             statuses.append(String(try await response.get().prefix(12)))
         }
 
+        let rows = audit.records()
+        assertions.append(.init(
+            "concurrent failures keep their own selected upstream in the audit (#434)",
+            rows.count == 2 && Set(rows.map(\.id)).count == 2 && rows.allSatisfy { $0.outcome == .failure(reason: "upstream") }
+                && Set(rows.compactMap(\.chosenUpstream)) == Set(upstreams.map { "127.0.0.1:\($0.port)" })
+        ))
         let lines = logger.entries().map(\.message).filter { $0.localizedCaseInsensitiveContains("exchange") }
         let failed = events.events.filter { $0.event == "upstream.exchange_failed" }
         notes.append("statuses=\(statuses) lines=\(lines) events=\(failed.map { $0.detail ?? "" })")
@@ -152,6 +159,7 @@ enum ExchangeFailureScenarios {
             config.upstreams = [UpstreamProxy(name: "Held", host: "127.0.0.1", port: upstream.port, priority: 0)]
             let fixed = config
             let events = RuntimeEventLog(capacity: 32)
+            let audit = RecordingConnectionAuditSink(capacity: 4)
             let outcomes = NIOLockedValueBox<[RequestOutcome]>([])
             let logger = DiscardingLogSink()
             let server = LocalProxyServer(
@@ -159,7 +167,7 @@ enum ExchangeFailureScenarios {
                 directModeProvider: { direct ? (true, .vpnDisconnected) : (false, .none) },
                 authenticatorProvider: { _ in MockAuthenticator() },
                 directConnectDetector: DirectConnectDetector(group: group, logger: logger, ttlSeconds: 30, baseTimeoutMS: 500),
-                pacRoutingEngine: nil, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
+                pacRoutingEngine: nil, auditSink: audit, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
                 onRequestCompleted: { outcome, _ in outcomes.withLockedValue { if $0.count < 2 { $0.append(outcome) } } },
                 eventSink: { events.append($0) }, sockets: sockets
             )
@@ -213,6 +221,16 @@ enum ExchangeFailureScenarios {
             let expected: RequestOutcome = complete ? .succeeded : .failed(finish == .shortRemote ? .upstream : .local)
             let cuts = events.events.filter { $0.event == "streaming.response_interrupted" }.count
             let terminal = wire.hasSuffix("\r\n0\r\n\r\n")
+            let rows = audit.records()
+            let disposition: ConnectionAuditRecord.Outcome = switch expected {
+            case .succeeded: .success
+            case .failed(let reason): .failure(reason: reason.rawValue)
+            }
+            assertions.append(.init(
+                "\(label) must audit the delivered payload and final outcome once, even across a listener change (#434)",
+                rows.count == 1 && rows.first?.outcome == disposition && rows.first?.bytesReceived == (preserved ? 10 : 5)
+                    && rows.first?.bytesSent == 0 && rows.first?.chosenUpstream == (direct ? "DIRECT" : target)
+            ))
             notes.append("\(label) outcome=\(result) terminal=\(terminal) cuts=\(cuts)")
             assertions += [
                 .init("\(label) delivered exactly one response", upstream.requests.count == 1 && wire.hasPrefix("HTTP/1.1 200")

@@ -2,7 +2,9 @@
 
 Status: S01–S03 merged in PR #26, S05 in PR #27, and S06 in PR #28. The next batch implements S08, S09, R03, and standalone `pm-dns` shutdown; see [the batch record](fix-resource-bounds-2026-09-10.md) for behavior and validation. Findings in the [original review](archive/review-2026-09-09.md) describe the reviewed revision, not the current implementation.
 
-The original sequence below remains a finding-to-acceptance map. S07/R04 helper transaction limits and S04 caller authorization remain open, as do R02 audit completion accuracy and R05 active HTTP retirement. The independent IPv6 literal and exact wire-target fixes in [refactor notes](archive/refactor-notes-2026-09-09.md) also remain open.
+The original sequence below remains a finding-to-acceptance map. S07/R04 helper transaction limits and S04 caller authorization remain open, as does R05 active HTTP retirement. The independent IPv6 literal and exact wire-target fixes in [refactor notes](archive/refactor-notes-2026-09-09.md) also remain open.
+
+R02 (#434) now records a terminal result per exchange or tunnel, independently of the visible connections list. `RuntimeHostAuditTests` checks the final file across keep-alive requests, cancellation and tunnel closure. The PAC retry, interrupted response, server-first and abandoned tunnel scenarios check route selection, byte counts and failure attribution in memory. See [the audit fields](events.md#reading-the-connection-audit).
 
 R01 (#430) now uses the bounded PAC proxy list for ordinary HTTP. A failed dial can advance to the next listed proxy and then to DIRECT only if the PAC plan and current mode permit it. After acquiring a connection, only GET, HEAD, OPTIONS and TRACE can advance on a transport interruption before response forwarding. Authentication failures, local refusals and a disconnected client end the attempt. See `pm-sim pac-http-retry` for the loopback checks, including a partial upload and a lost POST reply.
 

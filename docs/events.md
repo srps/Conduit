@@ -482,7 +482,24 @@ exactly these semantics; do not repurpose them.
 | `$state-dir/snapshot.json` | Full `ProxyOrchestratorSnapshot`, written atomically (temp + rename) on the status interval. Superset of what the UI shows. |
 | `$state-dir/ready.json` (`pm-proxy`) / `daemon-ready.json` (daemon) | Written once at startup readiness: bindings / initial status. |
 | `$state-dir/update-state.json` (app) | `{"lastCheck": <epoch seconds>, "lastLaunchedVersion": "…"}`, canonical JSON. When the last update check started and which version last launched (`lifecycle.version_changed`). |
-| `$state-dir/audit.ndjson` (app, `pm-proxy`) | Opt-in (`auditLogEnabled` in `config.json`, path override `auditLogPath`): one canonical-JSON `ConnectionAuditRecord` per completed client connection (target, route, upstream, auth mechanism, bytes, outcome), never a credential or cookie. Size-capped by `auditLogMaxBytes` (default 10 MiB), oldest records trimmed. The daemon does not write it yet (ROADMAP Next 4). The field set is the contract; see `ConnectionAuditRecord`. |
+| `$state-dir/audit.ndjson` (app, daemon, `pm-proxy`) | Opt in with `auditLogEnabled` in `config.json`. `auditLogPath` overrides the path. `auditLogMaxBytes` caps the file at 10 MiB by default, trimming the oldest records first. |
+
+### Reading the connection audit
+
+Each HTTP request on a persistent client connection gets a separate [`ConnectionAuditRecord`](../Sources/ProxyKernel/Models/ConnectionAuditRecord.swift).
+Retries belong to that request. CONNECT, Upgrade and routed SOCKS5 sessions each produce one row
+when the attempt fails or the established relay closes. A listener restart can clear the live list
+while an exchange continues. Its record still includes the full duration through settlement.
+
+- `clientAddress` is the peer IP when available. `target` omits URL credentials, queries and fragments.
+  A request that ends before routing uses `<unparsed>`.
+- `pacDecision` lists the accepted PAC routes in effective order, when applicable. `chosenUpstream` gives
+  the final endpoint or `DIRECT` and is absent before route selection. `authMethod` identifies the mechanism.
+- `bytesSent` counts client request body bytes once. `bytesReceived` counts relayed body writes to the
+  client. Tunnel payloads use the same directions. HTTP headers, tunnel handshakes and locally generated
+  error pages are excluded.
+- A complete HTTP response counts as success even when the origin returns 4xx or 5xx. A refusal or
+  interruption records `local`, `client`, `origin` or `upstream` as its failure reason.
 
 ## Consumer guidance
 

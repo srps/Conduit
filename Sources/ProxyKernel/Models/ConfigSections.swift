@@ -361,13 +361,8 @@ package struct HealthSection: Codable, Equatable, Sendable {
 package struct LoggingSection: Codable, Equatable, Sendable {
     package var verbose: Bool
 
-    /// Per-connection audit log emission. When `true`, the
-    /// daemon emits one `ConnectionAuditRecord` per completed client
-    /// connection to `auditLogPath` (defaults to
-    /// `$state-dir/audit.ndjson`). Off by default — opt-in for
-    /// compliance / forensics use cases. The runtime event log
-    /// (`events.ndjson`) is unaffected; audit complements it with a
-    /// per-connection focus rather than per-decision.
+    /// Opt in to one `ConnectionAuditRecord` per HTTP exchange or tunnel at `auditLogPath`
+    /// (default `$state-dir/audit.ndjson`). Independent of the decision log in `events.ndjson`.
     package var auditLogEnabled: Bool
 
     /// Maximum bytes the audit log file may occupy. When

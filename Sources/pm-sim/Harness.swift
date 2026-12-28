@@ -43,6 +43,8 @@ final class SimHarness {
         upstreamChallenge: String = "Negotiate",
         upstreamRelaySetupDelayMilliseconds: Int = 0,
         authenticatorProvider: @escaping (UpstreamProxy) throws -> ProxyAuthenticator = { _ in MockAuthenticator() },
+        auditSink: (any ConnectionAuditSink)? = nil,
+        onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void = { _ in },
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil
     ) async throws {
         let origin = FakeOrigin(group: group, behavior: originBehavior)
@@ -103,8 +105,10 @@ final class SimHarness {
             authenticatorProvider: authenticatorProvider,
             directConnectDetector: detector,
             pacRoutingEngine: nil,
+            auditSink: auditSink,
             onConnectionOpened: { _ in },
             onConnectionClosed: { _ in },
+            onConnectionActivity: onConnectionActivity,
             onRequestCompleted: { _, _ in },
             eventSink: eventSink
         )
@@ -119,5 +123,18 @@ final class SimHarness {
         await server?.stop()
         await upstream?.stop()
         await origin?.stop()
+    }
+}
+
+extension RecordingConnectionAuditSink {
+    /// A client can receive the final bytes before its relay observes EOF.
+    func waitForFirstRecord(file: StaticString = #fileID, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while records().isEmpty {
+            guard ContinuousClock.now < deadline else {
+                throw ScenarioExecutionError(message: "No audit row at \(file):\(line). Check that the exchange settles on close (#434).")
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }

@@ -16,6 +16,7 @@ final class SOCKS5Server: @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let gatewayMode: Bool
+    private let auditSink: (any ConnectionAuditSink)?
     private let onConnectionOpened: @Sendable (ActiveConnectionInfo) -> Void
     private let onConnectionClosed: @Sendable (UUID) -> Void
     private let onConnectionActivity: @Sendable (ConnectionActivity) -> Void
@@ -43,6 +44,7 @@ final class SOCKS5Server: @unchecked Sendable {
         inboundBudget: InboundConnectionBudget = InboundConnectionBudget(),
         handshakeTimeout: TimeAmount = .seconds(10),
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
+        auditSink: (any ConnectionAuditSink)? = nil,
         onConnectionOpened: @Sendable @escaping (ActiveConnectionInfo) -> Void = { _ in },
         onConnectionClosed: @Sendable @escaping (UUID) -> Void = { _ in },
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void = { _ in },
@@ -60,6 +62,7 @@ final class SOCKS5Server: @unchecked Sendable {
         self.configProvider = configProvider
         self.gatewayMode = gatewayMode
         self.eventSink = eventSink
+        self.auditSink = auditSink
         self.onConnectionOpened = onConnectionOpened
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
@@ -96,6 +99,7 @@ final class SOCKS5Server: @unchecked Sendable {
                             gatewayMode: self.gatewayMode,
                             handshakeTimeout: self.handshakeTimeout,
                             eventSink: self.eventSink,
+                            auditSink: self.auditSink,
                             onConnectionOpened: self.onConnectionOpened,
                             onConnectionClosed: self.onConnectionClosed,
                             onConnectionActivity: self.onConnectionActivity,
@@ -128,6 +132,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
     private let configProvider: () -> ProxyConfig
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let gatewayMode: Bool
+    private let auditSink: (any ConnectionAuditSink)?
     private let onConnectionOpened: @Sendable (ActiveConnectionInfo) -> Void
     private let onConnectionClosed: @Sendable (UUID) -> Void
     private let onConnectionActivity: @Sendable (ConnectionActivity) -> Void
@@ -136,7 +141,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
     private let handshakeTimeout: TimeAmount
     private let nameRejectionGate: RuntimeEventRepeatGate
     private var handshakeDeadline: Scheduled<Void>?
-    private var connectionID: UUID?
+    private var exchange: ProxyExchange?
     private var accumulated = ByteBufferAllocator().buffer(capacity: 512)
 
     init(
@@ -148,6 +153,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         gatewayMode: Bool,
         handshakeTimeout: TimeAmount = .seconds(10),
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
+        auditSink: (any ConnectionAuditSink)? = nil,
         onConnectionOpened: @Sendable @escaping (ActiveConnectionInfo) -> Void,
         onConnectionClosed: @Sendable @escaping (UUID) -> Void,
         onConnectionActivity: @Sendable @escaping (ConnectionActivity) -> Void,
@@ -163,6 +169,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         self.configProvider = configProvider
         self.gatewayMode = gatewayMode
         self.eventSink = eventSink
+        self.auditSink = auditSink
         self.onConnectionOpened = onConnectionOpened
         self.onConnectionClosed = onConnectionClosed
         self.onConnectionActivity = onConnectionActivity
@@ -236,14 +243,13 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
 
     func channelInactive(context: ChannelHandlerContext) {
         cancelHandshakeDeadline()
-        if let id = connectionID {
-            onConnectionClosed(id)
-            connectionID = nil
-        }
+        exchange?.tunnelClosed()
+        exchange = nil
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        exchange?.finish(.failed(.client))
         logger.log(.warning, "SOCKS5 error: \(error.displayDescription)", category: .proxy)
         context.close(promise: nil)
     }
@@ -442,24 +448,28 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         // Read pattern lists fresh per request so config-reload changes to
         // `noProxyHosts` / `forceProxyHosts` apply without restarting the SOCKS listener
         // (mirrors the HTTP proxy handler — see HTTPProxyHandler.channelRead).
-        let bypass = NoProxyMatcher.shouldBypass(
+        let bypassesPAC = NoProxyMatcher.shouldBypass(
             host: host,
             patterns: currentConfig.noProxyHosts + currentConfig.implicitBypassHosts,
             forceProxy: currentConfig.forceProxyHosts
         )
             || directModeBypass
-            || pacBypass
-
+        let bypass = bypassesPAC || pacBypass
+        let session = ProxyExchange(scheme: .socks5, clientAddress: context.remoteAddress?.ipAddress,
+                                    sink: auditSink, onClosed: onConnectionClosed)
         let info = ActiveConnectionInfo(
+            id: session.id,
             destination: "\(host):\(port)",
             upstream: bypass ? "DIRECT" : "SOCKS5",
-            method: "SOCKS5",
+            method: "SOCKS5", startedAt: session.startedAt,
             tunnel: true
         )
-        connectionID = info.id
+        exchange = session
+        session.open(info, pac: pacPlan, bypass: bypassesPAC)
         onConnectionOpened(info)
 
         if bypass {
+            session.select("DIRECT")
             logger.log(.info, "SOCKS5 DIRECT to \(host):\(port)", category: .proxy)
             connectDirect(host: host, port: port, context: context)
         } else {
@@ -530,12 +540,13 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
             .whenComplete { result in
                 switch result {
                 case .success(let upstream):
-                    self.attachRelay(context: ctx, upstream: upstream, isUpstreamTunnel: false)
+                    self.attachRelay(context: ctx, upstream: upstream)
                 case .failure(let error):
                     // A blocked rebinding peer is a policy denial (0x02, not
                     // allowed by ruleset); every other connect failure is a
                     // general SOCKS5 failure (0x05).
                     let rep: UInt8 = error is MetadataBlocklist.BlockedAddressError ? 0x02 : 0x05
+                    self.exchange?.finish(.failed(HTTPProxyHandler.directPathFailureClass(error)))
                     self.sendReply(context: ctx, rep: rep)
                 }
             }
@@ -552,46 +563,54 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         let clientEL = ctx.eventLoop
         let target = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
         let authSource = context.remoteAddress?.ipAddress
-        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain, on: clientEL)
+        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain, on: clientEL, exchange: exchange)
             .hop(to: clientEL)
             .whenComplete { result in
                 switch result {
                 case .success(let (upstream, endpoint, authMethod)):
                     self.logger.log(.notice, "SOCKS5 tunnel via \(endpoint) for \(host):\(port)", category: .proxy)
-                    if let id = self.connectionID, let authMethod {
+                    if let id = self.exchange?.id, let authMethod {
                         self.onConnectionActivity(ConnectionActivity(connectionID: id, authMethod: authMethod))
                     }
-                    self.attachRelay(context: ctx, upstream: upstream, isUpstreamTunnel: true)
+                    self.attachRelay(context: ctx, upstream: upstream, upstreamEndpoint: endpoint, authMethod: authMethod)
                 case .failure(let error):
                     self.logger.log(failureLogLevel, "SOCKS5 upstream tunnel failed: \(error.displayDescription)", category: .proxy)
+                    self.exchange?.finish(.failed(HTTPProxyHandler.upstreamPathFailureClass(error)))
                     self.sendReply(context: ctx, rep: 0x05)
                 }
             }
     }
 
-    /// `isUpstreamTunnel`: `upstream` came from `connectUpstreamTunnel` and
-    /// holds server-first bytes for `CONNECTCoordinator.attachRelay`; a
-    /// direct connection has no handshake handler to hand over from.
-    private func attachRelay(context: ChannelHandlerContext, upstream: Channel, isUpstreamTunnel: Bool) {
-        // Reached from connect-completion callbacks; mutates `state`.
+    private func attachRelay(
+        context: ChannelHandlerContext, upstream: Channel, upstreamEndpoint: String? = nil, authMethod: String? = nil
+    ) {
         context.eventLoop.assertInEventLoop()
         upstream.assertDialed(on: context.eventLoop)
+        guard let exchange, context.channel.isActive else {
+            upstream.close(promise: nil)
+            return
+        }
         sendReply(context: context, rep: 0x00)
         state = .relaying
         let clientChannel = context.channel
-        let connID = connectionID
-        let activityCallback = onConnectionActivity
-        let clientRelay = SOCKSTunnelRelay(peer: upstream, connectionID: connID, onActivity: activityCallback, direction: .received)
-        let upstreamRelay = SOCKSTunnelRelay(peer: clientChannel, connectionID: connID, onActivity: activityCallback, direction: .sent)
+        let remote: RequestFailureClass = upstreamEndpoint == nil ? .origin : .upstream
+        let clientRelay = SOCKSTunnelRelay(
+            peer: upstream, exchange: exchange, onActivity: onConnectionActivity, direction: .sent, remote: remote
+        )
+        let upstreamRelay = SOCKSTunnelRelay(
+            peer: clientChannel, exchange: exchange, onActivity: onConnectionActivity, direction: .received, remote: remote
+        )
         context.pipeline.addHandler(clientRelay).flatMap {
-            isUpstreamTunnel
+            upstreamEndpoint != nil
                 ? CONNECTCoordinator.attachRelay(upstreamRelay, toUpstreamTunnel: upstream)
                 : upstream.pipeline.addHandler(upstreamRelay)
         }.whenComplete { result in
             switch result {
             case .success:
+                exchange.established(upstreamEndpoint ?? "DIRECT", authMethod: authMethod)
                 clientChannel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
             case .failure(let error):
+                exchange.finish(.failed(.local))
                 self.logger.log(.error, "SOCKS5 tunnel setup failed: \(error.displayDescription)", category: .proxy)
                 clientChannel.close(mode: .all, promise: nil)
                 upstream.close(mode: .all, promise: nil)
@@ -620,27 +639,30 @@ private final class SOCKSTunnelRelay: ChannelInboundHandler, @unchecked Sendable
     enum Direction { case sent, received }
 
     let peer: Channel
-    private let connectionID: UUID?
+    private let exchange: ProxyExchange
     private let onActivity: @Sendable (ConnectionActivity) -> Void
     private let direction: Direction
+    private let remote: RequestFailureClass
 
     init(
         peer: Channel,
-        connectionID: UUID?,
+        exchange: ProxyExchange,
         onActivity: @Sendable @escaping (ConnectionActivity) -> Void,
-        direction: Direction
+        direction: Direction, remote: RequestFailureClass
     ) {
         self.peer = peer
-        self.connectionID = connectionID
+        self.exchange = exchange
         self.onActivity = onActivity
         self.direction = direction
+        self.remote = remote
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let buf = unwrapInboundIn(data)
         let byteCount = buf.readableBytes
 
-        if let id = connectionID, byteCount > 0 {
+        if byteCount > 0 {
+            let id = exchange.id
             let activity: ConnectionActivity
             switch direction {
             case .sent:
@@ -651,7 +673,11 @@ private final class SOCKSTunnelRelay: ChannelInboundHandler, @unchecked Sendable
             onActivity(activity)
         }
 
-        peer.writeAndFlush(buf, promise: nil)
+        if exchange.auditing {
+            exchange.observeRelayWrite(peer.writeAndFlush(buf), count: byteCount, fromClient: direction == .sent, remote: remote)
+        } else {
+            peer.writeAndFlush(buf, promise: nil)
+        }
         if !peer.isWritable {
             context.channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
         }
@@ -670,6 +696,7 @@ private final class SOCKSTunnelRelay: ChannelInboundHandler, @unchecked Sendable
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        exchange.finish(.failed(direction == .sent ? .client : remote))
         peer.close(mode: .all, promise: nil)
         context.close(promise: nil)
     }

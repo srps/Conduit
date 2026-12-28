@@ -20,6 +20,16 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Network settings and DNS
 
+- Pending DNS lookups wait for the applicable trust decision, cancellation
+  or expiry. A retired network probe can no longer resolve a replacement
+  probe for the same network (#453).
+- Trust actions check that the displayed network is still current. Cisco
+  profiles with identical filenames in different directories now have
+  distinct identities in Settings and trust checks (#474).
+- After a network change, late DNS answers and connection results can no
+  longer repopulate cleared caches (#200).
+- Reload preserves edits made while it runs and explains when Conduit
+  could not apply the saved settings (#471).
 - Recovery preserves remote proxy and PAC hosts such as `127.example`.
   It recognizes numeric loopback addresses and `localhost` regardless
   of case, then checks whether the setting belongs to Conduit (#447).
@@ -29,6 +39,12 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Logs and tools
 
+- The opt-in [connection audit](docs/events.md#reading-the-connection-audit)
+  records each HTTP request and tunnel separately, including the final
+  route, elapsed time and transferred bytes. A proxy refusal now records a
+  failure. A complete error response from the origin still counts as a
+  successful transfer (#434).
+- SOCKS5 activity and audit byte counts use the client's perspective (#442).
 - Filtered logs, the result count and copied text stay in sync as new
   entries replace older ones (#478).
 - `pmctl` rejects incomplete or ambiguous paths before contacting the daemon.

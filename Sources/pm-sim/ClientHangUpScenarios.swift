@@ -57,6 +57,7 @@ enum ClientHangUpScenarios {
             let fixed = config
 
             let events = RuntimeEventLog(capacity: 64)
+            let audit = RecordingConnectionAuditSink(capacity: 2)
             let outcomes = NIOLockedValueBox<[RequestOutcome]>([])
             let pacEngine = PACRoutingEngine(configProvider: { fixed }, resolver: ProxyThenDirectPAC(upstreamPort: upstream.port))
             try await pacEngine.refresh(force: true)
@@ -65,7 +66,7 @@ enum ClientHangUpScenarios {
                 logger: ConsoleLogSink(minLevel: verbose ? .debug : .warning), configProvider: { fixed },
                 directModeProvider: { (false, .none) },
                 authenticatorProvider: { _ in MockAuthenticator() }, directConnectDetector: detector,
-                pacRoutingEngine: pacEngine, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
+                pacRoutingEngine: pacEngine, auditSink: audit, onConnectionOpened: { _ in }, onConnectionClosed: { _ in },
                 onRequestCompleted: { outcome, _ in outcomes.withLockedValue { $0.append(outcome) } },
                 eventSink: { events.append($0) }
             )
@@ -79,7 +80,8 @@ enum ClientHangUpScenarios {
                 request: "GET http://\(target)/held HTTP/1.1\r\nHost: \(target)\r\n\r\n",
                 marker: "<upstream>"
             )
-            try await waitUntil { server.inboundConnectionCount == 0 }
+            try await waitUntil { server.inboundConnectionCount == 0 && !audit.records().isEmpty }
+            let beforeEnd = audit.records()
             let sawClose = server.inboundConnectionCount == 0
             upstream.releaseEnd()
             try await waitUntil { !outcomes.withLockedValue { $0.isEmpty } }
@@ -96,6 +98,9 @@ enum ClientHangUpScenarios {
                 .init("\(label): the proxy saw the client close before the end", sawClose),
                 .init("\(label): counted as a client failure", recorded == [.failed(.client)]),
                 .init("\(label): reported as request.client_closed", clientClosed == 1),
+                .init("\(label): audit stops at cancellation before the upstream finishes (#434)",
+                      beforeEnd.count == 1 && beforeEnd.first?.outcome == .failure(reason: "client")
+                          && beforeEnd.first?.bytesReceived == "<upstream>".utf8.count && audit.records() == beforeEnd),
                 .init("\(label): no DIRECT retry and no hint probe", directDials == 0 && detector.probeCount == 0),
                 .init("\(label): no upstream failure event or hint", exchangeFailed == 0 && hints == 0),
                 .init("\(label): no breaker failure", failures == [0]),

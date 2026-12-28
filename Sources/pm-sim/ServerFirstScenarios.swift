@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import ProxyKernel
@@ -22,11 +23,19 @@ enum ServerFirstScenarios {
     static func run(_ entry: Entry, verbose: Bool) async throws -> ScenarioResult {
         let start = Date()
         let harness = SimHarness(verbose: verbose)
+        let audit = RecordingConnectionAuditSink(capacity: 2)
+        let activity = NIOLockedValueBox((sent: 0, received: 0))
         do {
             try await harness.start(
                 originBehavior: .echo,
                 socksEnabled: entry == .socks5,
-                upstreamServerFirst: greetings
+                upstreamServerFirst: greetings, auditSink: audit,
+                onConnectionActivity: { update in
+                    activity.withLockedValue {
+                        $0.sent += update.bytesSent
+                        $0.received += update.bytesReceived
+                    }
+                }
             )
             let originPort = harness.origin?.port ?? 0
             let handshake: ServerFirstClientHandler.Handshake
@@ -54,17 +63,34 @@ enum ServerFirstScenarios {
                         + "expected \(expectedGreeting.count + clientBytes.count)"
                 )
             }
-            guard harness.upstream?.connectCount == 1 else {
+            guard let upstream = harness.upstream, upstream.connectCount == 1 else {
                 throw ServerFirstScenarioError.failed("the tunnel did not go through the upstream")
             }
+            let endpoint = "127.0.0.1:\(upstream.port)"
+            try await audit.waitForFirstRecord()
             await harness.stop()
+            let rows = audit.records()
+            let row = rows.first
+            var assertions: [ScenarioAssertion] = [
+                .init("one successful audit row for the established tunnel (#434)",
+                      rows.count == 1 && row?.outcome == .success && row?.scheme == (entry == .socks5 ? .socks5 : .connect)),
+                .init("the audit identifies the negotiated upstream and mechanism (#434)",
+                      row?.chosenUpstream == endpoint && row?.authMethod == "Negotiate"),
+                .init("audit includes the greeting and echo, excluding handshake bytes (#434)",
+                      row?.bytesSent == clientBytes.count && row?.bytesReceived == tunnel.count),
+            ]
+            if entry == .socks5 {
+                let totals = activity.withLockedValue { $0 }
+                assertions.append(.init("SOCKS activity uses the same client-relative directions as the audit (#442)",
+                                       totals.sent == clientBytes.count && totals.received == tunnel.count))
+            }
             return ScenarioResult(
                 name: entry.rawValue,
                 clientCount: 1, clientsOpened: 1, clientsWithFirstByte: 1, clientsClosedEarly: 0,
                 totalBytes: tunnel.count, durationSeconds: Date().timeIntervalSince(start), aggregateMBps: 0,
                 minBytes: tunnel.count, maxBytes: tunnel.count, medianBytes: tunnel.count,
                 earliestClose: nil, latestClose: nil,
-                assertions: [.init("exact server-first transcript through upstream", true)],
+                assertions: assertions,
                 notes: ["PASS: server-first greetings, then the client's echo, arrived exactly in order"]
             )
         } catch {

@@ -41,16 +41,13 @@ checks in [Owner and release checks](#owner-and-release-checks).
 
 ### Next fixes in the shared runtime [Rel, UI, Obs]
 
-1. **Network changes.** Keep trust waiters pending until a decision, cancellation
-   or expiry. Prevent a retired probe from completing its replacement ([#453](https://github.com/srps/Conduit/issues/453)).
-   Require a fresh network identity before offering **Trust Current Network**
-   ([#474](https://github.com/srps/Conduit/issues/474)). Across a VPN, path or PAC change, prevent old probes and lookups
-   from restoring direct routes ([#196](https://github.com/srps/Conduit/issues/196)), DNS answers ([#200](https://github.com/srps/Conduit/issues/200)) or PAC decisions
-   ([#452](https://github.com/srps/Conduit/issues/452)). Hold each old operation across the change and complete it last.
-2. **Settings.** Protect edits made during Reload and surface a failed reload
-   ([#471](https://github.com/srps/Conduit/issues/471)). Stop dismissed setup flows from saving new drafts or testing settings
-   that never took effect ([#472](https://github.com/srps/Conduit/issues/472)). Verify the configuration the running proxy
-   actually uses.
+1. **Network changes.** After a VPN, path or PAC change, prevent old probes
+   and lookups from restoring direct routes ([#196](https://github.com/srps/Conduit/issues/196))
+   or PAC decisions ([#452](https://github.com/srps/Conduit/issues/452)).
+   Hold each old operation across the change and complete it last.
+2. **Settings.** Stop dismissed setup flows from saving new drafts or
+   testing settings that never took effect ([#472](https://github.com/srps/Conduit/issues/472)).
+   Verify the configuration the running proxy actually uses.
 3. **Restoration.** Leave a valid host and port together during location
    cleanup ([#448](https://github.com/srps/Conduit/issues/448)). Give split-DNS entries and intercepts distinct owners on
    reload and Stop ([#450](https://github.com/srps/Conduit/issues/450)). Publish the bound DNS port and check the relay
@@ -95,9 +92,10 @@ checks in [Owner and release checks](#owner-and-release-checks).
   limits. Measure queued writes and total disk use with several slow origins,
   then isolate spool storage per runtime and move cleanup off the event loop.
   Coordinate path defaults with [#82](https://github.com/srps/Conduit/issues/82). Any new user-facing limit needs an explicit compatibility decision.
-- **Improve diagnostics where the decision happens.** Record the actual route
-  and outcome in the request audit ([#434](https://github.com/srps/Conduit/issues/434)), correct SOCKS5 byte directions
-  ([#442](https://github.com/srps/Conduit/issues/442)) and distinguish a delayed failure summary from a new outage ([#333](https://github.com/srps/Conduit/issues/333)).
+- **Improve diagnostics where the decision happens.** Report SOCKS5
+  connection failures and bound addresses accurately, and check final
+  delivery to slow readers ([#442](https://github.com/srps/Conduit/issues/442)).
+  Distinguish a delayed failure summary from a new outage ([#333](https://github.com/srps/Conduit/issues/333)).
   Migrate event families with their producers ([#180](https://github.com/srps/Conduit/issues/180)). Investigate the
   remaining recovery notification ([#255](https://github.com/srps/Conduit/issues/255)) when touching that path.
 - **Check state transitions.** Add a seeded configuration-diff model and

@@ -62,7 +62,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         target: String,
         authSource: String? = nil,
         proxyChain: [UpstreamProxy] = [],
-        on clientLoop: EventLoop? = nil,
+        on clientLoop: EventLoop? = nil, exchange: ProxyExchange? = nil,
         whileNeeded: @escaping @Sendable () -> Bool = { true }
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         // Every path that tunnels through an upstream comes through here, and `target` is written into an authenticated request.
@@ -74,7 +74,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         let limit = proxyChain.isEmpty ? pool.enabledUpstreamCount : proxyChain.count
         return attemptTunnel(
             target: target, authSource: authSource, proxyChain: proxyChain,
-            index: 0, limit: limit, on: clientLoop, whileNeeded: whileNeeded
+            index: 0, limit: limit, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
         )
     }
 
@@ -95,11 +95,12 @@ package final class CONNECTCoordinator: @unchecked Sendable {
     /// paths must decide whether to retry before switching endpoints or opening another socket.
     private func attemptTunnel(
         target: String, authSource: String?, proxyChain: [UpstreamProxy],
-        index: Int, limit: Int, on clientLoop: EventLoop?, whileNeeded: @escaping @Sendable () -> Bool
+        index: Int, limit: Int, on clientLoop: EventLoop?, exchange: ProxyExchange?,
+        whileNeeded: @escaping @Sendable () -> Bool
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         let forcedProxy = proxyChain.isEmpty ? nil : proxyChain[index]
         let dial = attemptTunnel(
-            target: target, authSource: authSource, forcedProxy: forcedProxy, on: clientLoop, whileNeeded: whileNeeded
+            target: target, authSource: authSource, forcedProxy: forcedProxy, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
         )
         let loop = dial.eventLoop
         return dial.flatMapError { [weak self] error in
@@ -122,7 +123,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
             }
             return self.attemptTunnel(
                 target: target, authSource: authSource, proxyChain: proxyChain,
-                index: nextIndex, limit: limit, on: clientLoop, whileNeeded: whileNeeded
+                index: nextIndex, limit: limit, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
             )
         }
     }
@@ -131,11 +132,11 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         target: String,
         authSource: String?,
         forcedProxy: UpstreamProxy?,
-        on clientLoop: EventLoop?,
+        on clientLoop: EventLoop?, exchange: ProxyExchange?,
         whileNeeded: @escaping @Sendable () -> Bool
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         let pool = self.pool
-        return pool.makeDedicatedTunnelConnection(forcedProxy: forcedProxy, target: target, on: clientLoop) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
+        return pool.makeDedicatedTunnelConnection(forcedProxy: forcedProxy, target: target, on: clientLoop, exchange: exchange) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
             let clientClosed = !whileNeeded()
             guard let self, !clientClosed else {
                 let error = pool.abandonDedicatedTunnel(connection, target: target, clientClosed: clientClosed)
@@ -197,14 +198,16 @@ package final class CONNECTCoordinator: @unchecked Sendable {
     package func establishTunnel(
         requestHead: HTTPRequestHead,
         clientContext: ChannelHandlerContext,
-        proxyChain: [UpstreamProxy] = [],
+        proxyChain: [UpstreamProxy] = [], exchange: ProxyExchange? = nil,
         onTunnelClosed: @Sendable @escaping () -> Void
     ) -> EventLoopFuture<(endpoint: String, authMethod: String?)> {
         nonisolated(unsafe) let ctx = clientContext
         let clientEL = ctx.eventLoop
         let pool = self.pool
         let authSource = clientContext.remoteAddress?.ipAddress
-        return connectUpstreamTunnel(target: requestHead.uri, authSource: authSource, proxyChain: proxyChain, on: clientEL)
+        return connectUpstreamTunnel(
+            target: requestHead.uri, authSource: authSource, proxyChain: proxyChain, on: clientEL, exchange: exchange
+        )
             .hop(to: clientEL)
             .flatMap { [weak self] (upstreamChannel, endpoint, authMethod) in
                 upstreamChannel.assertDialed(on: clientEL)
@@ -212,7 +215,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
                     clientContext: ctx,
                     upstreamChannel: upstreamChannel,
                     target: requestHead.uri,
-                    endpoint: endpoint,
+                    endpoint: endpoint, exchange: exchange,
                     onTunnelClosed: { pool.removeDedicatedTunnelByChannel(upstreamChannel); onTunnelClosed() }
                 ) ?? clientEL.makeFailedFuture(ConnectionPoolError.invalidResponse)
                 // The handshake handler holds the upstream's reads paused, so
@@ -229,7 +232,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         clientContext: ChannelHandlerContext,
         upstreamChannel: Channel,
         target: String,
-        endpoint: String,
+        endpoint: String, exchange: ProxyExchange?,
         onTunnelClosed: @Sendable @escaping () -> Void
     ) -> EventLoopFuture<Void> {
         let clientChannel = clientContext.channel
@@ -253,9 +256,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
             clientChannel.pipeline.removeHandler(name: ProxyPipelineNames.serverEncoder)
         }.flatMap {
             let clientRelay = makeTunnelRelay(
-                peer: upstreamChannel, diagnostics: diagnostics, side: .client, onClose: onTunnelClosed
+                peer: upstreamChannel, diagnostics: diagnostics, side: .client, exchange: exchange, onClose: onTunnelClosed
             )
-            let upstreamRelay = makeTunnelRelay(peer: clientChannel, diagnostics: diagnostics, side: .remote)
+            let upstreamRelay = makeTunnelRelay(peer: clientChannel, diagnostics: diagnostics, side: .remote, exchange: exchange)
             return clientChannel.pipeline.addHandler(clientRelay).flatMap {
                 Self.attachRelay(upstreamRelay, toUpstreamTunnel: upstreamChannel)
             }
