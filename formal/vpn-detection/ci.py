@@ -137,8 +137,8 @@ def read_reports(directory, required):
 def compare(directory, specs, full):
     required = expected(specs, full)
     runs = read_reports(directory, required)
-    lines = ["| Search | tlx (s) | TLC (s) | Progress (s) | Distinct | Depth |",
-             "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    lines = ["| Search | tlx (s) | TLC (s) | Progress (s) | Generated | Distinct | Depth |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for (engine, name), search in required.items():
         if engine != "tlx":
             continue
@@ -151,9 +151,9 @@ def compare(directory, specs, full):
             if other and (diff := check.parity(tlx, other)):
                 fail(f"{name} disagrees with {label} ({diff})")
         if search.expect == "pass":
-            _, distinct, depth, _ = tlx.counts()
+            generated, distinct, depth, _ = tlx.counts()
             lines.append(f"| {name} | {tlx.elapsed} | {tlc.elapsed if tlc else '—'} "
-                         f"| {trial.elapsed if trial else '—'} | {distinct:,} | {depth} |")
+                         f"| {trial.elapsed if trial else '—'} | {generated:,} | {distinct:,} | {depth} |")
     text = f"Verified all {len(runs)} VPN results for {', '.join(specs)}.\n\n" + "\n".join(lines)
     print(text)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -162,6 +162,8 @@ def compare(directory, specs, full):
 
 
 def main():
+    # Keep successful searches visible while the next one is still running.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("release-matrix")

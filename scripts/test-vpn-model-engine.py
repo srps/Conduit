@@ -504,7 +504,26 @@ class EvidenceTests(unittest.TestCase):
         _, out = quietly(ci.compare, self.root, self.specs, True)
         self.assertIn("liveness-helper-outage | 1.5 | 1.5 | 1.5", out)
         self.assertIn("liveness-restart-helper-store-outage | 1.5 | — | —", out)
+        self.assertIn("| 100 | 40 | 7 |", out)
         self.assertIn("Verified all", (self.root / "summary").read_text())
+
+    def test_checker_upgrade_and_single_override_nightly_have_complete_plans(self):
+        for specs, full in ((list(check.SPECS), False), (["override"], True)):
+            with self.subTest(specs=specs, full=full):
+                jobs = [("tlc", row) for row in check.reference_matrix(specs, full)["include"]]
+                if "detection" in specs:
+                    jobs += [("tlx", row) for row in check.matrix("detection", full=full)["include"]]
+                jobs.append(("tlx", {"spec": "override", "shard": "all"}))
+                required = ci.expected(specs, full)
+                actual = [(e, s.name) for e, row in jobs for s in ci.job_searches(e, **row, full=full)]
+                self.assertCountEqual(actual, required.keys(), "Match the Swift workflow's producers to the "
+                                      "selected models before accepting the independent reports (0071).")
+                for engine in check.BOTH_ENGINES:
+                    self.reports[engine]["cases"] = [self.result(engine, search)
+                                                     for (e, _), search in required.items() if engine == e]
+                self.save()
+                _, out = quietly(ci.compare, self.root, specs, full)
+                self.assertIn("override-liveness | 1.5 | 1.5 | " + ("1.5" if full else "—"), out)
 
     def test_missing_duplicate_unexpected_and_empty_evidence_fail(self):
         cases = self.reports["tlx"]["cases"]

@@ -68,6 +68,7 @@ def searches(spec):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec", choices=check.SPECS)
     args = parser.parse_args()
