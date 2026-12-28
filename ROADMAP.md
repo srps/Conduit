@@ -22,12 +22,10 @@ simulation (Sim) and open-source readiness (OSS).
 helper, [refresh it after upgrading](docs/release-installation.md#privileged-helper)
 to get the resolver cleanup fix. Both helper builds report protocol version 5.
 
-**Merged since 0.8.1.** HTTP response observers detach when the exchange
-ends ([#433](https://github.com/srps/Conduit/issues/433)), expired PAC work is skipped ([#438](https://github.com/srps/Conduit/issues/438)) and filtered logs follow the
-current history ([#478](https://github.com/srps/Conduit/issues/478)). Tunnel slots and health results stay with the right
-listener ([#437](https://github.com/srps/Conduit/issues/437)). Transparent TCP preserves bytes received during setup ([#436](https://github.com/srps/Conduit/issues/436)).
+[Unreleased](CHANGELOG.md#unreleased) tracks fixes merged since 0.8.1,
+including resolver recovery, `pmctl` destination checks and the stricter
+trusted-network validation script.
 
-Add user-visible changes to [Unreleased](CHANGELOG.md#unreleased) as they land.
 Check the [Homebrew cask](https://github.com/srps/homebrew-tap/blob/main/Casks/conduit.rb)
 against each published disk image, including its version and checksum.
 
@@ -36,22 +34,15 @@ against each published disk image, including its version and checksum.
 ### Stage 5 · Keep the shared runtime reliable [Rel, Sec, Sim]
 
 The app and daemon share a `RuntimeHost`. The app still runs it in process.
-Start with four independent fixes. Each should have its own regression test.
-
-| Order | Change | Acceptance check |
-| --- | --- | --- |
-| 1 | Reject incomplete `pmctl` destinations ([#482](https://github.com/srps/Conduit/issues/482)) | Supplying `--socket` or `--state-dir` without a value must fail before sending Stop. Omit both options to verify that the default still works. Track the other tools separately. |
-| 2 | Identify loopback endpoints precisely during recovery ([#447](https://github.com/srps/Conduit/issues/447)) | Preserve `127.example`. Recognize numeric loopback addresses and `localhost`, then check ownership before restoring a setting. |
-| 3 | Reject false passes in trusted-network validation ([#486](https://github.com/srps/Conduit/issues/486)) | Missing events, a silent resolver or a failed transfer cannot produce a pass. The untrusted check must avoid the direct queries it is trying to rule out. |
-| 4 | Keep resolver repair pending after a failed inspection ([#445](https://github.com/srps/Conduit/issues/445)) | Deny access, restore it and retry. A scan that could not read a file cannot declare adoption or cleanup complete. |
-
-Use isolated fixtures for these checks. New runtime behaviour also needs a
-`pm-sim` scenario. A passing fixture does not establish what happened on an
-installed Mac.
+Start with network changes. A delayed result must belong to the network
+and configuration that requested it. Reproduce each race with isolated
+fixtures and cover new runtime behaviour in `pm-sim`. Keep installed-Mac
+checks in [Owner and release checks](#owner-and-release-checks).
 
 ### Next fixes in the shared runtime [Rel, UI, Obs]
 
-1. **Network changes.** Fix the trust wait and late probe results ([#453](https://github.com/srps/Conduit/issues/453)).
+1. **Network changes.** Keep trust waiters pending until a decision, cancellation
+   or expiry. Prevent a retired probe from completing its replacement ([#453](https://github.com/srps/Conduit/issues/453)).
    Require a fresh network identity before offering **Trust Current Network**
    ([#474](https://github.com/srps/Conduit/issues/474)). Across a VPN, path or PAC change, prevent old probes and lookups
    from restoring direct routes ([#196](https://github.com/srps/Conduit/issues/196)), DNS answers ([#200](https://github.com/srps/Conduit/issues/200)) or PAC decisions
@@ -90,6 +81,10 @@ installed Mac.
 
 ### Engineering follow-ups [Eff, Obs, Sim]
 
+- **Command-line options.** `pmctl` validates explicit destinations before
+  contacting the daemon. Finish [#482](https://github.com/srps/Conduit/issues/482)
+  in the daemon, headless tools and diagnostics. Reject missing values and
+  invalid ports before choosing defaults. Preserve port zero where supported.
 - **Test reliability.** Keep host tests off unowned upstreams ([#318](https://github.com/srps/Conduit/issues/318)), replace
   timing and temporary-port assumptions ([#381](https://github.com/srps/Conduit/issues/381), [#391](https://github.com/srps/Conduit/issues/391), [#413](https://github.com/srps/Conduit/issues/413)), and make CI and
   simulator checks fail when required work never ran ([#489](https://github.com/srps/Conduit/issues/489), [#494](https://github.com/srps/Conduit/issues/494)).
@@ -130,7 +125,9 @@ Keep these checks separate from the next patch’s scope.
   and VPN-provided resolvers (0043, 0044), authentication prompts and DoH
   reachability (0045, 0052), full-tunnel sleep, wake and process death (0049)
   and office DNS fallback (0050). Repeat trust checks on moves both onto and
-  away from a trusted network (0058, 0061) once the validation script is fixed.
+  away from a trusted network (0058, 0061). Follow the [validation procedure](docs/decisions/0058-trust-a-named-network-for-the-proxies-names.md#invariants-and-verification)
+  with the VPN off and connection auditing enabled. Record any inconclusive
+  result separately from a pass.
 - **Hosted model checks.** Investigate the one-level difference in reported
   search depth ([#383](https://github.com/srps/Conduit/issues/383)).
   Keep the comparison required by [0057](docs/decisions/0057-check-the-vpn-models-with-tlx.md).

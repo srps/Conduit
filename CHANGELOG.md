@@ -7,9 +7,37 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ## Unreleased
 
+### Proxy and tunnels
+
+- Conduit releases HTTP response observers when each exchange ends. An
+  old exchange can no longer resume reads on a reused connection (#433).
+- The PAC evaluator skips requests that timed out while waiting in the
+  queue, leaving time for current requests (#438).
+- Transparent TCP connections preserve the order of bytes sent while
+  Conduit looks up the destination and opens the tunnel (#436).
+- Restarting a tunnel gives the new listener its own connection limit
+  and health history. Late results from the old listener stay with it (#437).
+
+### Network settings and DNS
+
+- Recovery preserves remote proxy and PAC hosts such as `127.example`.
+  It recognizes numeric loopback addresses and `localhost` regardless
+  of case, then checks whether the setting belongs to Conduit (#447).
+- If Conduit cannot inspect a resolver file during an upgrade, it records
+  which names still need checking. A failed inspection also keeps split-DNS
+  cleanup pending until Conduit can verify the result (#445).
+
+### Logs and tools
+
+- Filtered logs, the result count and copied text stay in sync as new
+  entries replace older ones (#478).
 - `pmctl` rejects incomplete or ambiguous paths before contacting the daemon.
   A missing `--socket` or `--state-dir` value can no longer send Stop to
   the default socket (#482).
+- The [trusted-network check](scripts/validate-trusted-network.sh) requires
+  current DNS evidence and completed transfers. On an untrusted network,
+  the script sends credential lookups only to Conduit and skips the direct
+  PAC fetch. Incomplete evidence gives `NOT TESTED` (#486).
 
 ## 0.8.1
 
