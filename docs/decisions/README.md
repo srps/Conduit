@@ -94,3 +94,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0068](0068-pull-requests-start-from-mains-build.md) | Pull requests start from main's build | accepted | implemented | none |
 | [0069](0069-build-tests-once-per-run.md) | Build ConduitTests once and share the test bundle across CI shards | accepted | implemented | passed |
 | [0070](0070-tlx-on-pull-requests-and-main.md) | Use tlx alone for routine pull requests and pushes to main | accepted | implemented | pending |
+| [0071](0071-parallel-vpn-model-checks.md) | Run the VPN checkers in parallel and test progress proofs alongside TLC | accepted | implemented | passed |

@@ -30,6 +30,67 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-28 — Parallel VPN model checks and a trial of progress proofs
+
+[Decision 0071](../docs/decisions/0071-parallel-vpn-model-checks.md) reduces the
+time spent waiting for full model checks. The [v0.8.1 release](https://github.com/srps/Conduit/actions/runs/52183302909)
+spent 110 min 54 s in the detection `rest` job. Detection now separates
+`helper-liveness` and `helper-safety` at full bounds. Override separates
+`relay-safety`. The combined outage still runs only on tlx and checks for
+enough space before removing runner SDKs.
+
+The independent Linux runners check the same effective models and bounds.
+The [comparison](vpn-detection/ci.py) expects 60 tlx results, 59 direct TLC
+results and 20 supplementary TLC results for both full tiers together.
+All 45 historical mutants still have to fail on both engines through
+their expected properties. The selection rules of 0070 still apply.
+
+`NoStuckUnknown`, `VPNReconnects`, `EventuallyWithdrawn` and `KeyReturns`
+use equivalent recurrence formulas. `FilesFollowVPN` still requires
+stabilization. Direct positive TLC runs check liveness once the graph is
+complete. The separate [detection](vpn-detection/VPNDetectionProgress.tla)
+and [override](vpn-detection/VPNDNSOverrideProgress.tla) proofs require
+progress on that same graph. Their controls include every temporal mutant
+and a cycle between the two detection initial states. A failed lemma
+needs the direct search to distinguish a broken proof from a product bug.
+
+All 119 direct results matched the previous release on the [manual full
+run](https://github.com/srps/Conduit/actions/runs/52206409402). The six
+proofs reproduced these full-tier graphs. The last row is the additional
+tlx-only check. Its graph is also explored by `safety-helper-outage`.
+
+| Check | Generated | Distinct | Depth |
+| --- | ---: | ---: | ---: |
+| `lost-notification` | 26,303,328 | 5,746,085 | 60 |
+| `liveness` | 4,771,967 | 1,091,350 | 57 |
+| `liveness-helper-outage` | 47,089,681 | 8,661,142 | 59 |
+| `liveness-restart-helper-outage` | 4,682,859 | 1,026,017 | 52 |
+| `override-liveness` | 133,536,201 | 21,540,382 | 39 |
+| `override-helper-faults` | 161,060,395 | 26,636,604 | 41 |
+| `liveness-restart-helper-store-outage` | 252,611,508 | 43,855,938 | 68 |
+
+At default bounds `lost-notification` and `liveness` explore the same
+graphs as above. The restart cases run only at full bounds. The other
+three direct temporal checks have smaller default graphs.
+
+| Check | Generated | Distinct | Depth |
+| --- | ---: | ---: | ---: |
+| `liveness-helper-outage` | 847,506 | 197,144 | 43 |
+| `override-liveness` | 11,779,244 | 2,161,265 | 37 |
+| `override-helper-faults` | 8,146,689 | 1,594,756 | 36 |
+
+From the [planner](https://github.com/srps/Conduit/actions/runs/52206409402/job/161439828331)
+through the [comparison of all 139 results](https://github.com/srps/Conduit/actions/runs/52206409402/job/161450713983),
+the manual run took about 27 min 05 s on commit 14fbd72b. The same interval
+through the last model job on v0.8.1 took 111 min 04 s. These are single
+observations on different runner allocations. They exclude the macOS build.
+
+The [detection trial](https://github.com/srps/Conduit/actions/runs/52206409402/job/161439951096)
+took 8 min 19 s and the [override trial](https://github.com/srps/Conduit/actions/runs/52206409402/job/161439951071)
+took 10 min 36 s. Both include the controls. The [combined job](https://github.com/srps/Conduit/actions/runs/52206409402/job/161439950835)
+found 85 GiB free and reached the checker step in 3 s. The [engine tests](../scripts/test-vpn-model-engine.py)
+exercise missing or mismatched evidence and incorrect outcomes.
+
 ## 2026-12-27 — Routine pull requests and pushes to main use tlx alone
 
 [Decision 0070](../docs/decisions/0070-tlx-on-pull-requests-and-main.md)
