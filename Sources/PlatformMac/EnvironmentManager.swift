@@ -541,7 +541,7 @@ package final class EnvironmentManager: @unchecked Sendable {
         if let launchdOwned, launchdOwned[name] == nil { return false }
         // Decided beside our proxy URL, without a read: unsetting needs
         // none, and the URL may be gone by the next teardown.
-        if launchdOwned == nil, bypassResidue, Self.bypassVariableNames.contains(name) { return true }
+        if launchdOwned == nil, Self.bypassVariableNames.contains(name) { return bypassResidue }
         let value: String
         switch readLaunchdVariable(name) {
         case .present(let present): value = present
@@ -553,12 +553,14 @@ package final class EnvironmentManager: @unchecked Sendable {
     }
 
     private func loopbackResidueExists() -> Bool {
-        launchdVariableNames.contains { isLoopbackProxyValue(readLaunchdValue($0)) }
+        launchdVariableNames.contains { name in
+            !Self.bypassVariableNames.contains(name) && isLoopbackProxyValue(readLaunchdValue(name))
+        }
     }
 
     private func isLoopbackProxyValue(_ value: String?) -> Bool {
         guard let value, let host = URL(string: value)?.host else { return false }
-        return host == "localhost" || host == "::1" || host.hasPrefix("127.")
+        return LocationSettingsRecovery.isLoopback(host)
     }
 
     /// Journal value for a variable whose current state could not be read.

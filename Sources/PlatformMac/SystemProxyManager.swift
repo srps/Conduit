@@ -607,14 +607,14 @@ package final class SystemProxyManager: @unchecked Sendable {
         for service in services {
             for type in ["webproxy", "securewebproxy"] {
                 let state = readProxyState(service: service, type: type)
-                if state.enabled, Self.isLoopbackHost(state.host), !state.port.isEmpty {
+                if state.enabled, LocationSettingsRecovery.isLoopback(state.host), !state.port.isEmpty {
                     ports.insert(state.port)
                 }
             }
             let auto = readAutoproxy(service: service)
             if auto.enabled,
                let url = URL(string: auto.url),
-               Self.isLoopbackHost(url.host ?? ""),
+               LocationSettingsRecovery.isLoopback(url.host ?? ""),
                let port = url.port {
                 ports.insert(String(port))
             }
@@ -874,7 +874,7 @@ package final class SystemProxyManager: @unchecked Sendable {
         /// a port we no longer use is exactly the residue worth discarding.
         func matchesPACURL(_ url: String) -> Bool {
             guard !url.isEmpty, let parsed = URL(string: url) else { return false }
-            guard SystemProxyManager.isLoopbackHost(parsed.host ?? "") else { return false }
+            guard LocationSettingsRecovery.isLoopback(parsed.host ?? "") else { return false }
             if let parsedPort = parsed.port, String(parsedPort) == pacPort { return true }
             return parsed.path == LocalPACServer.pacPath
         }
@@ -896,18 +896,12 @@ package final class SystemProxyManager: @unchecked Sendable {
         let services = (try? connectedNetworkServices(logger: nil)) ?? allNetworkServices()
         return services.contains { service in
             let web = readProxyState(service: service, type: "webproxy")
-            if web.enabled, Self.isLoopbackHost(web.host) { return true }
+            if web.enabled, LocationSettingsRecovery.isLoopback(web.host) { return true }
             let secure = readProxyState(service: service, type: "securewebproxy")
-            if secure.enabled, Self.isLoopbackHost(secure.host) { return true }
+            if secure.enabled, LocationSettingsRecovery.isLoopback(secure.host) { return true }
             let auto = readAutoproxy(service: service)
-            return auto.enabled && Self.isLoopbackHost(URL(string: auto.url)?.host ?? "")
+            return auto.enabled && LocationSettingsRecovery.isLoopback(URL(string: auto.url)?.host ?? "")
         }
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        return trimmed == "localhost" || trimmed == "::1" || trimmed.hasPrefix("127.")
     }
 
     private func readBypassDomainsStrict(service: String) -> [String]? {

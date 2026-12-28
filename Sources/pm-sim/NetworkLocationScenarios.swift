@@ -230,7 +230,11 @@ enum NetworkLocationScenarios {
         try corrupt.write(to: corruptFile)
         let corruptJournal = PlatformStateJournal(fileURL: corruptFile)
         let corruptStore = FakeNetworkLocationStore(snapshot: .init(activeLocationID: home, services: services))
+        let foreignPAC: [String: NetworkSettingValue] = [
+            "ProxyAutoConfigEnable": .number(1), "ProxyAutoConfigURLString": .text("http://127.example:7777/proxy.pac")
+        ]
         corruptStore.edit {
+            $0.services[1].proxies = foreignPAC
             $0.services[0].proxies = ["HTTPProxy": .text(config.effectiveClientHost), "HTTPPort": .number(config.localPort), "HTTPEnable": .number(1)]
             $0.services[0].dns = localDNS
         }
@@ -312,6 +316,7 @@ enum NetworkLocationScenarios {
                 .init("inactive recovery failure cannot skip teardown on an empty active location", outstandingPreventsSkip && inactiveProxyRestored),
                 .init("oversized request rejects before journal capture or mutation", oversizedRejected && beforeOversized == afterOversized && !journal.hasRecords(for: .systemProxy)),
                 .init("manual bypass limits warn without blocking routing or PAC startup", bypassWarningAtBoundary),
+                .init("corrupt journal recovery preserves the remote 127.example PAC (#447)", corruptSnapshot.services[1].proxies == foreignPAC),
                 .init("corrupt journal recovery clears recognized residue and preserves evidence", corruptFailures == 2 && corruptResidueCleared && corruptEvidencePreserved && !corruptRecovery.isCleared(kind: .dns)),
                 .init("unreadable journal withholds new environment and resolver publication", newSurfaceWritesBlocked),
                 .init("apply retries in a valid location after an empty location released all records", emptyRetrySucceeded),

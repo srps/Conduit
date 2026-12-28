@@ -103,7 +103,8 @@ package final class LocationSettingsRecovery: @unchecked Sendable {
     }
 
     static func isLoopback(_ host: String) -> Bool {
-        host == "localhost" || host == "::1" || host.hasPrefix("127.")
+        // The listener's numeric parser uses C strings. Never classify only the prefix of a stored value.
+        !host.utf8.contains(0) && ProxyConfig.loopbackBindHost(host) != nil
     }
 
     package func validateSnapshot() throws { _ = try store.snapshot() }

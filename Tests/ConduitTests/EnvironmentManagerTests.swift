@@ -413,16 +413,26 @@ final class EnvironmentManagerTests: XCTestCase {
         XCTAssertNil(launchctl.environment["HTTPS_PROXY"])
     }
 
-    /// And the converse: variables that are not ours are left alone.
-    func testTeardownLeavesForeignVariablesAloneWhenNothingWasApplied() throws {
-        launchctl.environment["HTTP_PROXY"] = "http://corp.example:8080"
+    func testTeardownKeepsForeignProxyAndBypassValuesWhenNothingWasApplied() throws {
+        let foreign = ["HTTP_PROXY": "http://127.example:8080", "HTTPS_PROXY": "http://corp.example:8080",
+                       "NO_PROXY": "localhost,.corp.example", "no_proxy": "http://127.0.0.1:3128"]
+        launchctl.environment = foreign
 
         try makeManager().clear(logger: nil)
 
-        XCTAssertEqual(
-            launchctl.environment["HTTP_PROXY"], "http://corp.example:8080",
-            "never having applied is not a licence to unset the user's own variable"
-        )
+        XCTAssertEqual(launchctl.environment, foreign,
+                       "Only a loopback proxy URL can identify unrecorded bypass residue. A 127.* name or bypass value cannot (#447).")
+    }
+
+    func testTeardownRecognizesOldLoopbackPortsWithoutTouchingOtherProxies() throws {
+        launchctl.environment = ["HTTP_PROXY": "http://LOCALHOST:8123", "HTTPS_PROXY": "http://127.23.4.5:8124",
+                                 "http_proxy": "http://[::1]:8125", "https_proxy": "http://127.example:8126",
+                                 "NO_PROXY": ".corp.example"]
+
+        try makeManager().clear(logger: nil)
+
+        XCTAssertEqual(launchctl.environment, ["https_proxy": "http://127.example:8126"],
+                       "Migrate genuine local endpoints and their bypass list while retaining unrelated proxies (#447).")
     }
 
     // MARK: - Shell profile block
