@@ -91,13 +91,11 @@ package final class DNSManager: @unchecked Sendable {
         self.journal = journal
     }
 
-    /// Whether resolver files may still be ours to remove: the journal names
-    /// domains, or cannot be read. A journal that has never seen this surface
-    /// answers `false`: `recoverLegacyOwnership` settles that state once, at
-    /// launch, and every writer records from then on.
+    /// Switch-off cleanup may still have work. A pending inspection permits checking the file,
+    /// never removing it without a positive match.
     package func hasManagedState() -> Bool {
         guard let journal else { return false }
-        return journal.fileState == .unreadable || journal.hasRecords(for: .resolverFile)
+        return journal.fileState == .unreadable || journal.hasRecords(for: .resolverFile) || journal.pendingResolverDomains != nil
     }
 
     /// Runs `body` as one operation: nothing else this manager does can land
@@ -119,12 +117,7 @@ package final class DNSManager: @unchecked Sendable {
         }
 
         let path = resolverFilePath(for: domain)
-        var entry = stat()
-        guard lstat(path, &entry) == 0 else {
-            let code = errno
-            if code == ENOENT { return nil }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
-        }
+        guard let entry = try resolverMetadata(domain) else { return nil }
         let identity = fingerprint(entry)
         guard entry.st_mode & S_IFMT == S_IFLNK else { return identity }
         var target = stat()
@@ -162,27 +155,28 @@ package final class DNSManager: @unchecked Sendable {
     /// switch-on teardown and removes the configured domains as well, because
     /// there a lost record must not strand a file. No-op without a journal.
     ///
-    /// `configs` matters only when the journal cannot be read, where the
-    /// files themselves are scanned instead (`adoptFilesWeWrote`); pass every
-    /// config whose domains may be on disk — the caller's previous one too,
-    /// when a single save edited the entries and turned the switch off. A
-    /// readable journal is trusted as it stands, including one that has
-    /// never seen this surface: a user's own file can carry the same
-    /// `nameserver` line this app would write, so contents alone are not
-    /// evidence of ours, and the switch having been on is not either — it can
-    /// be flipped with every runtime stopped and no writer run.
+    /// An unreadable journal requires examining the configured files. With a readable
+    /// journal only a pending upgrade scan permits another inspection, and only for
+    /// its unresolved names. Include the previous config on a save that edits the
+    /// entries and switches management off at the same time.
     package func clearRecorded(configs: [ProxyConfig], logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
         guard let journal else { return }
-        if journal.fileState == .unreadable {
-            if let adoption = adoptFilesWeWrote(configs: configs, unambiguousOnly: false, because: "the resolver journal is unreadable") {
-                logger?.log(.warning, adoption.report, category: .system)
-            }
+        var inspectionFailure: InspectionFailure?
+        let unreadable = journal.fileState == .unreadable
+        let pending = journal.pendingResolverDomains
+        if unreadable || pending != nil {
+            let scan = try adoptFilesWeWrote(
+                configs: configs, journal: journal, unambiguousOnly: !unreadable, retry: unreadable ? nil : pending,
+                because: unreadable ? "the resolver journal is unreadable" : "the upgrade scan was incomplete"
+            )
+            logger?.log(.warning, scan.adoption.report, category: .system)
+            inspectionFailure = scan.failure
         }
         let recorded = journal.scopes(for: .resolverFile)
-        guard !recorded.isEmpty else { return }
-        try removeAll(recorded, source: "switch_off", logger: logger)
+        if !recorded.isEmpty { try removeAll(recorded, source: "switch_off", logger: logger) }
+        if let inspectionFailure { throw inspectionFailure }
     }
 
     /// Records the entry files a start found already in place.
@@ -199,9 +193,12 @@ package final class DNSManager: @unchecked Sendable {
         operations.lock()
         defer { operations.unlock() }
         guard journal != nil else { return }
-        for entry in getEntries(from: config, vpnConnected: vpnConnected)
-        where FileManager.default.fileExists(atPath: resolverFilePath(for: entry.domain)) {
-            journal?.recordPrior(surface: .resolverFile, scope: entry.domain, value: nil)
+        for entry in getEntries(from: config, vpnConnected: vpnConnected) {
+            do {
+                if try resolverMetadata(entry.domain) != nil {
+                    journal?.recordPrior(surface: .resolverFile, scope: entry.domain, value: nil)
+                }
+            } catch { continue } // Already reported. An unreadable path cannot establish ownership.
         }
     }
 
@@ -211,8 +208,8 @@ package final class DNSManager: @unchecked Sendable {
     /// fix — so an upgrade can carry them under a switch that is already off,
     /// where no start, stop or quit would look for them.
     ///
-    /// Runs only while the journal has never seen this surface, and settles
-    /// it either way so it never runs again. What separates an upgrade from a
+    /// Runs once for an unseen surface. An incomplete scan retries only the
+    /// names it could not inspect (#445). What separates an upgrade from a
     /// fresh install is `configFilePredatesLaunch`: a fresh install has no
     /// config file yet and therefore nothing configured that an older release
     /// could have written, so it is settled without a scan and a user's own
@@ -243,26 +240,31 @@ package final class DNSManager: @unchecked Sendable {
         defer { operations.unlock() }
         guard let journal else { return .nothingToDo(.noJournal) }
         guard journal.fileState != .unreadable else { return .skipped(.journalUnreadable) }
-        guard journal.ownership(of: .resolverFile) == .unknown,
-              !journal.hasRecords(for: .resolverFile) else { return .nothingToDo(.alreadySettled) }
-        guard configFilePredatesLaunch else {
-            journal.markReleased(surface: .resolverFile)
-            return .nothingToDo(.freshInstall)
+        let pending = journal.pendingResolverDomains
+        if pending == nil {
+            guard journal.ownership(of: .resolverFile) == .unknown,
+                  !journal.hasRecords(for: .resolverFile) else { return .nothingToDo(.alreadySettled) }
+            guard configFilePredatesLaunch else {
+                journal.markReleased(surface: .resolverFile)
+                return .nothingToDo(.freshInstall)
+            }
         }
-        guard var adoption = adoptFilesWeWrote(
-            configs: configs,
-            unambiguousOnly: true,
-            resolversManaged: resolversManaged,
-            because: "this is the first launch of a release that records resolver files"
-        ) else { return .nothingToDo(.noJournal) }
-        guard !resolversManaged, journal.hasRecords(for: .resolverFile) else { return .adoptedLegacyFiles(adoption) }
         do {
-            try clearRecorded(configs: configs, logger: logger)
-            adoption.removed = !journal.hasRecords(for: .resolverFile)
+            var scan = try adoptFilesWeWrote(
+                configs: configs, journal: journal, unambiguousOnly: true, retry: pending,
+                resolversManaged: resolversManaged,
+                because: pending == nil ? "this is the first launch of a release that records resolver files"
+                    : "the previous launch could not inspect every resolver"
+            )
+            if !resolversManaged && journal.hasRecords(for: .resolverFile) {
+                try removeAll(journal.scopes(for: .resolverFile), source: "switch_off", logger: logger)
+                scan.adoption.removed = !journal.hasRecords(for: .resolverFile)
+            }
+            if let failure = scan.failure { return .failed(reason: failure.localizedDescription) }
+            return .adoptedLegacyFiles(scan.adoption)
         } catch {
-            return .failed(reason: "could not remove the resolver files an earlier release left: \(error.displayDescription)")
+            return .failed(reason: "could not recover resolver ownership: \(error.displayDescription)")
         }
-        return .adoptedLegacyFiles(adoption)
     }
 
     /// Rebuilds the journal's list of our files from the files themselves.
@@ -278,58 +280,64 @@ package final class DNSManager: @unchecked Sendable {
     /// else's and is left alone, while a match is taken as ours — which is why
     /// the callers limit when this runs at all, and why `unambiguousOnly`
     /// restricts the match to intercept files, whose contents name this app's
-    /// own forwarder port and which nobody writes by hand. Matching
-    /// files are recorded, which also rewrites the journal as a readable one,
-    /// so a removal that fails below keeps its record and the next teardown
-    /// retries it. Nothing matching settles the surface as released rather
-    /// than leave it forever suspect.
-    ///
-    /// Returns what it found, with the log line for it, rather than logging:
-    /// at launch the host emits an event first. `nil` without a journal.
+    /// own forwarder port and which nobody writes by hand. Keep each unreadable name separate
+    /// from positive matches so cleaning a sibling cannot settle its inspection (#445).
     private func adoptFilesWeWrote(
         configs: [ProxyConfig],
+        journal: PlatformStateJournal,
         unambiguousOnly: Bool,
+        retry: [String]? = nil,
         resolversManaged: Bool = false,
         because reason: String
-    ) -> LegacyResolverAdoption? {
-        guard let journal else { return nil }
+    ) throws -> (adoption: LegacyResolverAdoption, failure: InspectionFailure?) {
         var adopted: [String] = []
         var foreign: [String] = []
+        var unjudged: [String] = []
+        var pending: [String] = []
+        var firstFailure: InspectionFailure?
         let expectedByDomain = expectedFileContents(configs: configs, includeEntries: !unambiguousOnly)
-        for (domain, expected) in expectedByDomain {
-            guard let actual = try? String(contentsOfFile: resolverFilePath(for: domain), encoding: .utf8) else { continue }
-            if expected.contains(actual.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                journal.recordPrior(surface: .resolverFile, scope: domain, value: nil)
-                adopted.append(domain)
-            } else {
-                foreign.append(domain)
-            }
-        }
-        if adopted.isEmpty {
-            journal.markReleased(surface: .resolverFile)
-        }
-        // The entry files this scan declined to judge are named, not passed
-        // over: an earlier release may well have written them, and the user
-        // is the only one who can tell. Silently leaving them would be the
-        // one outcome nobody could act on.
-        var unjudged = Set<String>()
+        var candidates = Set(expectedByDomain.keys)
         if unambiguousOnly {
             for config in configs {
-                for entry in config.dnsEntries
-                where entry.enabled && !entry.servers.isEmpty && expectedByDomain[entry.domain] == nil
-                    && FileManager.default.fileExists(atPath: resolverFilePath(for: entry.domain)) {
-                    unjudged.insert(entry.domain)
+                for entry in config.dnsEntries where entry.enabled && !entry.servers.isEmpty {
+                    candidates.insert(entry.domain)
                 }
             }
         }
-        var report = "Recovered resolver ownership from the files themselves because \(reason): \(adopted.count) written by this app"
+        // Only a current intercept pattern can authorize adoption on retry. A name dropped from the
+        // config can still need inspection, but any file found there is left for the user.
+        if let retry { candidates = Set(retry.filter(DomainNameSyntax.isValid)) }
+        for domain in candidates.sorted() {
+            do {
+                guard let expected = expectedByDomain[domain] else {
+                    if try resolverMetadata(domain) != nil { unjudged.append(domain) }
+                    continue
+                }
+                guard let actual = try resolverContents(domain) else { continue }
+                if expected.contains(actual) {
+                    adopted.append(domain)
+                } else {
+                    foreign.append(domain)
+                }
+            } catch {
+                pending.append(domain)
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+        try journal.recordResolverScan(adopted: adopted, pending: pending)
+        var report = "Checked resolver ownership from the files themselves because \(reason): \(adopted.count) written by this app"
+        if !pending.isEmpty {
+            report += ", \(pending.count) pending inspection"
+        }
         if !foreign.isEmpty {
-            report += ", \(foreign.count) with other contents left alone (\(foreign.sorted().joined(separator: ", ")))"
+            report += ", \(foreign.count) with other contents left alone (\(foreign.joined(separator: ", ")))"
         }
         report += "."
-        if !unjudged.isEmpty {
+        if retry != nil && !unjudged.isEmpty {
+            report += " Left files without a matching intercept rule in place: \(unjudged.joined(separator: ", "))."
+        } else if !unjudged.isEmpty {
             report += " \(unjudged.count) entry file(s) for configured domains left in place, because a user can write the same"
-                + " contents by hand: \(unjudged.sorted().joined(separator: ", ")). "
+                + " contents by hand: \(unjudged.joined(separator: ", ")). "
             // With the switch on they are this app's to manage — the next
             // proxy start records the ones that match and removes them at
             // stop — so telling the user to delete them would have them
@@ -339,9 +347,49 @@ package final class DNSManager: @unchecked Sendable {
                 ? "The next proxy start takes over the ones that match its configuration."
                 : "If an earlier Conduit release wrote them, remove them from \(resolverDirectory) yourself."
         }
-        return LegacyResolverAdoption(
-            adopted: adopted.sorted(), foreign: foreign.sorted(), unjudged: unjudged.sorted(), removed: false, report: report
+        let adoption = LegacyResolverAdoption(
+            adopted: adopted, foreign: foreign, unjudged: unjudged, removed: false, report: report
         )
+        return (adoption, firstFailure)
+    }
+
+    private struct InspectionFailure: LocalizedError {
+        let detail: String
+        var errorDescription: String? { "Could not inspect resolver \(detail). Restore access and retry." }
+    }
+
+    private func inspectionFailure(_ domain: String, reason: String) -> InspectionFailure {
+        let detail = "domain=\(domain) reason=\(reason)"
+        eventSink?(RuntimeEvent(kind: .config, event: "platform.resolver_inspection_failed", detail: detail))
+        return InspectionFailure(detail: detail)
+    }
+
+    /// Only ENOENT establishes absence. An inaccessible parent makes fileExists return false as well.
+    private func resolverMetadata(_ domain: String) throws(InspectionFailure) -> stat? {
+        var entry = stat()
+        guard lstat(resolverFilePath(for: domain), &entry) == 0 else {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw inspectionFailure(domain, reason: ConfigurationFileReadStep.statusFailed(code).summary)
+        }
+        return entry
+    }
+
+    private func resolverContents(_ domain: String) throws(InspectionFailure) -> String? {
+        do {
+            let data = try ConfigurationFileReader.read(at: URL(fileURLWithPath: resolverFilePath(for: domain)))
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch .missing {
+            return nil
+        } catch {
+            throw inspectionFailure(domain, reason: error.summary)
+        }
+    }
+
+    /// A failed inspection has already emitted the reason. It cannot certify cleanup or settle a repair.
+    private func resolverMayRemain(_ domain: String) -> Bool {
+        do { return try resolverMetadata(domain) != nil }
+        catch { return true }
     }
 
     /// What this app would have written for each configured domain, across
@@ -475,32 +523,15 @@ package final class DNSManager: @unchecked Sendable {
 
         return enabledEntries.allSatisfy { entry in
             let expected = entry.servers.map { "nameserver \($0)" }.joined(separator: "\n")
-            let filePath = resolverFilePath(for: entry.domain)
-            guard let actual = try? String(contentsOfFile: filePath, encoding: .utf8) else { return false }
-            return actual.trimmingCharacters(in: .whitespacesAndNewlines)
-                == expected.trimmingCharacters(in: .whitespacesAndNewlines)
+            do { return try resolverContents(entry.domain) == expected }
+            catch { return false } // An inspection failure cannot establish that the desired file is applied.
         }
     }
 
     package func isCleared(config: ProxyConfig) -> Bool {
-        let enabledEntries = config.dnsEntries.filter(\.enabled)
-        let interceptDomains = getInterceptDomains(from: config, forCleanup: true)
-
-        let entriesCleared = enabledEntries.allSatisfy { entry in
-            !FileManager.default.fileExists(atPath: resolverFilePath(for: entry.domain))
-        }
-
-        let interceptCleared = interceptDomains.allSatisfy { domain in
-            !FileManager.default.fileExists(atPath: resolverFilePath(for: domain))
-        }
-
-        // A recorded domain the config no longer names is still ours on disk;
-        // without this a host guarding `clear` on `isCleared` would skip it.
-        let recordedCleared = (journal?.scopes(for: .resolverFile) ?? []).allSatisfy { domain in
-            !FileManager.default.fileExists(atPath: resolverFilePath(for: domain))
-        }
-
-        return entriesCleared && interceptCleared && recordedCleared
+        !entryFilesPresent(config: config)
+            && !getInterceptDomains(from: config, forCleanup: true).contains(where: resolverMayRemain)
+            && !(journal?.scopes(for: .resolverFile) ?? []).contains(where: resolverMayRemain)
     }
 
     // MARK: - Apply / Clear
@@ -526,7 +557,7 @@ package final class DNSManager: @unchecked Sendable {
             // handler only fires on a state *flip*, so files stranded while
             // the VPN is already down stay stranded. A start is the one moment
             // that can be relied on to fix it.
-            if entryFilesPresent(config: config) {
+            if try entriesExist(config: config) {
                 try clearEntryFiles(config: config, logger: logger)
             }
             logger?.log(.notice, "Split-DNS entry files deferred until the VPN connects (their servers are tunnel-internal).", category: .system)
@@ -656,9 +687,15 @@ package final class DNSManager: @unchecked Sendable {
     /// until someone removes it. Callers deciding whether there is anything to
     /// clean up have to ask the filesystem.
     package func entryFilesPresent(config: ProxyConfig) -> Bool {
-        config.dnsEntries
-            .filter(\.enabled)
-            .contains { FileManager.default.fileExists(atPath: resolverFilePath(for: $0.domain)) }
+        do { return try entriesExist(config: config) }
+        catch { return true }
+    }
+
+    private func entriesExist(config: ProxyConfig) throws -> Bool {
+        try config.dnsEntries.contains { entry in
+            guard entry.enabled else { return false }
+            return try resolverMetadata(entry.domain) != nil
+        }
     }
 
     /// Writes only the static split-DNS entry files. Called when the VPN
@@ -705,7 +742,7 @@ package final class DNSManager: @unchecked Sendable {
     package func clearUnconfiguredRecordedFiles(config: ProxyConfig, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
-        let unconfigured = unconfiguredRecordedDomains(config: config)
+        let unconfigured = try unconfiguredRecordedDomains(config: config)
         guard !unconfigured.isEmpty else { return }
         try removeAll(unconfigured, source: "unconfigured", logger: logger)
     }
@@ -717,9 +754,8 @@ package final class DNSManager: @unchecked Sendable {
     /// after a stop's clear failed, which a deleted entry's file can be
     /// behind even when every configured entry file is gone.
     package func unconfiguredRecordedFilesPresent(config: ProxyConfig) -> Bool {
-        unconfiguredRecordedDomains(config: config).contains {
-            FileManager.default.fileExists(atPath: resolverFilePath(for: $0))
-        }
+        do { return try unconfiguredRecordedDomains(config: config).contains(where: resolverMayRemain) }
+        catch { return true } // A failed alias check left ownership uncertain.
     }
 
     /// Domains the journal names as ours that the config names neither as an
@@ -737,27 +773,21 @@ package final class DNSManager: @unchecked Sendable {
     /// file just written under the new one. On a case-sensitive volume the
     /// two are distinct files and the old one is stale. A trailing dot is
     /// not folded: `/etc/resolver/<domain>.` is a different file everywhere.
-    private func unconfiguredRecordedDomains(config: ProxyConfig) -> [String] {
+    private func unconfiguredRecordedDomains(config: ProxyConfig) throws -> [String] {
         guard let journal else { return [] }
         let written = config.dnsEntries.filter { $0.enabled && !$0.servers.isEmpty }.map(\.domain)
         let named = written + getInterceptDomains(from: config)
         let exact = Set(named)
         var byFolded: [String: [String]] = [:]
         for domain in named { byFolded[domain.lowercased(), default: []].append(domain) }
-        return journal.scopes(for: .resolverFile).filter { recorded in
+        return try journal.scopes(for: .resolverFile).filter { recorded in
             guard !exact.contains(recorded) else { return false }
-            let sameFile = byFolded[recorded.lowercased(), default: []].contains {
-                isSameFile(resolverFilePath(for: recorded), resolverFilePath(for: $0))
+            let sameFile = try byFolded[recorded.lowercased(), default: []].contains { configured in
+                guard let a = try resolverMetadata(recorded), let b = try resolverMetadata(configured) else { return false }
+                return a.st_dev == b.st_dev && a.st_ino == b.st_ino
             }
             return !sameFile
         }
-    }
-
-    /// Whether two paths name one existing file (device and inode).
-    private func isSameFile(_ first: String, _ second: String) -> Bool {
-        var a = stat(), b = stat()
-        guard lstat(first, &a) == 0, lstat(second, &b) == 0 else { return false }
-        return a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
     /// Writes only the intercept-rule resolver files. The sole writer of
@@ -934,7 +964,7 @@ package final class DNSManager: @unchecked Sendable {
         // Every record gone means nothing of ours is left on this surface,
         // whether this call removed the last file or an earlier one did. A
         // failed removal keeps its record, so this never releases over one.
-        if let journal, !journal.hasRecords(for: .resolverFile) {
+        if let journal, !journal.hasRecords(for: .resolverFile), journal.pendingResolverDomains == nil {
             journal.markReleased(surface: .resolverFile)
         }
         if !unique.isEmpty {

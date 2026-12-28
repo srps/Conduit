@@ -51,6 +51,18 @@ enum SplitDNSRepairScenarios {
         let strandedAndReported = machine.resolverFile(for: "corp.example") != nil
             && repair.pending?.operation == .remove && count("platform.split_dns_failed") == 1
 
+        // A later VPN sweep has no configured entries. Its recorded residue is temporarily inaccessible (#445).
+        var edited = config
+        edited.dnsEntries = []
+        let root = machine.resolverDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: root)
+        let observation = SplitDNSEntryFileRepair.Observation.after(.succeeded(.remove), config: edited, dnsManager: dns)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root)
+        repair.record(observation.outcome, source: .vpnTransition, residue: observation.residue, report: report)
+        let inspectionPending = repair.pending?.operation == .remove && count("platform.split_dns_repaired") == 0
+            && cleanupLog.events.contains { $0.event == "platform.resolver_inspection_failed" }
+            && machine.resolverFile(for: "corp.example") != nil
+
         // Phase 2: the helper is still refusing; an observation retries nothing.
         let quietWhileRefused = !repair.shouldRetry(helperAvailable: false)
 
@@ -119,6 +131,7 @@ enum SplitDNSRepairScenarios {
                 .init("the removal failure and its successful retry have separate cleanup events", accounted),
                 .init("a refused first write leaves a foreign resolver alone at switch-off", untouched),
                 .init("a refused removal on a VPN drop leaves the entry file and reports it", strandedAndReported),
+                .init("a denied residue inspection reports the failure and keeps the repair pending (#445)", inspectionPending),
                 .init("nothing is retried while the helper still refuses", quietWhileRefused),
                 .init("the first observation of the helper available removes the file, with its events", repaired),
                 .init("a write refused with the tunnel up is not replayed after it went down", noStaleWrite),
