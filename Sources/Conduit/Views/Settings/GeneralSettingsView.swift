@@ -96,13 +96,7 @@ struct GeneralSettingsView: View {
             Section {
                 Toggle("Verbose logging", isOn: $appState.config.verboseLogging)
                     .help("When enabled, debug and info messages are included in stderr and the in-app event list.")
-                Toggle("File logging", isOn: Binding(
-                    get: { appState.appPreferences.fileLoggingEnabled },
-                    set: { enabled in
-                        appState.appPreferences.fileLoggingEnabled = enabled
-                        appState.logStore.logFileURL = enabled ? appState.logFileURL : nil
-                    }
-                ))
+                Toggle("File logging", isOn: $appState.appPreferences.fileLoggingEnabled)
                 // Not "all log entries": the file gets what passes the sink's
                 // level, which is notice-and-up unless verbose logging is on.
                 .help("Append notice-and-up entries (everything, with verbose logging) to the log file below, rolled at 5 MB with 3 archives kept. On by default.")

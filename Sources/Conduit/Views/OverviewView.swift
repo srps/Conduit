@@ -262,7 +262,7 @@ struct OverviewView: View {
             if appState.configurationNeedsReload {
                 Button("Reload from Disk") { appState.reloadConfigurationFromDisk() }
                     .controlSize(.small)
-                    .help("Discard unsaved Settings edits, read the configuration files again and apply them.")
+                    .help("Replace current edits with settings from disk and apply eligible changes. Edits made during Reload are kept.")
             }
             Button {
                 appState.lastErrorMessage = nil

@@ -124,6 +124,11 @@ cover reload writing nothing and a newer Stop or Start superseding it. The `runt
 ([`RuntimeHostEffectsScenarios.swift`](../../Sources/pm-sim/RuntimeHostEffectsScenarios.swift)) reloads through the client, refusing
 a malformed file whole and adopting an external edit with no write. As decided, no daemon reload endpoint is added.
 
+The app checks the command's adoption before reading the editor (#471). The Reload click covers only drafts present at that
+instant. A later edit keeps both drafts and their original baselines. The activation parity tests hold the store read, edit
+preferences, then verify the stale runtime draft conflicts while the preference saves independently. They also cover refusal,
+a held repair, listener presentation and the file writer's lifetime.
+
 Does not prove: installed-app behavior, real VPN/auth/PAC operation or daemon handoff.
 
 ## Open questions
