@@ -581,26 +581,29 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         withExtendedLifetime(held) {}
     }
 
-    /// A DNS Stop admitted while the proxy Start applies its surfaces fences DNS at once; its own platform work queues behind the
-    /// proxy's, so its disable lands after the proxy Start has completed from its verified pair. The completed proxy reports its fact,
-    /// and the companion then finds the fence and starts nothing.
+    /// DNS Stop fences the companion at admission (0036). Its later disable save would replace the proxy's captured input (0037),
+    /// so separate the two halves of runStop instead of racing the Start's return from the platform queue (#326).
     @RuntimeActor func testADNSStopWhileTheProxyStartAppliesFencesOnlyItsCompanion() async throws {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: true)
         harness.hold.arm(onQueueLabeled: ".platform-work") { name, arguments in
             name == "/usr/sbin/networksetup" && arguments.first == "-listallnetworkservices"
         }
         let start = Task { try await host.startProxy(conditionalDNS: true) }
-        await harness.hold.waitUntilReached()
-        XCTAssertFalse(harness.hold.reachedOnMainThread)
-
-        let stop = Task { await host.stopDNS() }
-        for _ in 0..<5_000 where host.pendingAdmissions < 2 {
-            try await Task.sleep(for: .milliseconds(1))
+        guard await harness.hold.waitUntilReached(within: .seconds(5)) else {
+            harness.hold.releaseAll()
+            _ = try await start.value
+            return XCTFail("Proxy Start missed the service-list hold. Check the proxy apply step before testing the DNS fence (#326).")
         }
+        XCTAssertTrue(harness.hold.reachedOnArmedQueue)
+        XCTAssertEqual(host.orchestrator.snapshot.runtimeStatus.state, .running, "the proxy has bound before applying its settings")
+
+        let stop = host.admitModuleStop([.dns], reason: .session)
         XCTAssertEqual(host.workflow.dnsIntent.fenced, true, "the Stop fences before anything it awaits")
         harness.hold.release()
-        let outcome = try await start.value
-        let stopped = await stop.value
+        let result = await start.result
+        XCTAssertEqual(harness.savedDNSEnabled, true, "the companion sees the fence while the saved input still enables DNS")
+        let stopped = await host.runAdmittedStop(stop)
+        let outcome = try result.get()
         XCTAssertEqual(outcome.modules.proxy, .started, "an unrelated Stop leaves the proxy Start's progress")
         XCTAssertEqual(outcome.conditionalDNS, .fenced)
         XCTAssertEqual(stopped.dnsSave, .saved)
@@ -1779,11 +1782,26 @@ final class RuntimeModuleLifecycleModelTests: XCTestCase {
                 }
                 let command = item.start
                 let start = Task { await self.run(command, on: host) }
-                await harness.hold.waitUntilReached()
+                guard await harness.hold.waitUntilReached(within: .seconds(5)) else {
+                    harness.hold.releaseAll()
+                    _ = await start.value
+                    await harness.tearDown()
+                    return XCTFail("\(trace) missed the service-list hold. Check the first platform step of Start (#326).")
+                }
                 let stopCommand = item.stop
-                let stop = Task { await self.run(stopCommand, on: host) }
-                for _ in 0..<5_000 where host.pendingAdmissions < 2 {
-                    try await Task.sleep(for: .milliseconds(1))
+                let stop: Task<Expected, Never>
+                if command == .proxyStart, stopCommand == .dnsStop {
+                    // This history requires the fence before proxy completion and the save after it (#326).
+                    let admitted = host.admitModuleStop([.dns], reason: .session)
+                    stop = Task {
+                        _ = await start.value
+                        return .stopped(await host.runAdmittedStop(admitted))
+                    }
+                } else {
+                    stop = Task { await self.run(stopCommand, on: host) }
+                    for _ in 0..<5_000 where host.pendingAdmissions < 2 {
+                        try await Task.sleep(for: .milliseconds(1))
+                    }
                 }
                 XCTAssertEqual(host.pendingAdmissions, 2, "\(trace): the Stop is admitted during the hold")
                 harness.hold.release()
