@@ -42,6 +42,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -74,8 +75,10 @@ ENGINES = ("auto", "tlx", "tlc", "both")
 # (`--full-for`); `scripts/check-model-drift.py` holds each change to it against the model (decision 0067).
 COVERAGE = json.loads((HERE / "coverage.json").read_text())
 HARNESS = "formal/vpn-detection/check.py"
-MODEL = ["formal/vpn-detection/VPNDetection.tla", HARNESS, ".claude/skills/vpn-detection-model/"]
-OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", HARNESS,
+SHARED = [HARNESS, "formal/vpn-detection/ci.py", "formal/vpn-detection/progress.py"]
+MODEL = [*SHARED, "formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/VPNDetectionProgress.tla",
+         ".claude/skills/vpn-detection-model/"]
+OVERRIDE_MODEL = [*SHARED, "formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/VPNDNSOverrideProgress.tla",
                   ".claude/skills/vpn-dns-override-model/"]
 
 
@@ -102,12 +105,13 @@ class Spec:
 
 
 # safety-orchestrator is the slowest default check; its own shard runs beside the rest.
+# At full bounds the two helper outage searches and relay safety each warrant a runner.
 # `combined` holds the full-tier check that needs a larger tlx budget than the others.
 DETECTION = Spec("detection", "VPNDetection", list(COVERAGE["detection"]), MODEL, {"GatewayUnderManagedDomain": "TRUE"},
-                 shards=("rest", "orchestrator"), full_shards=("combined",))
+                 shards=("rest", "orchestrator"), full_shards=("helper-liveness", "helper-safety", "combined"))
 # TLC's full tier of liveness and helper-faults is most of the override's time; each runs beside the rest.
 OVERRIDE = Spec("override", "VPNDNSOverride", list(COVERAGE["override"]), OVERRIDE_MODEL, {},
-                shards=("rest", "liveness", "helper-faults"))
+                shards=("rest", "liveness", "helper-faults"), full_shards=("relay-safety",))
 SPECS = {spec.name: spec for spec in (DETECTION, OVERRIDE)}
 
 SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPublishedAfterStop",
@@ -158,16 +162,20 @@ BOTH_ENGINES = ("tlx", "tlc")
 
 class Check:
     def __init__(self, name, bounds, invariants=(), properties=(), full=None, spec=DETECTION, shard=None,
-                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None):
+                 budget=BUDGET, engines=BOTH_ENGINES, why_tlx_only=None, full_shard=None):
         self.name, self.bounds = name, bounds  # None: a `--full` check only
         self.full = full or bounds  # the bounds `--full` runs
         self.invariants, self.properties = list(invariants), list(properties)
         self.spec = spec
         self.shard = shard or spec.shards[0]
+        self.full_shard = full_shard or self.shard
         self.budget = budget
         # The engines that can finish it. TLC skips a tlx-only check and says why, so a run with
         # TLC alone checks what it always did and a run with both compares what both can finish.
         self.engines, self.why_tlx_only = engines, why_tlx_only
+
+    def shard_for(self, full):
+        return self.full_shard if full else self.shard
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this check."""
@@ -175,8 +183,8 @@ class Check:
             return self.full
         return self.full if self.bounds is None and only == self.name else self.bounds
 
-    def config(self):
-        lines = ["SPECIFICATION Spec" if self.properties else "INIT Init\nNEXT Next", "CONSTANTS"]
+    def config(self, next_action="Next"):
+        lines = ["SPECIFICATION Spec" if self.properties else f"INIT Init\nNEXT {next_action}", "CONSTANTS"]
         lines += [f"  {k} = {v}" for k, v in {**self.bounds, **self.spec.constants}.items()]
         if self.invariants:
             lines.append("INVARIANTS " + " ".join(self.invariants))
@@ -192,14 +200,15 @@ CHECKS = [
     Check("lost-notification", LOST_NOTIFICATION, invariants=SAFETY, properties=LIVENESS),
     # The outcomes of operations queued around a helper outage, recorded in any order, are the
     # costliest interleavings: one Start by default, two with `--full`.
-    Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER),
+    Check("safety-helper-outage", dict(HELPER, MaxStarts=1), invariants=SAFETY, full=HELPER,
+          full_shard="helper-safety"),
     Check("safety-orchestrator", ORCHESTRATOR, invariants=SAFETY, shard="orchestrator"),
     Check("orchestrator-prompts", ORCHESTRATOR_PROMPTS, invariants=SAFETY, shard="orchestrator"),
     Check("liveness", LIVENESS_BOUNDS, invariants=["TypeOK"], properties=LIVENESS),
     # By default one Start and no store outage. `--full` adds the store outage: the repair must
     # then remove the files while the proxy runs and the gate stays .unknown.
     Check("liveness-helper-outage", dict(HELPER, MaxStarts=1, MaxStoreBreaks=0), invariants=["TypeOK"],
-          properties=LIVENESS, full=dict(HELPER, MaxStarts=1)),
+          properties=LIVENESS, full=dict(HELPER, MaxStarts=1), full_shard="helper-liveness"),
     # Two Starts with the helper outage and no store outage: after a Stop of the proxy alone the
     # monitor runs on, so a report landing while the next Start applies queues a correction,
     # which can fail while the helper is down. `--full` only; the next check adds the store outage.
@@ -241,7 +250,7 @@ CHECKS += [
     Check("override-safety-process", OVERRIDE_PROCESS, invariants=OVERRIDE_SAFETY,
           full=dict(OVERRIDE_PROCESS, MaxVersions=3, MaxConfigdRestarts=1), spec=OVERRIDE),
     Check("override-safety-relay", OVERRIDE_RELAY, invariants=OVERRIDE_SAFETY,
-          full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE),
+          full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE, full_shard="relay-safety"),
     Check("override-liveness", OVERRIDE_LIVE, invariants=["TypeOK"], properties=OVERRIDE_LIVENESS,
           full=dict(OVERRIDE_LIVE, MaxGateFlaps=1, MaxLostReplies=1), spec=OVERRIDE, shard="liveness"),
     Check("override-helper-faults", OVERRIDE_HELPER_FAULTS, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
@@ -267,7 +276,17 @@ class Mutant:
         # `check`: the check that catches it, at that check's bounds in each tier (`bounds_for`).
         self.check = check
         self.bounds = bounds or (LIVENESS_BOUNDS if live else SAFETY_BOUNDS)
-        self.shard = CHECK_NAMED[check].shard if check else spec.shards[0]
+
+    def text(self):
+        text = self.spec.text()
+        for old, new in self.edits:
+            if text.count(old) != 1:
+                sys.exit(f"mutant {self.name}: the spec no longer has exactly one copy of {old!r}; update it")
+            text = text.replace(old, new)
+        return text
+
+    def shard_for(self, full):
+        return CHECK_NAMED[self.check].shard_for(full) if self.check else self.spec.shards[0]
 
     def bounds_for(self, full, only):
         """The bounds this run uses, or None when the tier does not run this mutant."""
@@ -667,6 +686,14 @@ def physical_memory_gib():
     return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
 
 
+def combined_disk_ready():
+    """Before installing the tools, reserve one extra GiB for downloads and extraction.
+    The normal preflight still checks the actual space and memory just before launch."""
+    checks, _ = selects(DETECTION, "combined", full=True)
+    needed = max(c.budget.disk_gib for c in checks) + 1
+    return shutil.disk_usage(OUT if OUT.exists() else HERE).free >= needed * 2**30
+
+
 def preflight(name, budget):
     """Exit when this machine cannot give a tlx run the memory and disk its budget asks for."""
     try:
@@ -705,16 +732,57 @@ class Run:
         return unfinished(self.output, self.code)
 
 
-def prepare(name, module, spec_text, cfg_text):
-    work = OUT / name
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    (work / f"{module}.tla").write_text(spec_text)
-    (work / f"{module}.cfg").write_text(cfg_text)
-    return work
+@dataclass(frozen=True)
+class Search:
+    """One effective model and configuration, shared by local execution and the CI comparison."""
+    name: str
+    module: str
+    files: dict
+    expect: str = "pass"
+    budget: Budget = BUDGET
+    engines: tuple = BOTH_ENGINES
+    why_tlx_only: str = ""
+    final_liveness: bool = False
+    swift: str = ""
+
+    def accepts(self, run):
+        if self.expect == "pass":
+            return run.code == EXIT_SUCCESS and run.got == "pass"
+        temporal = self.expect in TEMPORAL or self.expect.startswith("action:")
+        if run.code != (EXIT_LIVENESS if temporal else EXIT_SAFETY):
+            return False
+        # Only TLC omits the name of a violated temporal property.
+        return (run.engine == "tlc" or run.got != "temporal") and caught(run.got, self.expect)
+
+    def prepare(self):
+        work = OUT / self.name
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        for filename, text in self.files.items():
+            (work / filename).write_text(text)
+        return work
 
 
-def run_engine(engine, tool, work, module, budget, timeout):
+def searches(checks, mutants):
+    """Expand the selected tier and apply each historical bug in isolation."""
+    for check, bounds in checks:
+        module = check.spec.module
+        cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
+        yield Search(check.name, module, {f"{module}.tla": check.spec.text(), f"{module}.cfg": cfg},
+                     budget=check.budget, engines=check.engines, why_tlx_only=check.why_tlx_only,
+                     final_liveness=bool(check.properties))
+
+    for mutant, bounds in mutants:
+        module = mutant.spec.module
+        live = mutant.expect in TEMPORAL
+        cfg = Check(mutant.name, bounds, invariants=[] if live else [mutant.expect],
+                    properties=[mutant.expect] if live else [], spec=mutant.spec).config()
+        budget = CHECK_NAMED[mutant.check].budget if mutant.check else BUDGET
+        yield Search(f"mutant-{mutant.name}", module, {f"{module}.tla": mutant.text(), f"{module}.cfg": cfg},
+                     mutant.expect, budget, swift=mutant.swift)
+
+
+def run_engine(engine, tool, work, module, budget, timeout, *, final_liveness=False):
     """Run one engine on the files `prepare` wrote. The output goes to <engine>.out as it comes, so
     a long run can be followed and a killed one still leaves what it printed."""
     states = work / f"states-{engine}"
@@ -727,8 +795,11 @@ def run_engine(engine, tool, work, module, budget, timeout):
     else:
         # Java takes a quarter of the machine by default. That ran out in override-helper-faults' liveness
         # check on a 16 GiB runner (release run 50205674920). tlx has already exited, so TLC may have more.
+        # Rechecking a growing graph costs minutes on the full tier. For a passing liveness
+        # search, check the complete graph once. Mutants keep early counterexamples.
+        liveness = ["-lncheck", "final"] if final_liveness else []
         cmd = ["java", "-XX:+UseParallelGC", "-XX:MaxRAMPercentage=60", "-Xss16m", "-cp", str(tool), "tlc2.TLC",
-               "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
+               *liveness, "-workers", os.environ.get("TLC_WORKERS", "auto"), "-cleanup",
                "-metadir", str(states), "-config", f"{module}.cfg", f"{module}.tla"]
         env = None
     log = work / f"{engine}.out"
@@ -788,6 +859,9 @@ def outcome(output, returncode):
     statistics with nothing left on the queue."""
     if m := re.search(r"^Error: Invariant (\w+) is violated", output, re.MULTILINE):
         return m.group(1) if returncode == EXIT_SAFETY else None
+    # An action lemma failing in a progress control is never a temporal counterexample.
+    if m := re.search(r"^Error: Action property (\w+) is violated\.", output, re.MULTILINE):
+        return "action:" + m.group(1) if returncode == EXIT_LIVENESS else None
     if m := re.search(r"^Error: Temporal property (\w+) was violated", output, re.MULTILINE):
         return m.group(1) if returncode == EXIT_LIVENESS else None
     if m := re.search(r"^Error: Temporal properties (\w+(?:, \w+)* and \w+) were violated", output, re.MULTILINE):
@@ -886,7 +960,7 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
 
     def wanted(item):
         return ((only is None or only == item.name) and (spec is None or spec == item.spec.name)
-                and (shard is None or shard == item.shard))
+                and (shard is None or shard == item.shard_for(item.spec.name in full_specs)))
 
     checks = [(c, b) for c in CHECKS if wanted(c)
               and (b := c.bounds_for(c.spec.name in full_specs, only)) is not None]
@@ -902,9 +976,10 @@ def select(only=None, spec=None, shard=None, full_specs=frozenset(), mutants=Fal
 
 def selects(spec, shard, full):
     """The checks and mutants one shard runs in one tier, or nothing (without exiting)."""
-    checks = [c for c in CHECKS if c.spec is spec and c.shard == shard
+    checks = [c for c in CHECKS if c.spec is spec and c.shard_for(full) == shard
               and c.bounds_for(full, None) is not None]
-    mutants = [m for m in MUTANTS if m.spec is spec and m.shard == shard and m.bounds_for(full, None) is not None]
+    mutants = [m for m in MUTANTS if m.spec is spec and m.shard_for(full) == shard
+               and m.bounds_for(full, None) is not None]
     return checks, mutants
 
 
@@ -913,8 +988,11 @@ def validate():
     in each tier it is in, so no shard job passes by running nothing, and a full-only shard runs
     nothing in the default tier, so no work hides in a shard the default matrix leaves out."""
     for item in CHECKS + MUTANTS:
-        if item.shard not in item.spec.shards:
-            sys.exit(f"{item.name}: shard {item.shard!r} is not one of {item.spec.name}'s {item.spec.shards}")
+        for full in (False, True):
+            shard = item.shard_for(full)
+            if shard not in item.spec.shards:
+                sys.exit(f"{item.name}: shard {shard!r} is not one of {item.spec.name}'s {item.spec.shards}. "
+                         "Declare it on the spec so the CI matrix includes this work (decision 0071).")
     for check in CHECKS:
         if not set(check.engines) <= set(BOTH_ENGINES) or "tlx" not in check.engines:
             sys.exit(f"{check.name}: engines {check.engines} must include tlx and name only tlx and tlc")
@@ -1002,7 +1080,19 @@ def ci_plan(event, base):
           file=sys.stderr)
     return {"full": full, "detection": "detection" in specs, "override": "override" in specs,
             "detection-matrix": matrix("detection", full=full),
-            "reference-matrix": matrix(names, full=full, reference=True) if compare and names else None}
+            "reference-matrix": reference_matrix(specs, full) if compare and names else None}
+
+
+def reference_matrix(specs, full):
+    """Direct TLC shards, plus a separate proof trial for each full model."""
+    jobs = matrix(",".join(specs), full=full, reference=True)
+    if full:
+        # Offer the long searches first when runner slots are scarce. Correctness
+        # and the comparison do not depend on GitHub honoring this order.
+        long_searches = {"helper-liveness", "helper-safety", "liveness", "helper-faults", "relay-safety"}
+        jobs["include"].sort(key=lambda row: row["shard"] not in long_searches)
+        jobs["include"].extend({"spec": name, "shard": "progress"} for name in specs)
+    return jobs
 
 
 def matrix(specs, full=False, reference=False):
@@ -1036,16 +1126,17 @@ def engines_for(choice):
     return ["tlx"]
 
 
-def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeout, failures):
-    """Run one check (`expect` "pass") or mutant (`expect` the property it must violate) on each
-    engine, print one line per engine, and add `name` to `failures` unless every engine gave the
-    expected verdict and, with two engines, they agree."""
-    work = prepare(name, module, text, cfg)
+def verify(search, engines, tools, timeout, failures):
+    """Run a search and require its expected verdict on each engine, with parity when paired."""
+    name, budget, expect = search.name, search.budget, search.expect
+    label = name.replace("mutant-", "mutant ", 1) if search.swift else name
+    work = search.prepare()
     runs = []
     for engine in engines:
         if engine == "tlx" and (budget.memory_gib or budget.disk_gib):
             preflight(label, budget)
-        run = run_engine(engine, tools[engine], work, module, budget, timeout)
+        run = run_engine(engine, tools[engine], work, search.module, budget, timeout,
+                         final_liveness=search.final_liveness)
         runs.append(run)
         took = f"{summary(run.output)}, {run.elapsed:.0f} s, {engine}"
         if run.got is None:
@@ -1054,10 +1145,10 @@ def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeo
             print(f"{'ok  ' if run.got == 'pass' else 'FAIL'} {label}: "
                   f"{'pass' if run.got == 'pass' else f'FAIL, {run.got} violated'} ({took})")
         else:
-            ok = caught(run.got, expect)
+            ok = search.accepts(run)
             print(f"{'ok  ' if ok else 'FAIL'} {label}: {expect} "
                   f"{'caught' if ok else f'NOT caught ({run.got}, exit {run.code})'} ({took})")
-    good = all(r.got is not None and (r.got == "pass" if expect == "pass" else caught(r.got, expect)) for r in runs)
+    good = all(search.accepts(r) for r in runs)
     if good and len(runs) == 2 and (differs := parity(*runs)):
         print(f"FAIL {label}: tlx and TLC disagree: {differs}")
         good = False
@@ -1067,6 +1158,32 @@ def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeo
             print(f"     see {run.log}")
         if (work / "trace.json").exists():
             print(f"     tlx's counterexample as JSON: {work / 'trace.json'}")
+
+    return runs
+
+
+def run_searches(selected, engines, timeout):
+    """Install only the engines the selection needs. Never return incomplete or failed results."""
+    selected = list(selected)
+    needed = [e for e in engines if any(e in search.engines for search in selected)]
+    if not needed:
+        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
+                 + "; ".join(f"{s.name}: {s.why_tlx_only}" for s in selected))
+    tools = {e: tlx_binary() if e == "tlx" else tla_jar() for e in needed}
+    failures, results = [], []
+    for search in selected:
+        usable = [e for e in engines if e in search.engines]
+        for engine in engines:
+            if engine not in usable:
+                print(f"skip {search.name} on {engine}: {search.why_tlx_only}")
+        if usable:
+            for run in verify(search, usable, tools, timeout, failures):
+                results.append((search, run))
+        if search.swift:
+            print(f"     {search.swift}")
+    if failures:
+        sys.exit(f"failed: {', '.join(failures)}")
+    return results
 
 
 def main():
@@ -1119,40 +1236,7 @@ def main():
     full_specs = set(SPECS) if args.full == "all" else set((args.full or "").split(",")) - {""}
     checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
-    engines = engines_for(args.engine)
-    if not mutants and not any(e in check.engines for check, _ in checks for e in engines):
-        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
-                 + "; ".join(f"{c.name}: {c.why_tlx_only}" for c, _ in checks))
-    tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in engines}
-    texts = {name: spec.text() for name, spec in SPECS.items()}
-    failures = []
-
-    for check, bounds in checks:
-        cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
-        usable = [e for e in engines if e in check.engines]
-        for engine in engines:
-            if engine not in usable:
-                print(f"skip {check.name} on {engine}: {check.why_tlx_only}")
-        if usable:
-            verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
-                   check.budget, usable, tools, args.timeout, failures)
-
-    for mutant, bounds in mutants:
-        text = texts[mutant.spec.name]
-        for old, new in mutant.edits:
-            if text.count(old) != 1:
-                sys.exit(f"mutant {mutant.name}: the spec no longer has exactly one copy of {old!r}; update it")
-            text = text.replace(old, new)
-        live = mutant.expect in TEMPORAL
-        cfg = Check(mutant.name, bounds, invariants=[] if live else [mutant.expect],
-                    properties=[mutant.expect] if live else [], spec=mutant.spec).config()
-        budget = CHECK_NAMED[mutant.check].budget if mutant.check else BUDGET
-        verify(f"mutant-{mutant.name}", f"mutant {mutant.name}", mutant.spec.module, text, cfg,
-                      mutant.expect, budget, engines, tools, args.timeout, failures)
-        print(f"     {mutant.swift}")
-
-    if failures:
-        sys.exit(f"failed: {', '.join(failures)}")
+    run_searches(searches(checks, mutants), engines_for(args.engine), args.timeout)
 
 
 if __name__ == "__main__":

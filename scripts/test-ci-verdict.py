@@ -31,9 +31,9 @@ accepted = [
     ('every job passed', run(tests='success', outputs={'reference-matrix': '{}'}, vpn_model_reference='success')),
     ('tlx alone', run(outputs={'reference-matrix': 'none', 'detection': 'true', 'override': 'true'},
                       vpn_model_shard='success', vpn_model_detection='success', vpn_model_override='success',
-                      vpn_model_reference='skipped', vpn_model_platform='skipped')),
+                      vpn_model_reference='skipped', vpn_model_compare='skipped', vpn_model_platform='skipped')),
     ('neither model changed', run(outputs={'reference-matrix': 'none', 'detection': 'false', 'override': 'false'},
-                                  vpn_model_shard='skipped', vpn_model_reference='skipped', vpn_model_platform='skipped')),
+                                  vpn_model_shard='skipped', vpn_model_reference='skipped', vpn_model_compare='skipped', vpn_model_platform='skipped')),
     ('detection not planned', run(outputs={'detection': 'false'}, vpn_model_shard='skipped')),
     ('Mac jobs a documentation change skips',
      mac(outputs={'build': 'none', 'tests': 'none', 'simulator': 'none'}, build='skipped', **{'build-tests': 'skipped'}, tests='skipped', simulator='skipped')),
@@ -46,6 +46,8 @@ rejected = [
     ('a skipped job no plan explains', run(tests='skipped'), 'tests: skipped'),
     ('a planned reference that was skipped', run(outputs={'reference-matrix': '{}'}, vpn_model_reference='skipped'),
      'vpn-model-reference: skipped'),
+    ('a planned comparison that was skipped', run(outputs={'reference-matrix': '{}'}, vpn_model_compare='skipped'),
+     'vpn-model-compare: skipped'),
     ('a planned platform that was skipped', run(outputs={'reference-matrix': '{}'}, vpn_model_platform='skipped'),
      'vpn-model-platform: skipped'),
     ('a missing reference plan', run(vpn_model_reference='skipped'), 'vpn-model-reference: skipped'),
@@ -82,7 +84,7 @@ for label, result, expected in rejected:
 
 jobs = re.split(r'^  ([\w-]+):$', workflow.read_text().split('\njobs:\n', 1)[1], flags=re.MULTILINE)
 bodies = dict(zip(jobs[1::2], jobs[2::2]))
-for job in ('vpn-model-reference', 'vpn-model-platform'):
+for job in ('vpn-model-reference', 'vpn-model-compare', 'vpn-model-platform'):
     assert "    if: needs.vpn-model-plan.outputs.reference-matrix != 'none'" in bodies[job], (
         f"swift.yml: {job} must run unless the plan explicitly skips the reference\n"
         f"fix: use the same reference-matrix guard for both jobs so a checker upgrade compares all platforms (0070)\n{WHY}")
@@ -91,4 +93,9 @@ waited = {name.strip() for name in needs.group(1).split(',')}
 assert waited == set(bodies) - {'verdict'}, (
     f'swift.yml: `needs` of the verdict job is missing {sorted(set(bodies) - {"verdict"} - waited)} and names unknown '
     f'jobs {sorted(waited - set(bodies))}\nfix: list every other job of the workflow in `needs`\n{WHY}')
+release = workflow.with_name('release.yml').read_text()
+draft = release.split('\n  draft-release:\n')[-1]
+assert re.search(r'^    needs: \[[^\]]*\bvpn-model-compare\b[^\]]*\]$', draft, re.MULTILINE), (
+    'release.yml would draft before comparing the independent runners. Add vpn-model-compare to the draft-release '
+    'dependencies so missing or disagreeing searches block a release (decision 0071).')
 print(f'PASS: CI verdict accepts {len(accepted)} outcomes, rejects {len(rejected)}, and waits for all {len(waited)} jobs')

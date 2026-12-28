@@ -779,17 +779,20 @@ OrchestratorFollowsLastPublished ==
 \* no route reaches until the new session's first reading lands.
 ApplyOnlyFromCurrentSession == ~ghost.staleApply
 
+\* L1 and L3 each required ~Q ~> Q. From any state either Q holds now or
+\* the obligation forces Q later. This is []<>Q, which lets TLC share
+\* one temporal branch with L2. L2 still requires permanent agreement.
 \* L1. A store that can be read is eventually read: the gate leaves .unknown while it runs.
-NoStuckUnknown ==
-    (host.phase = "running" /\ store.ok /\ host.gate = "unknown")
-        ~> (host.gate # "unknown" \/ host.phase # "running" \/ ~store.ok)
+GateSettled == host.gate # "unknown" \/ host.phase # "running" \/ ~store.ok
+NoStuckUnknown == []<>GateSettled
 
 \* L2. The entry files end up matching the VPN: present exactly while the proxy runs,
 \* the store reads, and the tunnel is up.
-FilesFollowVPN ==
-    <>[](files = (host.phase = "running" /\ store.ok /\ store.tunnel = "up"))
+FilesMatch == files = (host.phase = "running" /\ store.ok /\ store.tunnel = "up")
+FilesFollowVPN == <>[]FilesMatch
 
 \* L3. A VPN that is down comes back up: no entry file keeps the client from its gateway.
-VPNReconnects == (store.tunnel # "up") ~> (store.tunnel = "up")
+TunnelUp == store.tunnel = "up"
+VPNReconnects == []<>TunnelUp
 
 =============================================================================

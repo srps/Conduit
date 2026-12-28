@@ -612,11 +612,16 @@ InternalNamesServed == (okey /\ Serving /\ HelperCurrent /\ ~ExitPending) => app
 
 NoSelfReference == app.view # LO /\ app.live # LO /\ app.held # LO
 
-EventuallyWithdrawn == (okey /\ ~(ConduitServes /\ OwnerAlive)) ~> (~okey \/ (ConduitServes /\ OwnerAlive))
+\* For withdrawal a bad key was the trigger. For return it was CanServe.
+\* In both P ~> Q obligations, ~Q implies P, so from every state either Q
+\* holds now or P forces Q later. TLC can check both []<>Q in one branch.
+WithdrawalOK == ~okey \/ (ConduitServes /\ OwnerAlive)
+EventuallyWithdrawn == []<>WithdrawalOK
 
 CanServe ==
     /\ h.up /\ OwnerAlive /\ h.armN \in Versions /\ vkey = h.armN /\ svc /\ RelayUp /\ h.probeOK
     /\ fwd = "answers"
-KeyReturns == CanServe ~> (okey \/ ~CanServe)
+ReturnOK == okey \/ ~CanServe
+KeyReturns == []<>ReturnOK
 
 =============================================================================
