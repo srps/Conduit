@@ -392,7 +392,65 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         XCTAssertEqual(state(pool, "first"), .open, "a prewarm dial that started after the reset counts")
     }
 
-    // MARK: - A CONNECT whose coordinator is gone
+    // MARK: - A CONNECT whose client or coordinator is gone
+
+    func testClientLeavingDuringTheDialRetiresTheUnusedSocketLocally() async throws {
+        let upstream = try await startAnsweringUpstream()
+        let pool = makePool([("first", upstream.port)])
+        defer { pool.closeAll() }
+        let needed = NIOLockedValueBox(true)
+        let parked = parkEventLoop()
+        let dial = coordinator(pool).connectUpstreamTunnel(target: "gone.test:443", whileNeeded: { needed.withLockedValue { $0 } })
+        needed.withLockedValue { $0 = false }
+        parked.signal()
+
+        do {
+            _ = try await dial.get()
+            XCTFail("a departed client opened an unused tunnel (#436)")
+        } catch {
+            XCTAssertEqual(error as? ConnectionPoolError, .tunnelClientClosed, "stop before CONNECT when the dial outlives its client (#436)")
+            XCTAssertTrue(ConnectionPoolError.isLocalNonUpstreamFailure(error))
+        }
+        XCTAssertTrue(upstream.requestLines.isEmpty, "a late TCP dial must not start a CONNECT handshake (#436)")
+        XCTAssertTrue(pool.allConnectionSnapshot.isEmpty)
+        XCTAssertEqual(state(pool, "first"), .closed)
+        let abandoned = events.withLockedValue { $0 }.filter { $0.event == "connection.tunnel_abandoned" }
+        XCTAssertEqual(abandoned.map(\.detail), ["target=gone.test:443 upstream=127.0.0.1:\(upstream.port) reason=client_closed"])
+    }
+
+    func testFailedConnectRetriesOnlyForALiveClient() async throws {
+        for useChain in [false, true] {
+            try await checkRetry(useChain: useChain, clientLeaves: true)
+            try await checkRetry(useChain: useChain, clientLeaves: false)
+        }
+    }
+
+    private func checkRetry(useChain: Bool, clientLeaves: Bool) async throws {
+        let needed = NIOLockedValueBox(true)
+        // Either endpoint can win the pool's first latency comparison.
+        let answer: @Sendable (Int, String) -> ScriptedUpstream.Answer = { _, _ in
+            needed.withLockedValue { $0 = !clientLeaves }
+            return .status(502)
+        }
+        let first = try await startUpstream(answer)
+        let second = try await startUpstream(answer)
+        let pool = makePool([("first", first.port), ("second", second.port)])
+        defer { pool.closeAll() }
+        let chain = useChain ? [proxy("first"), proxy("second")] : []
+        do {
+            _ = try await coordinator(pool).connectUpstreamTunnel(
+                target: "gone.test:443", proxyChain: chain, whileNeeded: { needed.withLockedValue { $0 } }
+            ).get()
+            XCTFail("the test proxies both reject CONNECT (#436)")
+        } catch {
+            XCTAssertEqual(error as? ConnectionPoolError, .upstreamReturnedStatus(502, target: "gone.test:443"),
+                           "a dial that starts after the client leaves would hide the original CONNECT failure (#436)")
+        }
+        XCTAssertEqual(first.requestLines.count + second.requestLines.count, clientLeaves ? 1 : 2,
+                       "retry only for live clients, including the PAC chain (chain=\(useChain), left=\(clientLeaves), #436)")
+        if useChain { XCTAssertEqual(second.requestLines.count, clientLeaves ? 0 : 1) }
+        XCTAssertTrue(pool.allConnectionSnapshot.isEmpty)
+    }
 
     func testATunnelWhoseCoordinatorIsReleasedBeforeItsDialLandsLeavesThePool() async throws {
         let upstream = try await startAnsweringUpstream()

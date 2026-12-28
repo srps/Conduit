@@ -66,6 +66,8 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     /// flight, so the dialed connection was closed unused. Local: the
     /// upstream was never asked.
     case tunnelCoordinatorReleased
+    /// The client disconnected before the new socket could send CONNECT (#436).
+    case tunnelClientClosed
 
     package var errorDescription: String? {
         switch self {
@@ -103,6 +105,8 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
             return "The tunnel's target holds a space, a control character or a non-ASCII byte."
         case .tunnelCoordinatorReleased:
             return "The proxy stopped before the tunnel could be set up."
+        case .tunnelClientClosed:
+            return "The client disconnected before the tunnel could be set up."
         }
     }
 
@@ -123,7 +127,7 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
     package static func isLocalNonUpstreamFailure(_ error: Error) -> Bool {
         isAuthHandshakeLimitExceeded(error) || isPoolExhausted(error) || isVPNTransitionDuringConnect(error) || isExchangeRetired(error)
             || isConnectionTrackingFull(error) || isIdleConnectionSilent(error) || error as? ConnectionPoolError == .malformedTunnelTarget
-            || error as? ConnectionPoolError == .tunnelCoordinatorReleased
+            || error as? ConnectionPoolError == .tunnelCoordinatorReleased || error as? ConnectionPoolError == .tunnelClientClosed
     }
 
     package static func isUpstreamResponseTimedOut(_ error: Error) -> Bool {
@@ -639,17 +643,18 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
-    /// Closes and drops a dedicated tunnel whose dial landed after its CONNECT coordinator was released, so nothing
-    /// will run its handshake; its owner is gone too, so the event is the only report.
-    package func abandonDedicatedTunnel(_ connection: PooledUpstreamConnection, target: String) {
+    /// The dial landed after its owner left. Retire the unused socket without blaming the upstream.
+    func abandonDedicatedTunnel(_ connection: PooledUpstreamConnection, target: String, clientClosed: Bool) -> ConnectionPoolError {
         connection.channel.close(mode: .all, promise: nil)
         removeDedicatedTunnel(connection)
+        let error: ConnectionPoolError = clientClosed ? .tunnelClientClosed : .tunnelCoordinatorReleased
         let event = RuntimeEvent(
             kind: .connection, event: "connection.tunnel_abandoned",
-            detail: "target=\(SensitiveValueSanitizer.observableTarget(target)) upstream=\(connection.proxy.endpoint)"
+            detail: "target=\(SensitiveValueSanitizer.observableTarget(target)) upstream=\(connection.proxy.endpoint)" + (clientClosed ? " reason=client_closed" : "")
         )
         eventSink?(event)
-        logger.log(.info, "\(event.event) \(event.detail ?? ""): the CONNECT coordinator was released while the dial was in flight; the connection was closed unused.", category: .proxy)
+        logger.log(.info, "\(event.event) \(event.detail ?? ""): \(error.displayDescription) Closed the unused connection.", category: .proxy)
+        return error
     }
 
     package func removeDedicatedTunnelByChannel(_ channel: Channel) {
