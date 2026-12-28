@@ -76,9 +76,11 @@ package final class TransparentTCPProxy: @unchecked Sendable {
                 ) {
                     return channel.close().flatMap { channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
                 }
-                return channel.pipeline.addHandler(
+                return channel.pipeline.addHandler(building: {
                     SNIInterceptHandler(
-                        connectCoordinator: coordinator,
+                        connectTunnel: { target, client in
+                            coordinator.connectUpstreamTunnel(target: target, on: client.eventLoop, whileNeeded: { client.isActive })
+                        },
                         connectionPool: pool,
                         logger: log,
                         originResolver: resolver,
@@ -88,7 +90,7 @@ package final class TransparentTCPProxy: @unchecked Sendable {
                         eventSink: eventSink,
                         tunnelFailureReporter: tunnelFailureReporter
                     )
-                )
+                })
             }
         let ch = try await bootstrap.bind(host: host, port: port).get()
         listener = ch
@@ -113,12 +115,24 @@ package final class TransparentTCPProxy: @unchecked Sendable {
 
 // MARK: - SNI Extraction + Tunnel Establishment
 
-final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
+final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
+    typealias Tunnel = (channel: Channel, endpoint: String, authMethod: String?)
 
+    // Stopping autoRead does not interrupt NIO's current read burst. Allow its four 64 KiB reads
+    // beyond the pause threshold, without increasing the amount inspected for SNI (#436).
+    static let maxPendingBytes = SNIParser.maxPeekBytes + 4 * 65_536
     private static let handshakeTimeoutSeconds: Int64 = 10
 
-    private let connectCoordinator: CONNECTCoordinator
+    private enum Phase {
+        case peeking
+        case connecting
+        case handingOff(Channel, TunnelRelayDiagnostics)
+        case closed
+    }
+
+    private let connectTunnel: (String, Channel) -> EventLoopFuture<Tunnel>
+    private let connectOrigin: (SocketAddress, EventLoop) -> EventLoopFuture<Channel>
     private let connectionPool: ConnectionPool
     private let logger: any LogSink
     private let originResolver: any OriginResolving
@@ -126,14 +140,20 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
     private let strictModeProvider: @Sendable () -> Bool
     private let gatewayModeProvider: @Sendable () -> Bool
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
-    private var accumulated = ByteBuffer()
-    private var hello = SNIParser()
     private let tunnelFailureReporter: TunnelFailureReporter
-    private var resolved = false
-    private var clientGone = false
+    private var phase = Phase.peeking
+    private var hello = SNIParser()
+    private var accumulated = ByteBuffer()
+    private var paused = false
+    private var deadline: Scheduled<Void>?
 
     init(
-        connectCoordinator: CONNECTCoordinator,
+        connectTunnel: @escaping (String, Channel) -> EventLoopFuture<Tunnel>,
+        connectOrigin: @escaping (SocketAddress, EventLoop) -> EventLoopFuture<Channel> = { address, loop in
+            ClientBootstrap(group: loop)
+                .channelOption(ChannelOptions.tcpNoDelay, value: 1)
+                .connect(to: address)
+        },
         connectionPool: ConnectionPool,
         logger: any LogSink,
         originResolver: any OriginResolving,
@@ -143,7 +163,8 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
         eventSink: (@Sendable (RuntimeEvent) -> Void)?,
         tunnelFailureReporter: TunnelFailureReporter
     ) {
-        self.connectCoordinator = connectCoordinator
+        self.connectTunnel = connectTunnel
+        self.connectOrigin = connectOrigin
         self.connectionPool = connectionPool
         self.logger = logger
         self.originResolver = originResolver
@@ -155,213 +176,143 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
-        nonisolated(unsafe) let ctx = context
-        ctx.eventLoop.scheduleTask(in: .seconds(Self.handshakeTimeoutSeconds)) { [weak self] in
-            // `clientGone` too: the 30 s relay-liveness probe connects and closes
-            // without a handshake, and a real client can vanish the same way. The
-            // deadline outliving the connection is not a timeout worth reporting.
-            guard let self, !self.resolved, !self.clientGone else { return }
-            self.logger.log(.warning, "Transparent proxy: SNI extraction timed out.", category: .proxy)
-            ctx.close(promise: nil)
+        let bound = NIOLoopBound((self, context), eventLoop: context.eventLoop)
+        deadline = context.eventLoop.scheduleTask(in: .seconds(Self.handshakeTimeoutSeconds)) {
+            let (handler, context) = bound.value
+            guard case .peeking = handler.phase, context.channel.isActive else { return }
+            handler.logger.log(.warning, "Transparent proxy: SNI extraction timed out.", category: .proxy)
+            handler.close(context)
         }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !resolved else {
-            context.fireChannelRead(data)
+        if case .closed = phase { return }
+        var buffer = unwrapInboundIn(data)
+        guard buffer.readableBytes <= Self.maxPendingBytes - accumulated.readableBytes else {
+            return rejectBuffer(context, limit: Self.maxPendingBytes)
+        }
+        accumulated.writeBuffer(&buffer)
+
+        // Own every read until both relay halves are in place, including a read delivered after
+        // autoRead was turned off or while a failed CONNECT is falling back to DIRECT.
+        guard case .peeking = phase else {
+            pauseIfNeeded(context)
             return
         }
-
-        var buf = unwrapInboundIn(data)
-        accumulated.writeBuffer(&buf)
-
-        if accumulated.readableBytes > SNIParser.maxPeekBytes {
-            logger.log(.warning, "Transparent proxy: exceeded peek buffer without valid ClientHello, closing.", category: .proxy)
-            context.close(promise: nil)
+        guard let host = hello.serverName(in: accumulated) else {
+            if accumulated.readableBytes >= SNIParser.maxPeekBytes {
+                rejectBuffer(context, limit: SNIParser.maxPeekBytes)
+            }
             return
         }
-
-        guard let sniHost = hello.serverName(in: accumulated) else {
-            return
+        if MetadataBlocklist.isBlocked(host: host, gatewayMode: gatewayModeProvider()) {
+            logger.log(.warning, "Transparent proxy: blocked SNI \(host) (metadata/loopback protection).", category: .proxy)
+            return close(context)
         }
 
-        if MetadataBlocklist.isBlocked(host: sniHost, gatewayMode: gatewayModeProvider()) {
-            logger.log(.warning, "Transparent proxy: blocked SNI \(sniHost) (metadata/loopback protection).", category: .proxy)
-            context.close(promise: nil)
-            return
-        }
-
-        resolved = true
-        let bufferedData = accumulated
-        accumulated = ByteBuffer()
-        let target = "\(sniHost):443"
+        deadline?.cancel()
+        deadline = nil
+        phase = .connecting
+        pauseIfNeeded(context)
+        guard isConnecting(context) else { return }
         let cause = directModeProvider()
-
-        nonisolated(unsafe) let ctx = context
-
-        // An intercepted client cannot route around us: its DNS answer is our
-        // own listener. So when the orchestrator has declared direct routing —
-        // VPN down, no upstreams configured — the upstream pool is not merely
-        // slower, it is unreachable, and dialing it strands the connection.
-        // Skip straight to the origin, exactly as `LocalProxyServer` does for
-        // proxy-aware clients on the same cause.
-        guard !cause.routesClientTrafficDirectly else {
-            logger.log(
-                .info,
-                "Transparent proxy: SNI=\(sniHost), relaying directly to \(target) (direct mode: \(cause.rawValue)).",
-                category: .proxy
-            )
-            relayDirect(context: ctx, host: sniHost, initialData: bufferedData)
+        let target = "\(host):443"
+        if cause.routesClientTrafficDirectly {
+            logger.log(.info, "Transparent proxy: relaying directly to \(target) (direct mode: \(cause.rawValue)).", category: .proxy)
+            relayDirect(context: context, host: host, cause: cause)
             return
         }
 
-        logger.log(.info, "Transparent proxy: SNI=\(sniHost), tunneling to \(target).", category: .proxy)
-
-        connectCoordinator.connectUpstreamTunnel(target: target, on: ctx.eventLoop)
-            .hop(to: ctx.eventLoop)
-            .whenComplete { [self] result in
-                switch result {
-                case .success(let (upstreamChannel, endpoint, _)):
-                    upstreamChannel.assertDialed(on: ctx.eventLoop)
-                    if self.clientGone {
-                        self.connectionPool.removeDedicatedTunnelByChannel(upstreamChannel)
-                        upstreamChannel.close(mode: .all, promise: nil)
-                        return
-                    }
-                    // `.info`: one line per intercepted connection floods the file at `.notice`.
-                    self.logger.log(.info, "Transparent proxy: tunnel established for \(sniHost) via \(endpoint).", category: .proxy)
-                    self.attachRelay(
-                        context: ctx,
-                        upstreamChannel: upstreamChannel,
-                        initialData: bufferedData,
-                        pooledTunnel: true,
-                        target: target, endpoint: endpoint
-                    )
-
-                case .failure(let error) where HTTPProxyHandler.isLocalRefusal(error):
-                    // A VPN transition removed the dial's path (or the
-                    // registry is full); reported where decided. The client
-                    // reconnects along the new routing.
-                    ctx.close(promise: nil)
-
-                case .failure(let error):
-                    // Re-read the cause rather than reuse the one sampled before
-                    // the dial. The dial is asynchronous and the VPN can drop
-                    // while it is in flight — which is exactly when it fails.
-                    // Judging that failure against the stale pre-dial cause
-                    // would close a connection the now-current `.vpnDisconnected`
-                    // state sanctions for direct routing, resurrecting this
-                    // bug inside a narrow window. `HTTPProxyHandler` reads the
-                    // mode at fallback time for the same reason.
-                    let currentCause = self.directModeProvider()
-
-                    // Same predicate `HTTPProxyHandler` applies after a failed
-                    // proxy exchange, so both listeners honour one strict-mode
-                    // contract: a strict profile never silently bypasses the
-                    // corporate proxy just because it happens to be down.
-                    guard HTTPProxyHandler.directFallbackAllowed(strictMode: self.strictModeProvider(), cause: currentCause) else {
-                        self.emitEvent(
-                            "transparent_proxy.blocked",
-                            detail: "host=\(sniHost) cause=\(currentCause.rawValue) reason=strict_mode"
-                        )
-                        self.logger.log(
-                            .error,
-                            "Transparent proxy: CONNECT to \(target) failed — \(error.displayDescription)",
-                            category: .proxy
-                        )
-                        ctx.close(promise: nil)
-                        return
-                    }
-                    self.emitEvent(
-                        "transparent_proxy.direct_fallback",
-                        detail: "host=\(sniHost) cause=\(currentCause.rawValue)"
-                    )
-                    self.logger.log(
-                        .warning,
-                        "Transparent proxy: CONNECT to \(target) failed (\(error.displayDescription)) — falling back to direct.",
-                        category: .proxy
-                    )
-                    self.relayDirect(context: ctx, host: sniHost, initialData: bufferedData)
+        logger.log(.info, "Transparent proxy: tunneling to \(target).", category: .proxy)
+        connectTunnel(target, context.channel).hop(to: context.eventLoop).assumeIsolated().whenComplete { [self] result in
+            switch result {
+            case .success(let tunnel):
+                tunnel.channel.assertDialed(on: context.eventLoop)
+                guard isConnecting(context) else {
+                    connectionPool.removeDedicatedTunnelByChannel(tunnel.channel)
+                    tunnel.channel.close(promise: nil)
+                    return
                 }
+                logger.log(.info, "Transparent proxy: tunnel established for \(host) via \(tunnel.endpoint).", category: .proxy)
+                attachRelay(context: context, upstreamChannel: tunnel.channel, target: target, endpoint: tunnel.endpoint)
+            case .failure(let error):
+                guard isConnecting(context) else { return }
+                if HTTPProxyHandler.isLocalRefusal(error) { return close(context) }
+
+                // VPN state can change while CONNECT is in flight. Apply the same strict-mode
+                // policy as the HTTP listener to the cause at the time of failure.
+                let current = directModeProvider()
+                guard HTTPProxyHandler.directFallbackAllowed(strictMode: strictModeProvider(), cause: current) else {
+                    emitEvent("transparent_proxy.blocked", detail: "host=\(host) cause=\(current.rawValue) reason=strict_mode")
+                    logger.log(.error, "Transparent proxy: CONNECT to \(target) failed — \(error.displayDescription)", category: .proxy)
+                    return close(context)
+                }
+                emitEvent("transparent_proxy.direct_fallback", detail: "host=\(host) cause=\(current.rawValue)")
+                logger.log(.warning, "Transparent proxy: CONNECT to \(target) failed (\(error.displayDescription)) — falling back to direct.", category: .proxy)
+                relayDirect(context: context, host: host, cause: current)
+            }
+        }
+    }
+
+    private func isConnecting(_ context: ChannelHandlerContext) -> Bool {
+        guard case .connecting = phase else { return false }
+        return context.channel.isActive
+    }
+
+    private func rejectBuffer(_ context: ChannelHandlerContext, limit: Int) {
+        let event = RuntimeEvent(kind: .connection, event: "transparent_proxy.buffer_limit", detail: "limit=\(limit) held=\(accumulated.readableBytes)")
+        eventSink?(event)
+        logger.log(.warning, "\(event.event) \(event.detail ?? "") — closing before relay setup.", category: .proxy)
+        close(context)
+    }
+
+    private func pauseIfNeeded(_ context: ChannelHandlerContext) {
+        guard !paused, accumulated.readableBytes >= SNIParser.maxPeekBytes else { return }
+        paused = true
+        context.channel.setOption(ChannelOptions.autoRead, value: false)
+            .hop(to: context.eventLoop).assumeIsolated().whenFailure { [self] error in
+                guard isConnecting(context) else { return }
+                errorCaught(context: context, error: error)
             }
     }
 
-    /// Dial the origin ourselves and splice the client onto it.
-    ///
-    /// Resolution goes through `originResolver`, never the system resolver: the
-    /// hostname we just read out of the ClientHello is one we taught macOS to
-    /// resolve to this very listener, so `getaddrinfo` would loop us back onto
-    /// ourselves. See `OriginResolving`.
-    ///
-    /// The client's TLS session terminates at the origin — we only move bytes,
-    /// so its certificate validation is unaffected by the detour.
-    private func relayDirect(context: ChannelHandlerContext, host: String, initialData: ByteBuffer) {
-        // Every use is on the context's event loop.
-        nonisolated(unsafe) let ctx = context
-        let eventLoop = ctx.eventLoop
+    /// The system resolver would send an intercepted name back to this listener. Resolve the real
+    /// origin on the configured path, and recheck the client before starting a new socket (#436).
+    private func relayDirect(context: ChannelHandlerContext, host: String, cause: DirectModeCause) {
+        let loop = context.eventLoop
         let started = DispatchTime.now().uptimeNanoseconds
-        let startedCause = directModeProvider()
-        let sockets = connectCoordinator.socketRegistry
-        originResolver.resolveOrigin(host: host, port: 443, on: eventLoop)
-            .flatMap { address -> EventLoopFuture<Channel> in
-                ClientBootstrap(group: eventLoop)
-                    .channelOption(ChannelOptions.tcpNoDelay, value: 1)
-                    .connect(to: address)
+        originResolver.resolveOrigin(host: host, port: 443, on: loop)
+            .hop(to: loop).assumeIsolated()
+            .flatMap { [self] address -> EventLoopFuture<Channel> in
+                guard isConnecting(context) else { return loop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
+                return connectOrigin(address, loop)
             }
-            .flatMapThrowing { (originChannel: Channel) -> Channel in
-                try sockets.register(originChannel, route: .direct, target: "\(host):443")
-                return originChannel
+            .flatMapThrowing { [self] origin in
+                try connectionPool.socketRegistry.register(origin, route: .direct, target: "\(host):443")
+                return origin
             }
-            .hop(to: eventLoop)
             .whenComplete { [self] result in
                 switch result {
-                case .success(let originChannel):
-                    originChannel.assertDialed(on: eventLoop)
-                    if self.clientGone {
-                        originChannel.close(mode: .all, promise: nil)
+                case .success(let origin):
+                    origin.assertDialed(on: loop)
+                    guard isConnecting(context) else {
+                        origin.close(promise: nil)
                         return
                     }
-                    self.logger.log(
-                        .info,
-                        "Transparent proxy: direct relay established for \(host).",
-                        category: .proxy
-                    )
-                    self.attachRelay(
-                        context: ctx,
-                        upstreamChannel: originChannel,
-                        initialData: initialData,
-                        pooledTunnel: false,
-                        target: "\(host):443", endpoint: nil
-                    )
-
-                case .failure(let error) where HTTPProxyHandler.isLocalRefusal(error):
-                    ctx.close(promise: nil)
-
+                    logger.log(.info, "Transparent proxy: direct relay established for \(host).", category: .proxy)
+                    attachRelay(context: context, upstreamChannel: origin, target: "\(host):443", endpoint: nil)
                 case .failure(let error):
-                    // Covers the `OriginResolverError.selfReferential` trip, so
-                    // a resolver answer that points back at this listener is
-                    // visible to the event stream and not just the log.
-                    let event = self.emitEvent(
+                    guard isConnecting(context) else { return }
+                    if HTTPProxyHandler.isLocalRefusal(error) { return close(context) }
+                    let event = emitEvent(
                         "transparent_proxy.direct_failed",
-                        detail: "host=\(host) started_cause=\(startedCause.rawValue) current_cause=\(self.directModeProvider().rawValue) dial_ms=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) error=\(error.displayDescription)"
+                        detail: "host=\(host) started_cause=\(cause.rawValue) current_cause=\(directModeProvider().rawValue) dial_ms=\((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000) error=\(error.displayDescription)"
                     )
-                    // The origin lookup goes over DoH on every route we have
-                    // (direct, via upstream, via our own listener). It runs
-                    // exactly when the network just changed, and when the
-                    // physical path is gone all routes fail together — the
-                    // expected outcome of a fallback during an outage, not a
-                    // fault in the relay: 140 such lines in three days of
-                    // proxy.log, every one inside a "network lost" window.
+                    // A DoH race with no reachable route is expected during an outage.
                     var level: LogLevel = .error
-                    if case .unresolved? = error as? OriginResolverError {
-                        level = .warning
-                    }
-                    self.logger.log(
-                        level,
-                        "Transparent proxy: direct relay failed — \(event.detail ?? "")",
-                        category: .proxy
-                    )
-                    ctx.close(promise: nil)
+                    if case .unresolved? = error as? OriginResolverError { level = .warning }
+                    logger.log(level, "Transparent proxy: direct relay failed — \(event.detail ?? "")", category: .proxy)
+                    close(context)
                 }
             }
     }
@@ -387,77 +338,91 @@ final class SNIInterceptHandler: ChannelInboundHandler, RemovableChannelHandler,
         return event
     }
 
+    private func finish() {
+        phase = .closed
+        deadline?.cancel()
+        deadline = nil
+        accumulated = ByteBuffer()
+        hello = SNIParser()
+    }
+
+    private func close(_ context: ChannelHandlerContext) {
+        finish()
+        context.close(promise: nil)
+    }
+
     func channelInactive(context: ChannelHandlerContext) {
-        clientGone = true
+        finish()
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        clientGone = true
         logger.log(.warning, "Transparent proxy: client error — \(error.displayDescription)", category: .proxy)
-        context.close(promise: nil)
+        close(context)
     }
 
-    /// `pooledTunnel` distinguishes a channel the `CONNECTCoordinator` registered
-    /// in the connection pool from one we dialed ourselves on the direct path.
-    /// Only the former has a dedicated-tunnel entry to retire on close.
-    @discardableResult
-    func attachRelay(
-        context: ChannelHandlerContext,
-        upstreamChannel: Channel,
-        initialData: ByteBuffer,
-        pooledTunnel: Bool,
-        target: String, endpoint: String?
-    ) -> EventLoopFuture<Void> {
-        let clientChannel = context.channel
+    /// The interceptor stays ahead of the client relay until the remote relay is ready too.
+    /// A CONNECT tunnel also has server-first bytes held by its handshake handler (#55).
+    private func attachRelay(
+        context: ChannelHandlerContext, upstreamChannel: Channel, target: String, endpoint: String?
+    ) {
+        let client = context.channel
         let diagnostics = TunnelRelayDiagnostics(
-            target: target, transport: "transparent", route: pooledTunnel ? "upstream" : "direct", upstream: endpoint,
+            target: target, transport: "transparent", route: endpoint == nil ? "direct" : "upstream", upstream: endpoint,
             causeProvider: directModeProvider, reporter: tunnelFailureReporter
         )
-
-        var onUpstreamClose: (@Sendable () -> Void)?
-        if pooledTunnel {
-            let pool = connectionPool
-            onUpstreamClose = { pool.removeDedicatedTunnelByChannel(upstreamChannel) }
+        let pool = connectionPool
+        let retire: @Sendable () -> Void = {
+            if endpoint != nil { pool.removeDedicatedTunnelByChannel(upstreamChannel) }
         }
-
-        let upstreamRelay = makeTunnelRelay(peer: clientChannel, diagnostics: diagnostics, side: .remote, onClose: onUpstreamClose)
-        let clientRelay = makeTunnelRelay(peer: upstreamChannel, diagnostics: diagnostics, side: .client)
-
-        let attached = context.pipeline.removeHandler(self).flatMap {
-            clientChannel.pipeline.addHandler(clientRelay)
-        }.flatMapError { error in
-            diagnostics.failed(error, on: .client, operation: .setup)
-            return clientChannel.eventLoop.makeFailedFuture(error)
-        }.flatMap {
-            let remoteAttached: EventLoopFuture<Void>
-            if upstreamChannel.isActive {
-                remoteAttached = pooledTunnel
-                    ? CONNECTCoordinator.attachRelay(upstreamRelay, toUpstreamTunnel: upstreamChannel)
-                    : upstreamChannel.pipeline.addHandler(upstreamRelay)
-            } else {
-                remoteAttached = upstreamChannel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
-            }
-            return remoteAttached.flatMapError { error in
-                diagnostics.failed(error, on: .remote, operation: .setup)
-                return upstreamChannel.eventLoop.makeFailedFuture(error)
-            }
-        }.hop(to: clientChannel.eventLoop)
-        attached.whenComplete { result in
+        let abort: @Sendable (Error, TunnelRelayDiagnostics.Side) -> Void = { error, side in
+            diagnostics.failed(error, on: side, operation: .setup)
+            retire()
+            client.close(promise: nil)
+            upstreamChannel.close(promise: nil)
+        }
+        do {
+            try client.pipeline.syncOperations.addHandler(makeTunnelRelay(peer: upstreamChannel, diagnostics: diagnostics, side: .client))
+        } catch {
+            return abort(error, .client)
+        }
+        guard upstreamChannel.isActive else { return abort(ChannelError.ioOnClosedChannel, .remote) }
+        let relay = makeTunnelRelay(peer: client, diagnostics: diagnostics, side: .remote, onClose: retire)
+        let attached = endpoint == nil
+            ? upstreamChannel.pipeline.addHandler(relay)
+            : CONNECTCoordinator.attachRelay(relay, toUpstreamTunnel: upstreamChannel)
+        attached.hop(to: context.eventLoop).assumeIsolated().whenComplete { [self] result in
             switch result {
             case .success:
-                // Initial ClientHello bytes take the same observed-write path
-                // as all later data, once both halves are installed.
-                if initialData.readableBytes > 0 {
-                    clientChannel.pipeline.fireChannelRead(initialData)
+                guard isConnecting(context) else {
+                    retire()
+                    upstreamChannel.close(promise: nil)
+                    return
                 }
-            case .failure:
-                if pooledTunnel { self.connectionPool.removeDedicatedTunnelByChannel(upstreamChannel) }
-                clientChannel.close(promise: nil)
-                upstreamChannel.close(promise: nil)
+                phase = .handingOff(upstreamChannel, diagnostics)
+                context.pipeline.syncOperations.removeHandler(self).whenFailure { abort($0, .client) }
+            case .failure(let error):
+                abort(error, .remote)
             }
         }
-        return attached
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        defer { finish() }
+        guard case .handingOff(let remote, let diagnostics) = phase,
+              context.channel.isActive, remote.isActive else { return }
+        // Removal and replay run in the same event-loop turn, before the next socket read.
+        context.fireChannelRead(NIOAny(accumulated))
+        context.fireChannelReadComplete()
+        // The relay owns resumption if the replay itself filled the remote's write queue.
+        let client = context.channel
+        if paused && client.isActive && remote.isWritable {
+            client.setOption(ChannelOptions.autoRead, value: true).whenFailure { error in
+                diagnostics.failed(error, on: .client, operation: .flowControl)
+                client.close(promise: nil)
+                remote.close(promise: nil)
+            }
+        }
     }
 }
 

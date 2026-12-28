@@ -272,6 +272,7 @@ exactly these semantics; do not repurpose them.
 ### connection
 | Event | Emitted when |
 | --- | --- |
+| `transparent_proxy.buffer_limit` | The transparent listener closed the client before relay setup. `limit=` is the exhausted wire budget in bytes, 65536 for finding the server name or 327680 for retaining a pending stream. `held=` counts the bytes already buffered. The listener never forwards a partial stream (#436). |
 | `tunnel.resolver_cleanup` | Tunnel resolver cleanup attempted one or more names. `removed=` includes confirmed absence. The `failed=` names stay managed and are retried on the next cleanup (#444). |
 | `tunnel.resolver_capacity` | Unresolved removals still occupy slots at the tunnel definition limit. `held=` counts retained names after the write pass. `deferred=` new names wait for another reconciliation (#444). |
 | `tunnel.start_refused` | The tunnel start refused one proxied port tunnel and started the rest: its remote host is not a host name or IP literal, so its CONNECT could not carry it (`invalid_tunnel_remote_host`, which does not block the proxy). `localPort=` and `remotePort=` name the tunnel, `reason=remote_host_not_a_host`. The host is left out. The tunnels' status counts it as refused, not as a bind failure. Error log line. |
