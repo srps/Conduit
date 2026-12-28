@@ -198,61 +198,82 @@ package final class TunnelHealthProber: @unchecked Sendable {
     }
 }
 
-/// Thread-safe session counter shared between the forwarder and its child handlers.
-package final class TunnelSessionTracker: @unchecked Sendable {
-    private let globalCount = NIOLockedValueBox(0)
-    private let perTunnelCounts = NIOLockedValueBox<[Int: Int]>([:])
-    private let limitsBox: NIOLockedValueBox<Limits>
-    package var onChange: (@Sendable (Int) -> Void)?
+/// A child can outlive its listener. It keeps its global slot until it closes, but can never release
+/// a replacement listener's slot or change the session count reported for a later run (#437).
+package final class TunnelSessionTracker: Sendable {
+    struct Listener: Hashable, Sendable {
+        fileprivate let run: UUID
+        private let instance = UUID()
+    }
 
     package struct Limits: Sendable {
         package var maxGlobal: Int
         package var maxPerTunnel: Int
     }
 
-    package var limits: Limits {
-        get { limitsBox.withLockedValue { $0 } }
-        set { limitsBox.withLockedValue { $0 = newValue } }
+    private struct State {
+        var limits: Limits
+        var run = UUID()
+        var active = 0
+        var occupied = 0
+        // At most maxGlobal entries, one per listener with live children, including those draining.
+        var counts: [Listener: Int] = [:]
+        var onChange: (@Sendable (Int) -> Void)?
     }
 
-    package init(limits: Limits) { self.limitsBox = NIOLockedValueBox(limits) }
+    private let state: NIOLockedValueBox<State>
 
-    package func tryAcquire(tunnelPort: Int) -> Bool {
-        let currentLimits = limitsBox.withLockedValue { $0 }
-        let acquired = globalCount.withLockedValue { global in
-            perTunnelCounts.withLockedValue { perTunnel in
-                let current = perTunnel[tunnelPort, default: 0]
-                guard global < currentLimits.maxGlobal, current < currentLimits.maxPerTunnel else { return false }
-                global += 1
-                perTunnel[tunnelPort] = current + 1
-                return true
-            }
+    package init(limits: Limits) { state = NIOLockedValueBox(State(limits: limits)) }
+
+    package var limits: Limits {
+        get { state.withLockedValue { $0.limits } }
+        set { state.withLockedValue { $0.limits = newValue } }
+    }
+
+    package var onChange: (@Sendable (Int) -> Void)? {
+        get { state.withLockedValue { $0.onChange } }
+        set { state.withLockedValue { $0.onChange = newValue } }
+    }
+
+    func makeListener() -> Listener {
+        state.withLockedValue { Listener(run: $0.run) }
+    }
+
+    func tryAcquire(_ listener: Listener) -> Bool {
+        let acquired = state.withLockedValue { state in
+            guard listener.run == state.run, state.occupied < state.limits.maxGlobal,
+                  state.counts[listener, default: 0] < state.limits.maxPerTunnel else { return false }
+            state.counts[listener, default: 0] += 1
+            state.occupied += 1
+            state.active += 1
+            return true
         }
-        if acquired {
-            onChange?(totalActiveSessions)
-        }
+        if acquired { onChange?(totalActiveSessions) }
         return acquired
     }
 
-    package func release(tunnelPort: Int) {
-        globalCount.withLockedValue { global in
-            perTunnelCounts.withLockedValue { perTunnel in
-                global = max(0, global - 1)
-                let current = perTunnel[tunnelPort, default: 0]
-                perTunnel[tunnelPort] = max(0, current - 1)
-            }
+    func release(_ listener: Listener) {
+        let changed = state.withLockedValue { state in
+            guard let count = state.counts[listener] else { return false }
+            state.counts[listener] = count == 1 ? nil : count - 1
+            state.occupied -= 1
+            guard listener.run == state.run else { return false }
+            state.active -= 1
+            return true
         }
-        onChange?(totalActiveSessions)
+        if changed { onChange?(totalActiveSessions) }
     }
 
-    package func reset() {
-        globalCount.withLockedValue { $0 = 0 }
-        perTunnelCounts.withLockedValue { $0.removeAll() }
+    func reset() {
+        state.withLockedValue { state in
+            state.run = UUID()
+            state.active = 0
+        }
         onChange?(0)
     }
 
     package var totalActiveSessions: Int {
-        globalCount.withLockedValue { $0 }
+        state.withLockedValue { $0.active }
     }
 }
 
@@ -352,18 +373,19 @@ package final class TunnelForwarder: @unchecked Sendable {
             do {
                 let def = tunnel
                 let tracker = self.sessionTracker
+                let listener = tracker.makeListener()
                 // The initializer already holds `self` for the listener's life.
                 let pool = self.connectionPool
                 let bootstrap = ServerBootstrap(group: group)
                     .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                     .childChannelOption(ChannelOptions.tcpNoDelay, value: 1)
                     .childChannelInitializer { channel in
-                        guard tracker.tryAcquire(tunnelPort: def.localPort) else {
+                        guard tracker.tryAcquire(listener) else {
                             self.logger.log(.warning, "Tunnel \(def.effectiveLabel): session limit reached, rejecting connection.", category: .tunnel)
                             return channel.close().flatMap { channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel) }
                         }
                         channel.closeFuture.whenComplete { _ in
-                            tracker.release(tunnelPort: def.localPort)
+                            tracker.release(listener)
                         }
                         if def.proxied {
                             return channel.pipeline.addHandler(

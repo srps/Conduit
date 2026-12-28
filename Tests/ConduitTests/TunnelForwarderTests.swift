@@ -813,58 +813,68 @@ final class TunnelForwarderTests: XCTestCase {
     // MARK: - Session limit enforcement
 
     @MainActor
-    func testSessionLimitRejectsExcessConnections() async throws {
+    func testSessionLimitsFollowLiveListenersAcrossRestart() async throws {
         let logger = RecordingLogSink(minLevel: .debug)
-        let channels = mockChannels()
-
-        let targetServer = try await MockTCPEchoServer.start(group: group, channels: channels, onReceive: { _ in })
-        closeAtTearDown(targetServer)
-        let targetPort = targetServer.localAddress!.port!
-
-        let pool = ConnectionPool(
-            group: group,
-            logger: logger,
-            configProvider: { ProxyConfig.testFixture() },
-            authenticatorProvider: { _ in StubAuthenticator() }
-        )
-        defer { pool.closeAll() }
+        let received = NIOLockedValueBox(0)
+        let remote = try await MockTCPEchoServer.start(group: group, channels: mockChannels()) { buffer in
+            received.withLockedValue { $0 += buffer.readableBytes }
+        }
+        closeAtTearDown(remote)
+        let target = try XCTUnwrap(remote.localAddress?.port)
+        let pool = ConnectionPool(group: group, logger: logger, configProvider: { ProxyConfig.testFixture() },
+                                  authenticatorProvider: { _ in StubAuthenticator() })
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in StubAuthenticator() }, logger: logger)
+        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool,
+                                        logger: logger, dnsResponderPort: 0)
+        addTeardownBlock {
+            await forwarder.stop()
+            pool.closeAll()
+        }
+        forwarder.updateLimits(maxGlobal: 3, maxPerTunnel: 1)
+        let definitions = (0..<2).map { _ in TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: target) }
 
-        let forwarder = TunnelForwarder(group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0)
-        forwarder.updateLimits(maxGlobal: 1, maxPerTunnel: 1)
-
-        let startResult = await forwarder.start(
-            tunnels: [TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: targetPort, enabled: true, proxied: false, label: "limit-test")],
-            listenHost: "127.0.0.1"
-        )
-        let tunnelPort = startResult.boundPorts.first!
-
-        let client1 = try await ClientBootstrap(group: group)
-            .connectTimeout(.seconds(5))
-            .connect(host: "127.0.0.1", port: tunnelPort)
-            .get()
-        closeAtTearDown(client1)
-
-        try await Task.sleep(for: .milliseconds(200))
-
-        XCTAssertEqual(forwarder.sessionTracker.totalActiveSessions, 1)
-
-        do {
-            let client2 = try await ClientBootstrap(group: group)
-                .connectTimeout(.seconds(2))
-                .connect(host: "127.0.0.1", port: tunnelPort)
-                .get()
-            try await Task.sleep(for: .milliseconds(200))
-            let warningLogs = logger.entries().filter { $0.level == .warning && $0.message.contains("session limit") }
-            XCTAssertFalse(warningLogs.isEmpty, "Should log a session limit warning")
-            try? await client2.close().get()
-        } catch {
-            // Connection may be rejected entirely, which is also acceptable
+        func connect(_ port: Int) async throws -> Channel {
+            let client = try await ClientBootstrap(group: group)
+                .connectTimeout(.seconds(5)).connect(host: "127.0.0.1", port: port).get()
+            closeAtTearDown(client)
+            return client
+        }
+        func send(_ client: Channel, expecting bytes: Int) async throws {
+            try await client.writeAndFlush(ByteBuffer(string: "x")).get()
+            try await Self.waitUntil { received.withLockedValue { $0 } == bytes }
+            XCTAssertEqual(received.withLockedValue { $0 }, bytes, "the admitted tunnel must carry the next byte (#437)")
         }
 
-        try await client1.close().get()
+        let ports = await forwarder.start(tunnels: definitions, listenHost: "127.0.0.1").boundPorts
+        guard Set(ports).count == 2, ports.count == 2 else { return XCTFail("expected two distinct ephemeral listeners (#437)") }
+        let first = try await connect(ports[0])
+        try await send(first, expecting: 1)
+        let second = try await connect(ports[1])
+        try await send(second, expecting: 2)
+        XCTAssertEqual(forwarder.sessionTracker.totalActiveSessions, 2)
+        let excess = try await connect(ports[0])
+        try await Self.waitUntil { !excess.isActive }
+        XCTAssertFalse(excess.isActive, "the first listener is full even with a free global slot (#437)")
+
         await forwarder.stop()
-        try await targetServer.close().get()
+        XCTAssertEqual(forwarder.sessionTracker.totalActiveSessions, 0)
+        let restarted = await forwarder.start(tunnels: definitions, listenHost: "127.0.0.1").boundPorts
+        guard restarted.count == 2 else { return XCTFail("both listeners must rebind after Stop (#437)") }
+        let current = try await connect(restarted[0])
+        try await send(current, expecting: 3)
+        try await send(first, expecting: 4)
+        let full = try await connect(restarted[1])
+        try await Self.waitUntil { !full.isActive }
+        XCTAssertFalse(full.isActive, "two draining and one current child use the three global slots (#437)")
+
+        // Observe the server-side close by acquiring the slot it returns. A client-side close alone is too early.
+        try await second.close().get()
+        let tracker = forwarder.sessionTracker
+        let witness = tracker.makeListener()
+        try await Self.waitUntil { tracker.tryAcquire(witness) }
+        XCTAssertEqual(tracker.totalActiveSessions, 2, "the old close must leave the current child counted alongside the witness")
+        tracker.release(witness)
+        try await send(current, expecting: 5)
     }
 }
 

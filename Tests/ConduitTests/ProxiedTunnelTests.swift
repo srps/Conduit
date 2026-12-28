@@ -38,29 +38,42 @@ final class ProxiedTunnelTests: XCTestCase {
 
     func testSessionTrackerEnforcesGlobalLimit() {
         let tracker = TunnelSessionTracker(limits: .init(maxGlobal: 2, maxPerTunnel: 10))
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 5432))
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 27017))
-        XCTAssertFalse(tracker.tryAcquire(tunnelPort: 6379), "Should reject when global limit reached")
-        tracker.release(tunnelPort: 5432)
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 6379), "Should allow after release")
+        let first = tracker.makeListener(), second = tracker.makeListener(), third = tracker.makeListener()
+        XCTAssertTrue(tracker.tryAcquire(first))
+        XCTAssertTrue(tracker.tryAcquire(second))
+        XCTAssertFalse(tracker.tryAcquire(third), "Should reject when global limit reached")
+        tracker.release(first)
+        XCTAssertTrue(tracker.tryAcquire(third), "Should allow after release")
     }
 
     func testSessionTrackerEnforcesPerTunnelLimit() {
         let tracker = TunnelSessionTracker(limits: .init(maxGlobal: 100, maxPerTunnel: 2))
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 5432))
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 5432))
-        XCTAssertFalse(tracker.tryAcquire(tunnelPort: 5432), "Should reject when per-tunnel limit reached")
-        XCTAssertTrue(tracker.tryAcquire(tunnelPort: 27017), "Different tunnel should still work")
+        let first = tracker.makeListener(), second = tracker.makeListener()
+        XCTAssertTrue(tracker.tryAcquire(first))
+        XCTAssertTrue(tracker.tryAcquire(first))
+        XCTAssertFalse(tracker.tryAcquire(first), "Should reject when per-tunnel limit reached")
+        XCTAssertTrue(tracker.tryAcquire(second), "Different tunnel should still work")
     }
 
-    func testSessionTrackerTotalActiveSessions() {
-        let tracker = TunnelSessionTracker(limits: .init(maxGlobal: 100, maxPerTunnel: 100))
-        _ = tracker.tryAcquire(tunnelPort: 5432)
-        _ = tracker.tryAcquire(tunnelPort: 5432)
-        _ = tracker.tryAcquire(tunnelPort: 27017)
-        XCTAssertEqual(tracker.totalActiveSessions, 3)
-        tracker.release(tunnelPort: 5432)
+    func testDrainingChildrenReturnOnlyTheirOwnSlotsAfterRestart() {
+        let tracker = TunnelSessionTracker(limits: .init(maxGlobal: 2, maxPerTunnel: 1))
+        let old = tracker.makeListener(), other = tracker.makeListener()
+        XCTAssertTrue(tracker.tryAcquire(old))
+        XCTAssertTrue(tracker.tryAcquire(other))
         XCTAssertEqual(tracker.totalActiveSessions, 2)
+        tracker.reset()
+        XCTAssertEqual(tracker.totalActiveSessions, 0)
+        let current = tracker.makeListener()
+        XCTAssertFalse(tracker.tryAcquire(current), "draining children still hold both global slots (#437)")
+        tracker.release(other)
+        XCTAssertFalse(tracker.tryAcquire(other), "a late child from a stopped listener cannot use the freed slot (#437)")
+        XCTAssertTrue(tracker.tryAcquire(current))
+        tracker.release(old)
+        XCTAssertEqual(tracker.totalActiveSessions, 1, "an older close must not subtract a current session (#437)")
+        XCTAssertFalse(tracker.tryAcquire(current), "the replacement still holds its own slot")
+        XCTAssertTrue(tracker.tryAcquire(tracker.makeListener()), "the old close did free global capacity")
+        tracker.release(current)
+        XCTAssertEqual(tracker.totalActiveSessions, 1)
     }
 
     // MARK: - Config tunnel limits

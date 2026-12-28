@@ -51,15 +51,8 @@ enum TunnelLoopPairingScenarios {
 
         var echoed = 0
         for _ in 0..<clientCount {
-            let reply = group.next().makePromise(of: String.self)
-            let client = try await ClientBootstrap(group: group)
-                .channelInitializer {
-                    $0.pipeline.addHandler(EchoCollector(expecting: payload.utf8.count, bound: fixtureBound, reply: reply))
-                }
-                .connect(host: "127.0.0.1", port: tunnelPort).get()
-            ScenarioCleanup.register { await close(client) }
-            try await client.writeAndFlush(ByteBuffer(string: payload)).get()
-            if try await reply.futureResult.get() == payload { echoed += 1 }
+            let client = try await echo(through: tunnelPort, group: group)
+            echoed += 1
             await close(client)
         }
 
@@ -74,6 +67,73 @@ enum TunnelLoopPairingScenarios {
             ],
             notes: ["A remote channel dialed off its client's loop traps a debug build before any byte returns"]
         )
+    }
+
+    @RuntimeActor
+    static func restart() async throws -> ScenarioResult {
+        let started = Date(), group = MultiThreadedEventLoopGroup.singleton
+        let closed = NIOLockedValueBox(0)
+        let remote = try await ServerBootstrap(group: group)
+            .childChannelInitializer { channel in
+                channel.closeFuture.whenComplete { _ in closed.withLockedValue { $0 += 1 } }
+                return channel.pipeline.addHandler(EchoRemote())
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        ScenarioCleanup.register { await close(remote) }
+        guard let port = remote.localAddress?.port else { throw ScenarioExecutionError(message: "the echoing remote has no port") }
+
+        var config = ProxyConfig()
+        config.maxTunnelSessions = 3
+        config.maxSessionsPerTunnel = 1
+        config.tunnels.definitions = (0..<2).map { _ in TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: port) }
+        let host = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
+        ScenarioCleanup.register { await host.stopTunnels() }
+        await host.startTunnels()
+        guard let initial = host.snapshot.bindings.tunnels.first else { throw ScenarioExecutionError(message: "no initial tunnel") }
+        let old = try await echo(through: initial.localPort, group: group)
+        await host.stopTunnels()
+        let stopped = host.snapshot.tunnelSessionCount == 0 && host.snapshot.bindings.tunnels.isEmpty
+        await host.startTunnels()
+        let ports = host.snapshot.bindings.tunnels.map(\.localPort)
+        guard ports.count == 2, ports[0] != ports[1] else { throw ScenarioExecutionError(message: "expected two distinct tunnel ports") }
+        let current = try await echo(through: ports[0], group: group)
+        let draining = old.isActive && closed.withLockedValue { $0 == 0 }
+        await close(old)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while closed.withLockedValue({ $0 == 0 }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        let drained = closed.withLockedValue { $0 == 1 }
+        let other = try await echo(through: ports[1], group: group)
+        let settle = ContinuousClock.now + .seconds(5)
+        while host.snapshot.tunnelSessionCount != 2, ContinuousClock.now < settle { try await Task.sleep(for: .milliseconds(5)) }
+        let counted = host.snapshot.tunnelSessionCount == 2 && current.isActive && other.isActive
+        await close(current)
+        await close(other)
+        await host.stopTunnels()
+        return ScenarioResult(
+            name: "tunnel-session-restart", clientCount: 3, clientsOpened: 3, clientsWithFirstByte: 3,
+            clientsClosedEarly: 0, totalBytes: 3 * payload.utf8.count, durationSeconds: Date().timeIntervalSince(started),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: [
+                .init("Stop cleared the published listeners and session count", stopped),
+                .init("the first client drained only after a replacement carried traffic", draining && drained),
+                .init("both ephemeral listeners carried traffic and kept their own slots", counted),
+            ], notes: []
+        )
+    }
+
+    @RuntimeActor
+    private static func echo(through port: Int, group: EventLoopGroup) async throws -> Channel {
+        let reply = group.next().makePromise(of: String.self)
+        let client = try await ClientBootstrap(group: group)
+            .connectTimeout(fixtureBound)
+            .channelInitializer {
+                $0.pipeline.addHandler(EchoCollector(expecting: payload.utf8.count, bound: fixtureBound, reply: reply))
+            }
+            .connect(host: "127.0.0.1", port: port).get()
+        ScenarioCleanup.register { await close(client) }
+        try await client.writeAndFlush(ByteBuffer(string: payload)).get()
+        guard try await reply.futureResult.get() == payload else { throw ScenarioExecutionError(message: "tunnel changed the echo payload") }
+        return client
     }
 
     private static func close(_ channel: Channel) async {
