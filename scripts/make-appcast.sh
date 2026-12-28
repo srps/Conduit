@@ -8,9 +8,9 @@
 #
 # The private key comes from SPARKLE_ED_PRIVATE_KEY and reaches sign_update
 # on stdin. The signature is checked against the public key before anything
-# is written: Resources/sparkle-public-ed-key, or --public-key for a run
-# with a throwaway key (pull requests, which have no release secrets). The
-# notes are rendered by scripts/appcast-notes.py.
+# is written. Manual branch builds use --public-key with a throwaway key.
+# Tag builds use Resources/sparkle-public-ed-key for verification.
+# scripts/appcast-notes.py renders the notes.
 #
 #   SPARKLE_ED_PRIVATE_KEY=… scripts/make-appcast.sh [--public-key BASE64]
 set -euo pipefail
