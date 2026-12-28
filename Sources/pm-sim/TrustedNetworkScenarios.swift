@@ -183,6 +183,25 @@ enum TrustedNetworkScenarios {
             check("never a second test in the same network change", office.count(proxyName) == 1)
 
             let entry = TrustedNetwork(name: "Office", dnsServers: [officeServer], domains: ["corp.example"])
+            var pinned = entry
+            pinned.name = "Reinstated"
+            pinned.httpsProbe = TrustedNetworkProbe(host: probeHost, certificateSHA256: [pin])
+            probe.set(.timeout, for: probeHost)
+            let releaseOld = probe.holdNext()
+            defer { releaseOld() }
+            try await reload { $0.dnsTrustedNetworks = [pinned] }
+            check("the original probe is in flight", try await settles { _ in probe.recorded.count == 1 })
+            try await reload { $0.dnsTrustedNetworks = [] }
+            probe.set(.passed, for: probeHost)
+            let releaseNew = probe.holdNext()
+            defer { releaseNew() }
+            try await reload { $0.dnsTrustedNetworks = [pinned] }
+            check("restoring the same entry starts its own probe", try await settles { _ in probe.recorded.count == 2 })
+            check("the restored entry waits for its own probe", try await snapshot().networkTrust.matchedID == nil)
+            releaseOld()
+            releaseNew()
+            check("the replacement's pass trusts the restored entry (#453)", try await settles { $0.networkTrust.matchedID == pinned.id })
+
             try await reload { $0.dnsTrustedNetworks = [entry] }
             check("the user's entry matches the network", try await settles {
                 $0.networkTrust.matchedID == entry.id && $0.networkTrust.matchedSource == .user
@@ -236,8 +255,7 @@ enum TrustedNetworkScenarios {
             ]])
             joins([otherServer])
             check("away to the other network", try await settles { $0.networkTrust.servers == [otherServer] })
-            // The profile is read with the reading that leaves the office, so its new entry already probed the office
-            // once there, and that outcome was dropped with the network change.
+            // The profile may have started a probe on the way out. Count only the one due on return.
             let probesBefore = probe.recorded.count
             joins([officeServer])
             check("a pinned entry's probe runs on the network change", try await settles { _ in probe.recorded.count == probesBefore + 1 })
@@ -333,6 +351,8 @@ enum TrustedNetworkScenarios {
             check("the profile is reported with counts", details("config.managed_trusted_networks").last == "count=1 dropped=0 user_entries=allowed")
             let probes = details("network.trust_probe")
             notes.append("network.trust_probe: \(probes)")
+            check("only the replacement reports for the reinstated entry (#453)",
+                  probes.filter { $0.hasPrefix("network=Reinstated ") } == ["network=Reinstated outcome=passed"])
             check("each probe is reported with its outcome", probes.contains("network=Office_(pinned) outcome=pin_mismatch")
                 && probes.contains("network=Office_(pinned) outcome=passed"))
             let suggested = details("dns.trusted_network_suggested")

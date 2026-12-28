@@ -36,11 +36,10 @@ final class NetworkTrustCoordinator {
     private var dismissed: [NetworkFingerprint] = []
     /// Outcomes on the current network only.
     private var probeOutcomes: [TrustedNetworkProbeKey: TrustedNetworkProbeOutcome] = [:]
-    private var probesRunning: Set<TrustedNetworkProbeKey> = []
-    /// Counts network changes, so a probe or a test query that finishes after one is dropped.
+    /// One task per effective probe. A removed entry can return with the same key before its old task finishes.
+    private(set) var probesRunning: [TrustedNetworkProbeKey: Task<Void, Never>] = [:]
+    /// Counts network changes, so a test query that finishes after one is dropped.
     private var networkGeneration = 0
-    /// Counts network changes, path changes and wakes, so a probe that finishes after one is dropped.
-    private var probeGeneration = 0
     /// The test query answered on the current network: the prompt is up until the network changes, it is trusted, or
     /// it is dismissed.
     private var suggestionRaised = false
@@ -73,9 +72,7 @@ final class NetworkTrustCoordinator {
         guard network != self.network else { return false }
         self.network = network
         networkGeneration += 1
-        probeGeneration += 1
-        probeOutcomes = [:]
-        probesRunning = []
+        retireProbes()
         suggestionRaised = false
         suggestionGate.withLockedValue { $0 = TrustSuggestionGate(generation: networkGeneration) }
         evaluate()
@@ -115,9 +112,7 @@ final class NetworkTrustCoordinator {
     /// longer holds: the outcomes are dropped and the due probes run again before such an entry trusts.
     func invalidateProbes() {
         guard !probeOutcomes.isEmpty || !probesRunning.isEmpty else { return }
-        probeGeneration += 1
-        probeOutcomes = [:]
-        probesRunning = []
+        retireProbes()
         evaluate()
     }
 
@@ -186,9 +181,7 @@ final class NetworkTrustCoordinator {
 
     private func evaluate() {
         let entries = TrustedNetworks.effective(managed: managed, imported: imported, user: user)
-        let keys = Set(entries.compactMap(\.probeKey))
-        probeOutcomes = probeOutcomes.filter { keys.contains($0.key) }
-        probesRunning.formIntersection(keys)
+        retireProbes(except: Set(entries.compactMap(\.probeKey)))
         evaluation = TrustedNetworks.evaluate(entries, network: network, probes: probeOutcomes)
         let state = NetworkTrustState(
             network: network, match: evaluation.match, managedDNSFirstAfterWake: managed.dnsFirstAfterWake
@@ -241,24 +234,31 @@ final class NetworkTrustCoordinator {
 
     // MARK: - Probes (item 9)
 
+    private func retireProbes(except keys: Set<TrustedNetworkProbeKey> = []) {
+        probeOutcomes = probeOutcomes.filter { keys.contains($0.key) }
+        for (key, task) in probesRunning where !keys.contains(key) {
+            task.cancel()
+            probesRunning[key] = nil
+        }
+    }
+
     private func startProbes(_ due: [SourcedTrustedNetwork]) {
         for entry in due {
-            guard let key = entry.probeKey, !probesRunning.contains(key) else { continue }
-            probesRunning.insert(key)
+            guard let key = entry.probeKey, probesRunning[key] == nil else { continue }
             let request = TrustedNetworkProbeRequest(probe: key.probe, resolvers: network.servers)
-            let generation = probeGeneration
             let name = entry.network.eventName
-            Task { [weak self, prober] in
+            probesRunning[key] = Task { [weak self, prober] in
+                guard !Task.isCancelled else { return }
                 let outcome = await prober.probe(request)
-                self?.finishProbe(key, outcome: outcome, name: name, generation: generation)
+                // Cancellation belongs to this attempt even if the prober ignores it and the key is live again.
+                guard !Task.isCancelled else { return }
+                self?.finishProbe(key, outcome: outcome, name: name)
             }
         }
     }
 
-    /// Holds the outcome for this network and re-evaluates. One that lands after a network change is dropped: the new
-    /// network runs its own.
-    private func finishProbe(_ key: TrustedNetworkProbeKey, outcome: TrustedNetworkProbeOutcome, name: String, generation: Int) {
-        guard generation == probeGeneration, probesRunning.remove(key) != nil else { return }
+    private func finishProbe(_ key: TrustedNetworkProbeKey, outcome: TrustedNetworkProbeOutcome, name: String) {
+        probesRunning[key] = nil
         probeOutcomes[key] = outcome
         eventLog.append(RuntimeEvent(kind: .health, event: "network.trust_probe", detail: "network=\(name) outcome=\(outcome.rawValue)"))
         let what = switch outcome {

@@ -2758,12 +2758,13 @@ package final class FakeManagedPreferences: ManagedPreferencesReading, @unchecke
 }
 
 /// Scripted HTTPS probe outcomes, by host, for a test or simulator. A host with no script is unreachable. Every request
-/// is recorded. `@unchecked Sendable`: `outcomes`, `delays` and `requests` are read and written only under `lock`.
+/// is recorded. All mutable state is protected by the lock.
 package final class FakeTrustedNetworkProbe: TrustedNetworkProbing, @unchecked Sendable {
     private let lock = NSLock()
     private var outcomes: [String: TrustedNetworkProbeOutcome]
     private var delays: [String: Duration] = [:]
     private var requests: [TrustedNetworkProbeRequest] = []
+    private var nextGate: Task<Void, Never>?
 
     package init(_ outcomes: [String: TrustedNetworkProbeOutcome] = [:]) {
         self.outcomes = outcomes
@@ -2780,11 +2781,22 @@ package final class FakeTrustedNetworkProbe: TrustedNetworkProbing, @unchecked S
         lock.withLock { requests }
     }
 
-    package func probe(_ request: TrustedNetworkProbeRequest) async -> TrustedNetworkProbeOutcome {
-        let (outcome, delay) = lock.withLock { () -> (TrustedNetworkProbeOutcome, Duration) in
-            requests.append(request)
-            return (outcomes[request.probe.host] ?? .unreachable, delays[request.probe.host] ?? .zero)
+    /// Park the next request until the returned release is called, even if its owner cancels the attempt.
+    package func holdNext() -> @Sendable () -> Void {
+        let (stream, release) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        lock.withLock {
+            nextGate = Task { for await _ in stream {} }
         }
+        return { release.finish() }
+    }
+
+    package func probe(_ request: TrustedNetworkProbeRequest) async -> TrustedNetworkProbeOutcome {
+        let (outcome, delay, gate) = lock.withLock {
+            requests.append(request)
+            defer { nextGate = nil }
+            return (outcomes[request.probe.host] ?? .unreachable, delays[request.probe.host] ?? .zero, nextGate)
+        }
+        await gate?.value
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { return .timeout }
         }

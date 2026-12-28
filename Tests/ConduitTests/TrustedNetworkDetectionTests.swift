@@ -500,6 +500,75 @@ final class NetworkTrustCoordinatorTests: XCTestCase {
         XCTAssertEqual(details(orchestrator, "network.trust_probe"), ["network=Office outcome=pin_mismatch"])
     }
 
+    @RuntimeActor func testAReinstatedEntryOwnsItsOwnProbeInEitherCompletionOrder() async throws {
+        for managed in [false, true] {
+            for oldFirst in [true, false] {
+                let entry = pinned()
+                let probe = FakeTrustedNetworkProbe(["tnd.corp.example": .timeout])
+                let owner = orchestrator(user: [], probe: probe)
+                let coordinator = owner.networkTrustCoordinator
+                owner.applyNetworkFingerprint(office)
+                func apply(_ entries: [TrustedNetwork]) {
+                    if managed {
+                        coordinator.apply(managed: ManagedTrustedNetworks(entries: entries, dropped: 0, allowsUserEntries: true))
+                    } else {
+                        coordinator.apply(user: entries, dismissed: [])
+                    }
+                }
+
+                let releaseOld = probe.holdNext()
+                defer { releaseOld() }
+                apply([entry])
+                let old = try XCTUnwrap(coordinator.probesRunning.values.first)
+                await settle { probe.recorded.count == 1 }
+                XCTAssertEqual(probe.recorded.count, 1, "Start the original probe before removing the entry (#453)")
+                apply([])
+                probe.set(.unreachable, for: "tnd.corp.example")
+                let releaseNew = probe.holdNext()
+                defer { releaseNew() }
+                apply([entry])
+                let current = try XCTUnwrap(coordinator.probesRunning.values.first)
+                await settle { probe.recorded.count == 2 }
+                XCTAssertEqual(probe.recorded.count, 2, "Restoring the same key must start a fresh probe (#453)")
+
+                if oldFirst {
+                    releaseOld()
+                    await old.value
+                    XCTAssertTrue(details(owner, "network.trust_probe").isEmpty, "A removed attempt cannot report for its replacement (#453)")
+                    XCTAssertEqual(coordinator.probesRunning.values.first, current, "Keep the replacement registered until it returns (#453)")
+                }
+                releaseNew()
+                await current.value
+                if !oldFirst {
+                    releaseOld()
+                    await old.value
+                }
+                XCTAssertEqual(details(owner, "network.trust_probe"), ["network=Office outcome=unreachable"],
+                               "Only the restored entry's outcome counts (decision 0058, #453, managed=\(managed), oldFirst=\(oldFirst))")
+                XCTAssertNil(owner.networkTrust.match)
+                XCTAssertTrue(coordinator.probesRunning.isEmpty)
+            }
+        }
+    }
+
+    @RuntimeActor func testRenamingAnEntryKeepsItsRunningProbe() async throws {
+        var entry = pinned()
+        let probe = FakeTrustedNetworkProbe(["tnd.corp.example": .passed])
+        let release = probe.holdNext()
+        defer { release() }
+        let owner = orchestrator(user: [entry], probe: probe)
+        owner.applyNetworkFingerprint(office)
+        let coordinator = owner.networkTrustCoordinator
+        let running = try XCTUnwrap(coordinator.probesRunning.values.first)
+        entry.name = "Renamed"
+        coordinator.apply(user: [entry], dismissed: [])
+        XCTAssertEqual(coordinator.probesRunning.values.first, running, "A rename keeps the same effective probe key (#453)")
+        release()
+        await running.value
+        XCTAssertEqual(owner.networkTrust.match?.network.name, "Renamed")
+        XCTAssertEqual(probe.recorded.count, 1)
+    }
+
     /// The outcomes are bounded by the entries in effect: one for a removed probe is dropped, not kept.
     @RuntimeActor func testAnOutcomeForAProbeNoLongerConfiguredIsDropped() async {
         let probe = FakeTrustedNetworkProbe(["tnd.corp.example": .passed, "tnd2.corp.example": .passed])
