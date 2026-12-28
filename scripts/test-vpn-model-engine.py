@@ -274,8 +274,9 @@ class RunTests(unittest.TestCase):
         failures = []
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}")
         with mock.patch.dict(os.environ, env):
-            _, out = quietly(check.verify, "c", "c", "M", "---- MODULE M ----\n====\n", "INIT Init\n",
-                             expect, budget, engines, tools, timeout, failures)
+            search = check.Search("c", "M", {"M.tla": "---- MODULE M ----\n====\n", "M.cfg": "INIT Init\n"},
+                                  expect, budget)
+            _, out = quietly(check.verify, search, engines, tools, timeout, failures)
         return failures, out
 
     def test_both_pass_with_the_same_counts(self):

@@ -42,6 +42,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -74,8 +75,10 @@ ENGINES = ("auto", "tlx", "tlc", "both")
 # (`--full-for`); `scripts/check-model-drift.py` holds each change to it against the model (decision 0067).
 COVERAGE = json.loads((HERE / "coverage.json").read_text())
 HARNESS = "formal/vpn-detection/check.py"
-MODEL = ["formal/vpn-detection/VPNDetection.tla", HARNESS, ".claude/skills/vpn-detection-model/"]
-OVERRIDE_MODEL = ["formal/vpn-detection/VPNDNSOverride.tla", HARNESS,
+SHARED = [HARNESS, "formal/vpn-detection/progress.py"]
+MODEL = [*SHARED, "formal/vpn-detection/VPNDetection.tla", "formal/vpn-detection/VPNDetectionProgress.tla",
+         ".claude/skills/vpn-detection-model/"]
+OVERRIDE_MODEL = [*SHARED, "formal/vpn-detection/VPNDNSOverride.tla", "formal/vpn-detection/VPNDNSOverrideProgress.tla",
                   ".claude/skills/vpn-dns-override-model/"]
 
 
@@ -180,8 +183,8 @@ class Check:
             return self.full
         return self.full if self.bounds is None and only == self.name else self.bounds
 
-    def config(self):
-        lines = ["SPECIFICATION Spec" if self.properties else "INIT Init\nNEXT Next", "CONSTANTS"]
+    def config(self, next_action="Next"):
+        lines = ["SPECIFICATION Spec" if self.properties else f"INIT Init\nNEXT {next_action}", "CONSTANTS"]
         lines += [f"  {k} = {v}" for k, v in {**self.bounds, **self.spec.constants}.items()]
         if self.invariants:
             lines.append("INVARIANTS " + " ".join(self.invariants))
@@ -272,6 +275,14 @@ class Mutant:
         # `check`: the check that catches it, at that check's bounds in each tier (`bounds_for`).
         self.check = check
         self.bounds = bounds or (LIVENESS_BOUNDS if live else SAFETY_BOUNDS)
+
+    def text(self):
+        text = self.spec.text()
+        for old, new in self.edits:
+            if text.count(old) != 1:
+                sys.exit(f"mutant {self.name}: the spec no longer has exactly one copy of {old!r}; update it")
+            text = text.replace(old, new)
+        return text
 
     def shard_for(self, full):
         return CHECK_NAMED[self.check].shard_for(full) if self.check else self.spec.shards[0]
@@ -720,13 +731,54 @@ class Run:
         return unfinished(self.output, self.code)
 
 
-def prepare(name, module, spec_text, cfg_text):
-    work = OUT / name
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    (work / f"{module}.tla").write_text(spec_text)
-    (work / f"{module}.cfg").write_text(cfg_text)
-    return work
+@dataclass(frozen=True)
+class Search:
+    """One effective model and configuration, shared by local execution and the CI comparison."""
+    name: str
+    module: str
+    files: dict
+    expect: str = "pass"
+    budget: Budget = BUDGET
+    engines: tuple = BOTH_ENGINES
+    why_tlx_only: str = ""
+    final_liveness: bool = False
+    swift: str = ""
+
+    def accepts(self, run):
+        if self.expect == "pass":
+            return run.code == EXIT_SUCCESS and run.got == "pass"
+        temporal = self.expect in TEMPORAL or self.expect.startswith("action:")
+        if run.code != (EXIT_LIVENESS if temporal else EXIT_SAFETY):
+            return False
+        # Only TLC omits the name of a violated temporal property.
+        return (run.engine == "tlc" or run.got != "temporal") and caught(run.got, self.expect)
+
+    def prepare(self):
+        work = OUT / self.name
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        for filename, text in self.files.items():
+            (work / filename).write_text(text)
+        return work
+
+
+def searches(checks, mutants):
+    """Expand the selected tier and apply each historical bug in isolation."""
+    for check, bounds in checks:
+        module = check.spec.module
+        cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
+        yield Search(check.name, module, {f"{module}.tla": check.spec.text(), f"{module}.cfg": cfg},
+                     budget=check.budget, engines=check.engines, why_tlx_only=check.why_tlx_only,
+                     final_liveness=bool(check.properties))
+
+    for mutant, bounds in mutants:
+        module = mutant.spec.module
+        live = mutant.expect in TEMPORAL
+        cfg = Check(mutant.name, bounds, invariants=[] if live else [mutant.expect],
+                    properties=[mutant.expect] if live else [], spec=mutant.spec).config()
+        budget = CHECK_NAMED[mutant.check].budget if mutant.check else BUDGET
+        yield Search(f"mutant-{mutant.name}", module, {f"{module}.tla": mutant.text(), f"{module}.cfg": cfg},
+                     mutant.expect, budget, swift=mutant.swift)
 
 
 def run_engine(engine, tool, work, module, budget, timeout, *, final_liveness=False):
@@ -806,6 +858,9 @@ def outcome(output, returncode):
     statistics with nothing left on the queue."""
     if m := re.search(r"^Error: Invariant (\w+) is violated", output, re.MULTILINE):
         return m.group(1) if returncode == EXIT_SAFETY else None
+    # An action lemma failing in a progress control is never a temporal counterexample.
+    if m := re.search(r"^Error: Action property (\w+) is violated\.", output, re.MULTILINE):
+        return "action:" + m.group(1) if returncode == EXIT_LIVENESS else None
     if m := re.search(r"^Error: Temporal property (\w+) was violated", output, re.MULTILINE):
         return m.group(1) if returncode == EXIT_LIVENESS else None
     if m := re.search(r"^Error: Temporal properties (\w+(?:, \w+)* and \w+) were violated", output, re.MULTILINE):
@@ -1058,18 +1113,17 @@ def engines_for(choice):
     return ["tlx"]
 
 
-def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeout, failures,
-           *, final_liveness=False):
-    """Run one check (`expect` "pass") or mutant (`expect` the property it must violate) on each
-    engine, print one line per engine, and add `name` to `failures` unless every engine gave the
-    expected verdict and, with two engines, they agree."""
-    work = prepare(name, module, text, cfg)
+def verify(search, engines, tools, timeout, failures):
+    """Run a search and require its expected verdict on each engine, with parity when paired."""
+    name, budget, expect = search.name, search.budget, search.expect
+    label = name.replace("mutant-", "mutant ", 1) if search.swift else name
+    work = search.prepare()
     runs = []
     for engine in engines:
         if engine == "tlx" and (budget.memory_gib or budget.disk_gib):
             preflight(label, budget)
-        run = run_engine(engine, tools[engine], work, module, budget, timeout,
-                         final_liveness=final_liveness)
+        run = run_engine(engine, tools[engine], work, search.module, budget, timeout,
+                         final_liveness=search.final_liveness)
         runs.append(run)
         took = f"{summary(run.output)}, {run.elapsed:.0f} s, {engine}"
         if run.got is None:
@@ -1078,10 +1132,10 @@ def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeo
             print(f"{'ok  ' if run.got == 'pass' else 'FAIL'} {label}: "
                   f"{'pass' if run.got == 'pass' else f'FAIL, {run.got} violated'} ({took})")
         else:
-            ok = caught(run.got, expect)
+            ok = search.accepts(run)
             print(f"{'ok  ' if ok else 'FAIL'} {label}: {expect} "
                   f"{'caught' if ok else f'NOT caught ({run.got}, exit {run.code})'} ({took})")
-    good = all(r.got is not None and (r.got == "pass" if expect == "pass" else caught(r.got, expect)) for r in runs)
+    good = all(search.accepts(r) for r in runs)
     if good and len(runs) == 2 and (differs := parity(*runs)):
         print(f"FAIL {label}: tlx and TLC disagree: {differs}")
         good = False
@@ -1091,6 +1145,32 @@ def verify(name, label, module, text, cfg, expect, budget, engines, tools, timeo
             print(f"     see {run.log}")
         if (work / "trace.json").exists():
             print(f"     tlx's counterexample as JSON: {work / 'trace.json'}")
+
+    return runs
+
+
+def run_searches(selected, engines, timeout):
+    """Install only the engines the selection needs. Never return incomplete or failed results."""
+    selected = list(selected)
+    needed = [e for e in engines if any(e in search.engines for search in selected)]
+    if not needed:
+        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
+                 + "; ".join(f"{s.name}: {s.why_tlx_only}" for s in selected))
+    tools = {e: tlx_binary() if e == "tlx" else tla_jar() for e in needed}
+    failures, results = [], []
+    for search in selected:
+        usable = [e for e in engines if e in search.engines]
+        for engine in engines:
+            if engine not in usable:
+                print(f"skip {search.name} on {engine}: {search.why_tlx_only}")
+        if usable:
+            for run in verify(search, usable, tools, timeout, failures):
+                results.append((search, run))
+        if search.swift:
+            print(f"     {search.swift}")
+    if failures:
+        sys.exit(f"failed: {', '.join(failures)}")
+    return results
 
 
 def main():
@@ -1143,41 +1223,7 @@ def main():
     full_specs = set(SPECS) if args.full == "all" else set((args.full or "").split(",")) - {""}
     checks, mutants = select(args.only, args.spec, args.shard, full_specs, args.mutants)
 
-    engines = engines_for(args.engine)
-    needed = [e for e in engines if mutants or any(e in check.engines for check, _ in checks)]
-    if not needed:
-        sys.exit(f"the selection runs nothing on {' and '.join(engines)}: "
-                 + "; ".join(f"{c.name}: {c.why_tlx_only}" for c, _ in checks))
-    tools = {engine: tlx_binary() if engine == "tlx" else tla_jar() for engine in needed}
-    texts = {name: spec.text() for name, spec in SPECS.items()}
-    failures = []
-
-    for check, bounds in checks:
-        cfg = Check(check.name, bounds, check.invariants, check.properties, spec=check.spec).config()
-        usable = [e for e in engines if e in check.engines]
-        for engine in engines:
-            if engine not in usable:
-                print(f"skip {check.name} on {engine}: {check.why_tlx_only}")
-        if usable:
-            verify(check.name, check.name, check.spec.module, texts[check.spec.name], cfg, "pass",
-                   check.budget, usable, tools, args.timeout, failures, final_liveness=bool(check.properties))
-
-    for mutant, bounds in mutants:
-        text = texts[mutant.spec.name]
-        for old, new in mutant.edits:
-            if text.count(old) != 1:
-                sys.exit(f"mutant {mutant.name}: the spec no longer has exactly one copy of {old!r}; update it")
-            text = text.replace(old, new)
-        live = mutant.expect in TEMPORAL
-        cfg = Check(mutant.name, bounds, invariants=[] if live else [mutant.expect],
-                    properties=[mutant.expect] if live else [], spec=mutant.spec).config()
-        budget = CHECK_NAMED[mutant.check].budget if mutant.check else BUDGET
-        verify(f"mutant-{mutant.name}", f"mutant {mutant.name}", mutant.spec.module, text, cfg,
-                      mutant.expect, budget, engines, tools, args.timeout, failures)
-        print(f"     {mutant.swift}")
-
-    if failures:
-        sys.exit(f"failed: {', '.join(failures)}")
+    run_searches(searches(checks, mutants), engines_for(args.engine), args.timeout)
 
 
 if __name__ == "__main__":
