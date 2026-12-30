@@ -1,6 +1,6 @@
 # Upstream selection, retry and the circuit breaker
 
-Status: proposed, for #310. Nothing here is implemented. The owner's choices are in [decision 0073](decisions/0073-one-route-per-request-one-breaker-per-address.md), which is not accepted yet. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: proposed, for #310. Nothing here is implemented. The owner's choices are in [decision 0075](decisions/0075-one-route-per-request-one-breaker-per-address.md), which is not accepted yet. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
 When an upstream dies, the next request must reach a live one. Today it often does not, because the retry asks the dead upstream again. This document says what is wrong at e86b6b87, what replaces it, and in what order.
 
