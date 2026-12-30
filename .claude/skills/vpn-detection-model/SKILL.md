@@ -92,6 +92,8 @@ Reviewed through `bbaf9775` for 0.8.1. Compare every covered declaration before 
 
 Removing the unused Foundation import in `SplitDNSVPNGate.swift` leaves `GateAdmits`, `Wanted` and the file operations unchanged. The gate still takes the same reports in order.
 
+The proxy Stop's clear keeps the intercept files that DNS still serves, and an entry whose domain an intercept holds is neither written nor removed until it lets go (#450, decision 0074). The model has one entry and no intercept files, so `files` still stands for an entry no rule shares, and `HStopEnd` still removes it. `DNSManagerOwnershipTests` and `pm-sim dns-resolver-owners` cover the shared file.
+
 The port an intercept resolver file names (#451). `applyProxySurfaces` hands the resolver sweep the forwarder's bound port instead of a flag. The entry files, their order on the platform queue and `runtimeStarted` are unchanged.
 
 | Model | Code |

@@ -7,10 +7,12 @@ import PlatformMac
 import ProxyAuth
 import ProxyKernel
 
-/// `pm-sim dns-port-follows-forwarder` (#451): what the host publishes about its DNS, through
+/// `pm-sim dns-port-follows-forwarder` (#451) and `pm-sim dns-resolver-owners` (#450): what the host publishes about its DNS, through
 /// the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
 /// target, the resolver files and the services' DNS servers.
 enum DNSPublicationScenarios {
+    private static let entryDomain = "corp.example"
+    private static let entryFile = "nameserver 192.0.2.53"
     private static let interceptDomain = "intercept.example"
 
     /// The forwarder rebinds on another port under managed system DNS. Ephemeral ports stand in for the edit, so no check depends on a
@@ -58,6 +60,72 @@ enum DNSPublicationScenarios {
         }
     }
 
+    /// Entry files belong to the running proxy under a connected VPN, intercept files to the running DNS module. A domain that is both
+    /// has one file: the intercept's while DNS serves it, the entry's otherwise.
+    @RuntimeActor
+    static func resolverOwners() async throws -> ScenarioResult {
+        try await run(
+            name: "dns-resolver-owners", platform: PlatformIntegrationConfig(manageDNSResolvers: true), probe: HeldDNSProbe(),
+            configure: {
+                $0.dnsEntries = [DomainDNSEntry(domain: entryDomain, servers: ["192.0.2.53"])]
+                $0.dnsInterceptRules = [intercept(interceptDomain)]
+            }
+        ) { stage, check in
+            @RuntimeActor func files(_ entry: String?, _ rule: String?) -> Bool {
+                stage.file(entryDomain) == entry && stage.file(interceptDomain) == rule
+            }
+            try await stage.host.startRuntime()
+            stage.vpn.emit(.connected)
+            check("with everything up both files exist", try await eventually { files(entryFile, stage.forwarderFile) })
+
+            _ = await stage.host.stopProxy()
+            check("a proxy Stop withdraws the entry file and keeps the intercept DNS serves", files(nil, stage.forwarderFile))
+            try await stage.reload { $0.dnsEntries[0].servers = ["192.0.2.54"] }
+            check("an entry edited while only DNS runs is not written", files(nil, stage.forwarderFile))
+            try await stage.reload { $0.dnsEntries[0].servers = ["192.0.2.53"] }
+
+            _ = try await stage.host.startProxy(conditionalDNS: false)
+            check("the next proxy Start writes the entry file", try await eventually { files(entryFile, stage.forwarderFile) })
+            _ = await stage.host.stopDNS()
+            check("a DNS Stop withdraws the intercept and keeps the entry", files(entryFile, nil))
+
+            // The same domain on both sides.
+            _ = try await stage.host.startDNS()
+            try await stage.reload { $0.dnsInterceptRules.append(intercept(entryDomain)) }
+            check("a shared domain is the intercept's while DNS serves it", stage.file(entryDomain) == stage.forwarderFile)
+            stage.vpn.emit(.disconnected(reason: .userInitiated))
+            stage.vpn.emit(.connected)
+            await stage.host.settleObserverDeliveries()
+            check("a VPN drop and reconnect leave it with the intercept", stage.file(entryDomain) == stage.forwarderFile)
+            stage.vpn.emit(.disconnected(reason: .userInitiated))
+            await stage.host.settleObserverDeliveries()
+            check("a VPN drop alone leaves it with the intercept", stage.file(entryDomain) == stage.forwarderFile)
+            stage.vpn.emit(.connected)
+            await stage.host.settleObserverDeliveries()
+            _ = await stage.host.stopDNS()
+            check("a DNS Stop gives it back to the entry", files(entryFile, nil))
+            _ = try await stage.host.startDNS()
+            check("a DNS Start takes it again", stage.file(entryDomain) == stage.forwarderFile)
+            try await stage.reload { $0.dnsInterceptRules[1].enabled = false }
+            check("disabling the rule gives it back to the entry", files(entryFile, stage.forwarderFile))
+            try await stage.reload { $0.dnsInterceptRules[1].enabled = true }
+            stage.machine.privilege.failingDomains = [entryDomain]
+            _ = await stage.host.stopDNS()
+            stage.machine.privilege.failingDomains = []
+            check("a refused return to the entry is owed to the split-DNS repair",
+                  try await stage.recorded("platform.split_dns_failed", "operation=apply source=stop"))
+            stage.vpn.emit(.disconnected(reason: .userInitiated))
+            stage.vpn.emit(.connected)
+            await stage.host.settleObserverDeliveries()
+            check("the next entry write puts it back", files(entryFile, nil))
+            _ = try await stage.host.startDNS()
+            _ = await stage.host.stopProxy()
+            check("a proxy Stop leaves the shared domain with the intercept", stage.file(entryDomain) == stage.forwarderFile)
+            _ = await stage.host.stopDNS()
+            check("with both modules down no file is left", files(nil, nil))
+        }
+    }
+
     private static func intercept(_ domain: String) -> DNSInterceptRule {
         DNSInterceptRule(pattern: "*.\(domain)", interceptIP: "127.0.0.1", enabled: true)
     }
@@ -99,6 +167,12 @@ enum DNSPublicationScenarios {
         var serviceDNS: NetworkSettingValue? { try? locations.snapshot().services[0].dns["ServerAddresses"] }
         var forwarderFile: String? { boundPort.map { "nameserver 127.0.0.1\nport \($0)" } }
         func file(_ domain: String) -> String? { machine.resolverFile(for: domain) }
+
+        func recorded(_ event: String, _ detail: String) async throws -> Bool {
+            _ = await host.flushEvents()
+            return try String(contentsOf: environment.eventsFile, encoding: .utf8).split(separator: "\n")
+                .contains { $0.contains(event) && $0.contains(detail) }
+        }
 
         func reload(_ edit: (inout ProxyConfig) -> Void) async throws {
             // A module Stop saves its own disable, so the edit starts from the file.

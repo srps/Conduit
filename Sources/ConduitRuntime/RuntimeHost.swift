@@ -2126,8 +2126,9 @@ extension RuntimeHost: RuntimeReconcilerHost {
             // refused removal there leaves a file only the journal names.
             // Decided, and queued on `platformWork`, in this turn: the gate
             // state and the DNS bindings are the ones this pass read.
-            let vpnConnected = splitDNSGate.entriesWanted
-            let operation: SplitDNSEntryFileRepair.Operation = vpnConnected ? .apply : .remove
+            // The entry files are the running proxy's: a pass over DNS alone writes none (#450).
+            let operation = SplitDNSEntryFileRepair.desiredOperation(gate: splitDNSGate, runtimeStarted: runtimeStarted)
+            let entriesWanted = operation == .apply
             let resolvers = dnsManager, resolverLog = logger
             // `applyConfigChange` restarted the forwarder if the DNS
             // section changed, possibly onto a different port, and
@@ -2146,7 +2147,7 @@ extension RuntimeHost: RuntimeReconcilerHost {
                         logger: resolverLog,
                         reconcile: {
                             do {
-                                try resolvers.reconcile(old: old, new: new, logger: resolverLog, vpnConnected: vpnConnected)
+                                try resolvers.reconcile(old: old, new: new, logger: resolverLog, vpnConnected: entriesWanted)
                                 entryFiles = .succeeded(operation)
                             } catch {
                                 entryFiles = .failed(operation, error)
