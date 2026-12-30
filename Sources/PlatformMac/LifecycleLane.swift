@@ -108,15 +108,6 @@ package final class LifecycleLane {
         }
     }
 
-    /// Supersedes whatever is in flight without starting anything: for a
-    /// quit, which is not an operation on the lane but must stop every
-    /// block at its next step.
-    package func supersedeAll() {
-        _ = latest.advance()
-        latestKind = nil
-        latestRunning = false
-    }
-
     package func waitUntilIdle() async {
         while active > 0 {
             await withCheckedContinuation { idleWaiters.append($0) }

@@ -80,25 +80,7 @@ package struct ConnectionAuditRecord: Codable, Equatable, Sendable {
         self.outcome = outcome
     }
 
-    /// Canonical encoder for the audit log wire format. Sources from
-    /// `CanonicalJSON.encoder()` so the audit file's `timestamp`
-    /// fields encode as Unix-epoch `Double` — directly readable by
-    /// Splunk / Datadog / `jq` / `date -r` without a 31-year
-    /// reference-date offset.
-    ///
-    /// Returns a fresh instance per access: `JSONEncoder` is a
-    /// reference type that is not `Sendable`, and the
-    /// `CanonicalJSON.encoder()` factory explicitly documents
-    /// "returns a fresh instance per call." Storing a shared
-    /// `static let` would violate that contract and risk a
-    /// strict-concurrency diagnostic under Swift 6 when the
-    /// `FileConnectionAuditSink` encodes on its background queue.
-    package static var canonicalEncoder: JSONEncoder { CanonicalJSON.encoder() }
-
-    /// Canonical decoder paired with `canonicalEncoder`. Sources from
-    /// `CanonicalJSON.decoder()` so the date strategy round-trips.
-    /// Fresh instance per access for the same `Sendable` reasons as
-    /// the encoder above.
+    /// Decodes the audit log's wire format. A fresh instance per access: `JSONDecoder` is a reference type that is not `Sendable`.
     package static var canonicalDecoder: JSONDecoder { CanonicalJSON.decoder() }
 }
 

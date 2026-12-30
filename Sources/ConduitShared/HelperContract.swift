@@ -453,16 +453,6 @@ public struct HelperResponse: Codable, Sendable, Equatable {
         )
     }
 
-    public static func scriptResult(exitCode: Int32, stdout: String, stderr: String) -> HelperResponse {
-        HelperResponse(
-            success: exitCode == 0,
-            errorMessage: exitCode == 0 ? nil : "Script exited with code \(exitCode)",
-            exitCode: exitCode,
-            standardOutput: stdout,
-            standardError: stderr
-        )
-    }
-
     public init(
         protocolVersion: Int = HelperProtocolVersion.current,
         success: Bool,

@@ -58,7 +58,6 @@ final class LifecycleLaneModelTests: XCTestCase {
     private struct Coverage {
         var coalesced = false
         var forcedNewWhileRunning = false
-        var supersededWhileHeld = false
         var staleTokenHeld = false
         var joinerResumed = false
         var idleWaiterResumed = false
@@ -83,7 +82,6 @@ final class LifecycleLaneModelTests: XCTestCase {
                   + "state budget \(maxStates)")
             XCTAssertTrue(coverage.coalesced, "a same-kind start or stop joined the one in flight")
             XCTAssertTrue(coverage.forcedNewWhileRunning, "a forced operation began while its kind was running")
-            XCTAssertTrue(coverage.supersededWhileHeld, "quit superseded operations still in flight")
             XCTAssertTrue(coverage.staleTokenHeld, "a token still held by its caller was observed superseded")
             XCTAssertTrue(coverage.joinerResumed, "a joined caller resumed when the operation it joined ended")
             XCTAssertTrue(coverage.idleWaiterResumed, "an idle waiter resumed once the last operation ended")
@@ -128,7 +126,6 @@ final class LifecycleLaneModelTests: XCTestCase {
         // open once the model has gone idle. Cleanup ends operations on the real lane, so
         // one begin alone never shows it.
         let shortest: [LifecycleFault: Int] = [
-            .skipSupersedeAll: 1,
             .forceNoncoalescing: 2,
             .skipJoin: 2,
             .dropEnd: 2,
@@ -229,7 +226,6 @@ final class LifecycleLaneModelTests: XCTestCase {
             }
         }
         for index in model.held.indices { commands.append(.end(index: index)) }
-        commands.append(.supersedeAll)
         if model.idleWaiting < maxWaiters { commands.append(.waitUntilIdle) }
         return commands
     }
@@ -259,8 +255,6 @@ final class LifecycleLaneModelTests: XCTestCase {
             case .begin(let kind, let coalescing):
                 if model.coalesces(kind, coalescing: coalescing) { coverage.coalesced = true }
                 if !coalescing, model.running, model.kind == kind { coverage.forcedNewWhileRunning = true }
-            case .supersedeAll:
-                if !model.held.isEmpty { coverage.supersededWhileHeld = true }
             case .end, .waitUntilIdle:
                 break
             }
@@ -365,15 +359,12 @@ private enum LifecycleCommand: Hashable, CustomStringConvertible {
     case begin(LifecycleLane.Kind, coalescing: Bool)
     /// Ends the operation at this position among those still in flight, oldest first.
     case end(index: Int)
-    /// A quit: supersedes whatever is in flight without starting anything.
-    case supersedeAll
     case waitUntilIdle
 
     var description: String {
         switch self {
         case .begin(let kind, let coalescing): "begin(\(kind.rawValue), coalescing: \(coalescing))"
         case .end(let index): "end(\(index))"
-        case .supersedeAll: "supersedeAll"
         case .waitUntilIdle: "waitUntilIdle"
         }
     }
@@ -383,7 +374,7 @@ private enum LifecycleCommand: Hashable, CustomStringConvertible {
 /// joins the operation in flight only when it asks to coalesce and the latest
 /// operation is running and of its kind; otherwise it becomes the latest. An end
 /// releases the latest generation's running flag only if that operation is the
-/// latest one. A supersede advances the latest generation and forgets its kind.
+/// latest one.
 private struct LifecycleModel {
     /// What a future command depends on. The resumption counts are cumulative
     /// and do not change what happens next, so they stay out of the key.
@@ -444,11 +435,6 @@ private struct LifecycleModel {
                 idleWaiting = 0
             }
             return nil
-        case .supersedeAll:
-            latest += 1
-            kind = nil
-            running = false
-            return nil
         case .waitUntilIdle:
             if held.isEmpty {
                 idleResumed += 1
@@ -473,8 +459,6 @@ private struct LifecycleDivergence: Error, CustomStringConvertible {
 /// is the real type and is not changed; each fault perturbs one call or one thing
 /// the driver keeps, so the model has to notice.
 private enum LifecycleFault: CaseIterable, Hashable {
-    /// A quit that never reaches the lane, so operations in flight stay current.
-    case skipSupersedeAll
     /// Every begin is forwarded as forced, so a same-kind duplicate queues its own work.
     case forceNoncoalescing
     /// A coalesced caller is never registered with the lane, so nothing wakes it.
@@ -538,10 +522,6 @@ private final class LifecycleDriver {
             guard fault != .dropEnd else { return nil }
             lane.end(token)
             open.removeAll { $0.generation == token.generation }
-            return nil
-        case .supersedeAll:
-            guard fault != .skipSupersedeAll else { return nil }
-            lane.supersedeAll()
             return nil
         case .waitUntilIdle:
             idleWaitsMade += 1

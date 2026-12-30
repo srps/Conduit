@@ -34,12 +34,6 @@ package struct ActivationPreflight: Sendable, Equatable {
         if parts.isEmpty { return "" }
         return "May need admin for: " + parts.joined(separator: ", ")
     }
-
-    package static let noAdmin = ActivationPreflight(
-        systemProxy: .disabled,
-        environmentVariables: .disabled,
-        splitDNS: .disabled
-    )
 }
 
 package struct ActivationPreflightEvaluator {

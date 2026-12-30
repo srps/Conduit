@@ -560,16 +560,6 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
         return response.success && response.protocolVersion == HelperProtocolVersion.current
     }
 
-    package func sendCommand(_ command: HelperCommand, values: [String]) -> Bool {
-        guard (try? validate(command: command, values: values)) != nil else {
-            return false
-        }
-        guard let response = try? sendRequest(HelperRequest(command: command, values: values)) else {
-            return false
-        }
-        return response.success
-    }
-
     private func validate(command: HelperCommand, values: [String]) throws {
         switch command {
         case .compareNetworkSettings:

@@ -61,18 +61,6 @@ package enum NoProxyMatcher {
         return try? SocketAddress(ipAddress: literal, port: 0).ipAddress
     }
 
-    /// Extract host from a request URI. For CONNECT it's "host:port", for HTTP it's the Host header or URL host.
-    /// Handles IPv6 bracket notation like `[::1]:443`.
-    package static func extractHost(from uri: String) -> String {
-        if let url = URL(string: uri), url.scheme != nil, let host = url.host {
-            return host
-        }
-        if let parsed = parseHostPort(from: uri) {
-            return parsed.host
-        }
-        return uri
-    }
-
     /// Parse a "host:port" string (CONNECT target, SOCKS5 target, etc.) into host and optional port.
     /// Handles IPv4, IPv6 bracket notation `[::1]:443`, and plain hostnames.
     package static func parseHostPort(from target: String) -> (host: String, port: Int?)? {

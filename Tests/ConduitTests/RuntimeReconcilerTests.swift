@@ -169,31 +169,6 @@ final class RuntimeReconcilerTests: XCTestCase {
         XCTAssertEqual(host.calls, [])
     }
 
-    /// A lifecycle flip is already live in the runtime; marking it
-    /// reconciled is what keeps its own save from restarting the subsystem.
-    @RuntimeActor func testADNSFlipMarkedReconciledDoesNotQueueAPass() async {
-        var flipped = baseConfig
-        flipped.dnsForwarderEnabled.toggle()
-        reconciler.markReconciled(dnsForwarderEnabled: flipped.dnsForwarderEnabled)
-
-        reconciler.reconcile(config: flipped, platformConfig: proxyOn)
-
-        XCTAssertFalse(reconciler.hasPassInFlight)
-        XCTAssertEqual(host.calls, [])
-    }
-
-    /// Only the flag is absorbed: an edit made beside it still gets its pass.
-    @RuntimeActor func testMarkingTheDNSFlipLeavesOtherEditsToReconcile() async {
-        var edited = edited(port: 18081)
-        edited.dnsForwarderEnabled.toggle()
-        reconciler.markReconciled(dnsForwarderEnabled: edited.dnsForwarderEnabled)
-
-        reconciler.reconcile(config: edited, platformConfig: proxyOn)
-
-        XCTAssertTrue(reconciler.hasPassInFlight)
-        await reconciler.drain()
-    }
-
     /// A failed action records nothing, so the baseline stays behind the
     /// request and a retry reaches the save's own target, not a later edit.
     @RuntimeActor func testARetryRunsTheLastRequestAgain() async {

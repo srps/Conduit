@@ -91,13 +91,10 @@ package final class RuntimeReconciler {
 
     /// The config the running subsystems hold, as far as the last push that landed knows. `reconcile` diffs the current config against this to
     /// drive `applyConfigChange` and the platform side effects. The `$config` sink can't be used for that because it mirrors every keystroke
-    /// into `orchestrator.config`, which would make an internally-derived diff permanently empty. Lifecycle toggles that mutate config
-    /// themselves (start/stopDNS) call `markReconciled(dnsForwarderEnabled:)` so their own save doesn't re-trigger the subsystem they just
-    /// started or stopped.
+    /// into `orchestrator.config`, which would make an internally-derived diff permanently empty.
     package private(set) var lastReconciledConfig: ProxyConfig
     /// The platform integration flags the machine was last brought in line with. Same role as `lastReconciledConfig` for the other half of a
-    /// save: a flag that changed since is a surface to apply or clear now, not at the next restart (#13). Lifecycle code never writes these
-    /// flags, so unlike its sibling nothing has to absorb its own edits.
+    /// save: a flag that changed since is a surface to apply or clear now, not at the next restart (#13).
     package private(set) var lastReconciledPlatformConfig: PlatformIntegrationConfig
     /// What the last save asked for. The baseline above advances to what the machine holds and never to a request; this does not, so
     /// `retryRequest` can reach it again without whatever the host has been edited to since (#176).
@@ -154,13 +151,6 @@ package final class RuntimeReconciler {
         self.platformRequest = PlatformRequestFence(platformConfig)
         self.requestedPlatformConfig = platformConfig
         self.host = host
-    }
-
-    /// For the DNS lifecycle's own flag flip, already live in the runtime, so the next save does not re-apply it. Only that field: absorbing
-    /// the whole config also absorbed a Settings edit still waiting for its save (#171), which then never reached the platform surfaces.
-    package func markReconciled(dnsForwarderEnabled: Bool) {
-        lastReconciledConfig.dnsForwarderEnabled = dnsForwarderEnabled
-        requestedConfig.dnsForwarderEnabled = dnsForwarderEnabled
     }
 
     /// For the split-DNS repair (#165): a retry carried out the resolver switch's action that did not land, so the baseline takes the flag the

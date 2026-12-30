@@ -73,19 +73,6 @@ final class NoProxyMatcherTests: XCTestCase {
         XCTAssertFalse(NoProxyMatcher.shouldBypass(host: "anything.com", patterns: []))
     }
 
-    func testExtractHostFromConnectURI() {
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "example.com:443"), "example.com")
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "10.0.0.1:8080"), "10.0.0.1")
-    }
-
-    func testExtractHostFromHTTPURL() {
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "http://example.com/path"), "example.com")
-    }
-
-    func testExtractHostFromBareHost() {
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "example.com"), "example.com")
-    }
-
     // MARK: - parseHostPort
 
     func testParseHostPortIPv4() {
@@ -116,15 +103,6 @@ final class NoProxyMatcherTests: XCTestCase {
         let result = NoProxyMatcher.parseHostPort(from: "example.com")
         XCTAssertEqual(result?.host, "example.com")
         XCTAssertNil(result?.port)
-    }
-
-    func testExtractHostFromIPv6ConnectTarget() {
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "[::1]:443"), "::1")
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "[2001:db8::1]:8080"), "2001:db8::1")
-    }
-
-    func testExtractHostFromHTTPSURL() {
-        XCTAssertEqual(NoProxyMatcher.extractHost(from: "https://secure.example.com:8443/api"), "secure.example.com")
     }
 }
 

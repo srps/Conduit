@@ -741,15 +741,6 @@ extension JSONDecoder {
     }
 }
 
-extension JSONEncoder {
-    static var prettyISO8601Encoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-}
-
 // MARK: - Legacy DNS snapshot
 
 /// The `saved-dns.json` document 0.1.x wrote before the journal existed.
