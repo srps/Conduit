@@ -19,6 +19,8 @@ package enum ControlRuntimeErrorCode: String, Codable, Sendable, Equatable, Case
     /// The host could not build the answer a valid read asked for. It is a closed failure with no text and no body.
     /// Its answer is not a refusal of the request, so a caller must not treat it as a corrupt transport.
     case internalFailure = "internal_failure"
+    /// The host has no free place for this request. Nothing was admitted, and the same request may be sent again.
+    case busy
 }
 
 /// A failure while building, encoding or decoding a v2 value. Each case maps to

@@ -101,6 +101,7 @@ UNDOTTED_EVENTS = {'init'}
 # Literals in an event family that are not event names.
 NOT_EVENTS = {
     'config.json', 'platform.json', 'proxy.log', 'proxy.pac',      # state and fixture files
+    'control.sock',                                                 # the control socket's file name
     'proxy.host', 'proxy.port',                                     # config validation keys
     'network.slash', 'network.badge.shield.half.filled',            # SF Symbol names
     'proxy.example.com', 'proxy.example.test', 'proxy.corp.sim.example', 'proxy.corp.example',  # example hosts

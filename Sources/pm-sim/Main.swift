@@ -462,6 +462,7 @@ enum PMSim {
         "helper-caller-refused",
         "dns-relay-witness",
         "runtime-host-effects",
+        "control-socket",
     ]
 
     @RuntimeActor private static var setupCleanupCompleted = false
@@ -825,6 +826,8 @@ enum PMSim {
             return [try DNSRelayWitnessScenarios.run()]
         case "runtime-host-effects":
             return [try await RuntimeHostEffectsScenario.run()]
+        case "control-socket":
+            return [try await ControlSocketScenario.run()]
         case "fixture-pass", "fixture-fail", "fixture-missing":
             return [.reportingFixture(name: name)]
         case "fixture-throw":

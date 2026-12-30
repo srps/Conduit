@@ -111,5 +111,5 @@ package protocol ControlCommandOwner: AnyObject {
 
 extension ControlCommandOwner {
     /// An owner with no quit window reserves no flush.
-    func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool { false }
+    package func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool { false }
 }

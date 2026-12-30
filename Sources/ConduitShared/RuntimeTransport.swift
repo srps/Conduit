@@ -13,8 +13,7 @@ import Foundation
 /// before it hands any bytes up, as the line framer does. The client checks the size again before
 /// it decodes, so a transport that forgets the check is still refused.
 ///
-/// No production socket implements this yet. The scripted and simulated transports in the tests
-/// and in `pm-sim` do.
+/// `ControlSocketTransport` implements it over a Unix socket.
 package protocol ControlRuntimeTransport: Sendable {
     /// Sends one complete request frame and returns the one complete reply frame. Throws
     /// `ControlRuntimeTransportFailure.notSent` only when no byte left the client. Any other
