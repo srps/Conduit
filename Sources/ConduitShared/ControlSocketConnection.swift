@@ -8,6 +8,9 @@ import Foundation
 /// already has, so the next read receives the frame. A write that ends early leaves part of a frame on the wire, so it ends the
 /// connection.
 ///
+/// A deadline counts the time the Mac sleeps, and a Dispatch timer does not. So each wait also compares its deadline with the clock
+/// before it takes or sends anything: a wait that slept past its deadline moves no byte, and it ends when its timer or the socket wakes.
+///
 /// At most one read and one write wait at a time. All state belongs to `queue`, and nothing on it blocks.
 package final class ControlSocketConnection: @unchecked Sendable {
     /// How a write ended. `anySent` is false only when no byte left this process.
@@ -18,9 +21,14 @@ package final class ControlSocketConnection: @unchecked Sendable {
 
     /// One read or write in flight. Only `queue` touches it.
     private final class Wait<Value: Sendable>: @unchecked Sendable {
+        let deadline: RuntimeDeadline
         var continuation: CheckedContinuation<Value, any Error>?
         var timer: (any DispatchSourceTimer)?
         var cancelledEarly = false
+
+        init(deadline: RuntimeDeadline) {
+            self.deadline = deadline
+        }
     }
 
     private struct Output {
@@ -32,6 +40,7 @@ package final class ControlSocketConnection: @unchecked Sendable {
     private static let chunkBytes = 16 * 1024
 
     private let descriptor: Int32
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let queue = DispatchQueue(label: "conduit.control-socket.connection")
     private let readSource: any DispatchSourceRead
     private let writeSource: any DispatchSourceWrite
@@ -48,7 +57,9 @@ package final class ControlSocketConnection: @unchecked Sendable {
     private var closed = false
 
     /// Takes ownership of a connected descriptor. `limits` bounds each frame read.
-    package init(adopting descriptor: Int32, limits: ControlFrameLimits) throws {
+    package init(
+        adopting descriptor: Int32, limits: ControlFrameLimits, now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) throws {
         do {
             try Self.configure(descriptor)
         } catch {
@@ -56,6 +67,7 @@ package final class ControlSocketConnection: @unchecked Sendable {
             throw error
         }
         self.descriptor = descriptor
+        self.now = now
         framer = ControlRuntimeLineFramer(limits: limits)
         readSource = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         writeSource = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: queue)
@@ -102,10 +114,10 @@ package final class ControlSocketConnection: @unchecked Sendable {
     /// The next complete frame, with its line feed. Throws a `RuntimeWaitEnd`. `disconnected` and `invalidReply` are final; after any other
     /// end the frame is still there for the next read.
     package func readFrame(deadline: RuntimeDeadline) async throws -> Data {
-        let wait = Wait<Data>()
+        let wait = Wait<Data>(deadline: deadline)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async { self.beginRead(wait, continuation, deadline: deadline) }
+                queue.async { self.beginRead(wait, continuation) }
             }
         } onCancel: {
             queue.async {
@@ -117,10 +129,10 @@ package final class ControlSocketConnection: @unchecked Sendable {
 
     /// Writes one frame whole. Throws a `WriteFailure`, and the connection has then ended.
     package func writeFrame(_ frame: Data, deadline: RuntimeDeadline) async throws {
-        let wait = Wait<Void>()
+        let wait = Wait<Void>(deadline: deadline)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async { self.beginWrite(wait, continuation, frame, deadline: deadline) }
+                queue.async { self.beginWrite(wait, continuation, frame) }
             }
         } onCancel: {
             queue.async {
@@ -137,18 +149,18 @@ package final class ControlSocketConnection: @unchecked Sendable {
 
     // MARK: - Reading
 
-    private func beginRead(_ wait: Wait<Data>, _ continuation: CheckedContinuation<Data, any Error>, deadline: RuntimeDeadline) {
+    private func beginRead(_ wait: Wait<Data>, _ continuation: CheckedContinuation<Data, any Error>) {
         if wait.cancelledEarly { return continuation.resume(throwing: RuntimeWaitEnd.cancelled) }
         guard reader == nil else { return continuation.resume(throwing: RuntimeWaitEnd.transportBusy) }
         // Checked before anything is consumed: an expired read leaves a frame that already arrived for the next one.
-        guard deadline.remaining(at: ContinuousClock.now) > .zero else { return continuation.resume(throwing: RuntimeWaitEnd.deadlineExpired) }
+        guard !hasExpired(wait.deadline) else { return continuation.resume(throwing: RuntimeWaitEnd.deadlineExpired) }
         wait.continuation = continuation
         reader = wait
         // A frame that already arrived is returned even after the peer closed.
         consumeUnread()
         guard reader === wait else { return }
         if let readEnded { return endRead(wait, .failure(readEnded)) }
-        wait.timer = startTimer(deadline) { [weak self] in self?.endRead(wait, .failure(RuntimeWaitEnd.deadlineExpired)) }
+        wait.timer = startTimer(wait.deadline) { [weak self] in self?.endRead(wait, .failure(RuntimeWaitEnd.deadlineExpired)) }
         guard reader === wait else { return }
         setReadArmed(true)
     }
@@ -165,6 +177,8 @@ package final class ControlSocketConnection: @unchecked Sendable {
     }
 
     private func receive() {
+        guard let wait = reader else { return }
+        guard !hasExpired(wait.deadline) else { return endRead(wait, .failure(RuntimeWaitEnd.deadlineExpired)) }
         // One chunk per event: the source fires again while more is waiting, and a fast peer cannot hold the queue.
         var chunk = [UInt8](repeating: 0, count: Self.chunkBytes)
         let count = recv(descriptor, &chunk, chunk.count, 0)
@@ -195,22 +209,23 @@ package final class ControlSocketConnection: @unchecked Sendable {
 
     // MARK: - Writing
 
-    private func beginWrite(_ wait: Wait<Void>, _ continuation: CheckedContinuation<Void, any Error>, _ frame: Data, deadline: RuntimeDeadline) {
+    private func beginWrite(_ wait: Wait<Void>, _ continuation: CheckedContinuation<Void, any Error>, _ frame: Data) {
         func refuse(_ end: RuntimeWaitEnd) { continuation.resume(throwing: WriteFailure(end: end, anySent: false)) }
         if wait.cancelledEarly { return refuse(.cancelled) }
         guard !closed else { return refuse(.disconnected) }
         guard output == nil else { return refuse(.transportBusy) }
-        guard deadline.remaining(at: ContinuousClock.now) > .zero else { return refuse(.deadlineExpired) }
+        guard !hasExpired(wait.deadline) else { return refuse(.deadlineExpired) }
         wait.continuation = continuation
         output = Output(wait: wait, bytes: frame)
         transmit()
         guard output != nil else { return }
-        wait.timer = startTimer(deadline) { [weak self] in self?.failWrite(wait, .deadlineExpired) }
+        wait.timer = startTimer(wait.deadline) { [weak self] in self?.failWrite(wait, .deadlineExpired) }
         setWriteArmed(output != nil)
     }
 
     private func transmit() {
         while let current = output, current.sent < current.bytes.count {
+            guard !hasExpired(current.wait.deadline) else { return failWrite(current.wait, .deadlineExpired) }
             let count = current.bytes.withUnsafeBytes { raw in
                 send(descriptor, raw.baseAddress!.advanced(by: current.sent), raw.count - current.sent, 0)
             }
@@ -277,11 +292,15 @@ package final class ControlSocketConnection: @unchecked Sendable {
         if armed { writeSource.resume() } else { writeSource.suspend() }
     }
 
+    private func hasExpired(_ deadline: RuntimeDeadline) -> Bool {
+        deadline.remaining(at: now()) <= .zero
+    }
+
     /// Runs `expire` on the queue at the deadline, at once when it has passed.
     /// A timer source, because cancelling one frees it at once. A cancelled `asyncAfter` block stays in memory until its deadline, and a
     /// subscription's deadline is a year away.
     private func startTimer(_ deadline: RuntimeDeadline, expire: @escaping () -> Void) -> (any DispatchSourceTimer)? {
-        let remaining = deadline.remaining(at: ContinuousClock.now)
+        let remaining = deadline.remaining(at: now())
         guard remaining > .zero else {
             expire()
             return nil

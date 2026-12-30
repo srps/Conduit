@@ -34,9 +34,12 @@ enum ControlSocketScenario {
         )
         owner.changed = { [weak service] in service?.ownerDidChange() }
         let transport = RuntimeInMemoryTransport(core: service, limits: profile.limits, timing: .system, scheduling: TaskOwnerScheduling())
-        var limits = try RuntimeSocketLimits(profile: profile)
-        limits.maxConnections = 4
-        limits.requestTime = .milliseconds(300)
+        // One more place than the subscriptions the service allows, and little patience, so both limits are reached quickly.
+        let limits = RuntimeSocketLimits(
+            maxConnections: subscriberLimit + 1, maxSubscriptions: subscriberLimit,
+            requestFrame: try ControlFrameLimits(maxFrameBytes: 4_096), replyFrame: profile.clientFrameLimits,
+            requestTime: .milliseconds(300), answerTime: profile.wireBudgetCap, writeTime: .seconds(5), drainTime: .seconds(2)
+        )
         let events = NIOLockedValueBox<[RuntimeEvent]>([])
         func makeServer() -> RuntimeSocketServer {
             RuntimeSocketServer(path: path, transport: transport, limits: limits) { event in events.withLockedValue { $0.append(event) } }
@@ -52,13 +55,16 @@ enum ControlSocketScenario {
 
         // Ownership of the path.
         try Data("mine".utf8).write(to: URL(fileURLWithPath: path))
-        check("a file that is not a socket is refused", startFailure(makeServer()) == .notASocket(path))
+        check("a file that is not a socket is refused", startFailure(makeServer()) == .occupied(path))
         check("and it is left as it was", try Data(contentsOf: URL(fileURLWithPath: path)) == Data("mine".utf8))
         try FileManager.default.removeItem(atPath: path)
-        try abandonSocket(at: path)
+        try bindForeignSocket(at: path)
+        check("another program's socket is refused, though it does not answer", startFailure(makeServer()) == .occupied(path))
+        try FileManager.default.removeItem(atPath: path)
+        check("a server that is killed leaves its socket behind", try killServer(at: path) && FileManager.default.fileExists(atPath: path))
         let server = makeServer()
         try server.start()
-        check("a socket a crash left behind is replaced", recorded("control.socket_listening", "replaced_stale=true"))
+        check("the next server replaces it", recorded("control.socket_listening", "replaced_stale=true"))
         check("a second server on the same path is refused", startFailure(makeServer()) == .inUse(path))
         let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
         check("only the user can open the socket", mode == 0o600)
@@ -96,8 +102,24 @@ enum ControlSocketScenario {
         check("a request over the size limit is told so", try await rawReply(String(repeating: "x", count: 6_000), path) == .frameTooLarge)
         check("each refusal is recorded", recorded("control.request_refused", "code=unsupported_version"))
 
-        // Places are given back. The service holds four subscribers, so eight in a row pass only if each one leaves its place. The server
-        // learns that a client left from the socket, so a place may free a moment later.
+        // Every subscription place taken, and a Stop still gets through.
+        var held: [RuntimeSubscription] = []
+        for _ in 1..<subscriberLimit {
+            let more = try await client.subscribe(.live, deadline: soon)
+            _ = try await more.next(soon)
+            held.append(more)
+        }
+        let crowded = try await client.submit(
+            .stop(.proxy), requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: owner.incarnation, deadline: soon
+        )
+        if case .accepted = crowded {
+            check("a Stop is admitted while every subscription is open", true)
+        } else {
+            check("a Stop is admitted while every subscription is open", false)
+        }
+        held.forEach { $0.cancel() }
+
+        // Places are given back. Eight subscribers in a row pass only if each one leaves its place. The server learns that a client left from the socket, so a place may free a moment later.
         var subscribed = 0
         let giveUp = ContinuousClock.now.advanced(by: .seconds(5))
         while subscribed < 8, ContinuousClock.now < giveUp {
@@ -154,8 +176,41 @@ enum ControlSocketScenario {
         }
     }
 
-    /// A socket file whose process is gone: bound, then closed without being removed.
-    private static func abandonSocket(at path: String) throws {
+    /// As many as the app's profile gives the service.
+    private static let subscriberLimit = 4
+    private static let holderPath = "PM_SIM_CONTROL_SOCKET_HOLDER"
+
+    /// Serves the path in a second process, and kills it as a crash would.
+    private static func killServer(at path: String) throws -> Bool {
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL
+        process.arguments = ["--self-test-outcomes", "control-socket-holder"]
+        process.environment = ProcessInfo.processInfo.environment.merging([holderPath: path]) { $1 }
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        defer { process.waitUntilExit() }
+        // The holder prints one line once it serves. An early exit ends the read instead.
+        let ready = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        kill(process.processIdentifier, SIGKILL)
+        return ready.hasPrefix("serving")
+    }
+
+    /// The second process: serves the named path until it is killed. It gives up after 30 seconds, so a failed parent leaves nothing behind.
+    static func hold() async throws {
+        guard let path = ProcessInfo.processInfo.environment[holderPath] else {
+            throw ScenarioExecutionError(message: "fixture-control-socket-holder is started by control-socket, which names the path in \(holderPath)")
+        }
+        let profile = try RuntimeServiceProfile.inProcessApp()
+        let server = RuntimeSocketServer(path: path, transport: ControlSocketTransport(path: path), limits: try RuntimeSocketLimits(profile: profile)) { _ in }
+        try server.start()
+        FileHandle.standardOutput.write(Data("serving\n".utf8))
+        try await Task.sleep(for: .seconds(30))
+        await server.stop()
+    }
+
+    /// A socket file no Conduit server made. Nothing answers on it.
+    private static func bindForeignSocket(at path: String) throws {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
         defer { close(descriptor) }
         var address = sockaddr_un()

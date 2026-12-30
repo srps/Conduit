@@ -5,9 +5,11 @@ import ProxyKernel
 
 /// Every bound of one socket server.
 package struct RuntimeSocketLimits: Sendable {
-    /// Connections served at once. At the limit the server stops accepting, and the kernel holds the next clients. Every connection but a
-    /// subscription ends within the bounds below, and the service bounds subscriptions, so a place always frees.
-    package var maxConnections: Int
+    /// Connections served at once. At the limit the server stops accepting, and the kernel holds the next clients.
+    package let maxConnections: Int
+    /// Subscriptions among them, which last as long as their clients want. It is less than `maxConnections`, and every other connection
+    /// ends within the bounds below, so a Stop always gets a place.
+    package let maxSubscriptions: Int
     /// The largest request and the largest reply or stream frame.
     package var requestFrame: ControlFrameLimits
     package var replyFrame: ControlFrameLimits
@@ -21,11 +23,16 @@ package struct RuntimeSocketLimits: Sendable {
     package var drainTime: Duration
 
     package init(
-        maxConnections: Int, requestFrame: ControlFrameLimits, replyFrame: ControlFrameLimits,
+        maxConnections: Int, maxSubscriptions: Int, requestFrame: ControlFrameLimits, replyFrame: ControlFrameLimits,
         requestTime: Duration, answerTime: Duration, writeTime: Duration, drainTime: Duration
     ) {
-        precondition(maxConnections > 0, "A control socket that serves no connection answers nobody. Pass maxConnections of 1 or more.")
+        precondition(
+            maxSubscriptions >= 0 && maxSubscriptions < maxConnections,
+            "\(maxSubscriptions) subscriptions could hold all \(maxConnections) connections of the control socket, and a Stop could then never "
+                + "connect (#587). Pass a maxConnections above maxSubscriptions."
+        )
         self.maxConnections = maxConnections
+        self.maxSubscriptions = maxSubscriptions
         self.requestFrame = requestFrame
         self.replyFrame = replyFrame
         self.requestTime = requestTime
@@ -38,7 +45,7 @@ package struct RuntimeSocketLimits: Sendable {
     /// tell the next client that it is busy.
     package init(profile: RuntimeServiceProfile) throws {
         self.init(
-            maxConnections: 32,
+            maxConnections: 32, maxSubscriptions: profile.limits.subscriberLimit,
             requestFrame: try ControlFrameLimits(maxFrameBytes: profile.limits.maxRequestBytes),
             replyFrame: try ControlFrameLimits(maxFrameBytes: profile.limits.maxReplyBytes),
             requestTime: .seconds(2), answerTime: profile.wireBudgetCap, writeTime: .seconds(5), drainTime: .seconds(2)
@@ -53,10 +60,12 @@ package struct RuntimeSocketLimits: Sendable {
 /// been admitted but has no answer is closed without one, so the client looks it up and never sends it again.
 package final class RuntimeSocketServer: @unchecked Sendable {
     private enum Phase {
-        /// Nothing has reached the service, or the connection only observes it. `stop` ends it at once.
+        /// Nothing has reached the service. `stop` ends it at once.
         case interruptible
         /// The service has the request. `stop` waits for its answer, up to the drain bound.
         case answering
+        /// An open subscription. `stop` ends it at once.
+        case streaming
     }
 
     private struct Connection {
@@ -216,7 +225,7 @@ package final class RuntimeSocketServer: @unchecked Sendable {
             return await refuse(.unknownCommand, on: socket)
         }
         if case .subscribe = envelope.call {
-            await stream(request, correlation: message.correlation, on: socket)
+            await stream(request, correlation: message.correlation, on: socket, id: id)
         } else {
             await answer(request, correlation: message.correlation, on: socket, id: id)
         }
@@ -232,7 +241,8 @@ package final class RuntimeSocketServer: @unchecked Sendable {
         }
     }
 
-    private func stream(_ request: Data, correlation: ControlRequestID, on socket: ControlSocketConnection) async {
+    private func stream(_ request: Data, correlation: ControlRequestID, on socket: ControlSocketConnection, id: Int) async {
+        guard enter(.streaming, id) else { return await refuse(.subscriberLimit, correlation: correlation, on: socket) }
         let stream: ControlRuntimeStream
         do {
             stream = try await transport.openStream(request, limits: limits.replyFrame, deadline: after(limits.answerTime))
@@ -253,8 +263,10 @@ package final class RuntimeSocketServer: @unchecked Sendable {
     private func pump(_ stream: ControlRuntimeStream, to socket: ControlSocketConnection) async {
         while !Task.isCancelled {
             do {
-                let frame = try await stream.next(Self.never)
+                let frame = try await stream.next(after(Self.pullWindow))
                 guard await write(frame, on: socket) else { return }
+            } catch RuntimeWaitEnd.deadlineExpired {
+                continue
             } catch RuntimeWaitEnd.transportBusy {
                 // Another client's ended wait still holds the lane. It consumed nothing, so ask again shortly.
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
@@ -319,15 +331,20 @@ package final class RuntimeSocketServer: @unchecked Sendable {
         .after(duration, from: ContinuousClock.now)
     }
 
-    /// The deadline of a wait that only the connection's end should finish.
+    /// How long one wait for a frame lasts before the next begins. The service's timer is a task sleep, and a cancelled one stays in memory
+    /// until it would have ended, so a wait of a year would leave memory behind for every frame sent (#587).
+    private static let pullWindow = Duration.seconds(30)
+
+    /// The deadline of a read that only the connection's end should finish.
     private static var never: RuntimeDeadline { .after(.seconds(365 * 24 * 3_600), from: ContinuousClock.now) }
 
     // MARK: - Stopping
 
-    /// Marks what the connection does now. False once the server is stopping: nothing new reaches the service.
+    /// Marks what the connection does now. False when it may not: the server is stopping, or every subscription place is taken.
     private func enter(_ phase: Phase, _ id: Int) -> Bool {
         queue.sync {
             guard case .listening = state else { return false }
+            if phase == .streaming, connections.values.count(where: { $0.phase == .streaming }) >= limits.maxSubscriptions { return false }
             connections[id]?.phase = phase
             return true
         }
@@ -350,7 +367,7 @@ package final class RuntimeSocketServer: @unchecked Sendable {
             if !accepting { acceptSource?.resume() }
             acceptSource?.cancel()
             acceptSource = nil
-            for connection in connections.values where connection.phase == .interruptible { connection.task.cancel() }
+            for connection in connections.values where connection.phase != .answering { connection.task.cancel() }
             queue.asyncAfter(deadline: .now() + limits.drainTime / .seconds(1)) { [weak self] in
                 self?.connections.values.forEach { $0.task.cancel() }
             }

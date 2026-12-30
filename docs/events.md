@@ -184,7 +184,7 @@ exactly these semantics; do not repurpose them.
 | `update.preflight_started` / `update.preflight_passed` | An explicit install choice starts a bounded authenticated candidate check, or it passes before Sparkle is permitted to stage installation (`version=`). Checks cover archive/code signatures, expansion, bundle/version, architecture/minimum OS, destination permissions, and candidate helper admission/protocol. |
 | `update.preflight_failed` | Candidate verification or compatibility failed before the install choice reaches Sparkle (`version=`, fixed `reason=` category). The serving host remains running. Network errors and child output are not copied into the report. |
 | `update.state_unreadable` / `update.state_unwritable` | `update-state.json` could not be read or decoded at launch (the app carries on with no last check and no previous version), or could not be written (`reason=`). A previous version that cannot become a typed `lifecycle.version_changed` is reported here as `reason=unrepresentable_version`, with no raw value (see [Typed lifecycle payloads](#typed-lifecycle-payloads)). |
-| `control.socket_listening` | The control socket accepts clients (`replaced_stale=true` when it removed a socket that a process left behind when it died). |
+| `control.socket_listening` | The control socket accepts clients (`replaced_stale=true` when it removed the socket of an earlier server that died). |
 | `control.socket_closed` | The control socket has stopped. Every connection has ended, and another process may take the path. No detail. |
 | `control.socket_not_removed` | The socket file could not be removed at stop (`errno=`). The next start removes it as a stale one. |
 

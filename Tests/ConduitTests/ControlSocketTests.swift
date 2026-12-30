@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import ConduitControl
+@testable import ConduitControl
 import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
@@ -45,19 +45,46 @@ final class ControlSocketTests: XCTestCase {
         }
     }
 
+    func testACorruptAnswerToAStopIsNeverReportedAsRefused() async throws {
+        let corrupt = ["{}", #"{"version":"2"}"#, #"{"version":null}"#, "[]", "hello"]
+        for answer in corrupt {
+            let request = ControlRequestID(rawValue: UUID())
+            try await serving(Script(exchange: { _ in Data("\(answer)\n".utf8) })) { client, _ in
+                let failure = await Self.failure { try await Self.stop(client, request: request) }
+                XCTAssertEqual(failure, .admissionUnknown(request, .invalidReply), "\(answer) states no version, so the Stop may have been admitted")
+            }
+        }
+    }
+
+    func testOnlyAnUnreadableRequestMayBeRefusedWithoutItsName() async throws {
+        for code in ControlRuntimeErrorCode.allCases {
+            let request = ControlRequestID(rawValue: UUID())
+            let unnamed = ControlRuntimeMessage(correlation: .unreadable, body: .response(.failure(code)))
+            let answer = try ControlRuntimeCodec.encodeFrame(unnamed, limits: try Self.frameLimits())
+            let unreadable: Set<ControlRuntimeErrorCode> = [
+                .frameTooLarge, .frameIncomplete, .unsupportedVersion, .unknownCommand, .malformedMessage, .invalidValue
+            ]
+            try await serving(Script(exchange: { _ in answer })) { client, _ in
+                let failure = await Self.failure { try await Self.stop(client, request: request) }
+                XCTAssertEqual(failure, unreadable.contains(code) ? .wire(code) : .admissionUnknown(request, .invalidReply), "\(code)")
+            }
+        }
+    }
+
     func testAStopOfTheServerStillAnswersTheRequestItIsRunning() async throws {
-        let (running, started) = AsyncStream.makeStream(of: Void.self)
+        let running = expectation(description: "the service has the request")
         let gate = Gate()
+        defer { gate.open() }
         let socket = path
         let operation = ControlOperationID(rawValue: UUID())
         let script = Script(exchange: { request in
-            started.yield()
+            running.fulfill()
             await gate.wait()
             return try Self.reply(to: request, .admission(.accepted(operation)))
         })
         try await serving(script) { client, server in
             async let admission = Self.stop(client)
-            for await _ in running { break }
+            await self.fulfillment(of: [running], timeout: 10)
             async let stopped: Void = server.stop()
             // The socket is gone before the running request ends.
             try await Self.eventually { !FileManager.default.fileExists(atPath: socket) }
@@ -69,16 +96,16 @@ final class ControlSocketTests: XCTestCase {
     }
 
     func testAServerStopDoesNotWaitForeverForAStuckRequest() async throws {
-        let (running, started) = AsyncStream.makeStream(of: Void.self)
+        let running = expectation(description: "the service has the request")
         let script = Script(exchange: { _ in
-            started.yield()
+            running.fulfill()
             try await Task.sleep(for: .seconds(60))
             throw ControlRuntimeTransportFailure.sent(.deadlineExpired)
         })
         try await serving(script) { client, server in
             let request = ControlRequestID(rawValue: UUID())
             async let failure = Self.failure { try await Self.stop(client, request: request) }
-            for await _ in running { break }
+            await self.fulfillment(of: [running], timeout: 10)
             let began = ContinuousClock.now
             await server.stop()
             XCTAssertLessThan(began.duration(to: .now), .seconds(10))
@@ -98,6 +125,48 @@ final class ControlSocketTests: XCTestCase {
             withExtendedLifetime(subscription) {}
         }
         XCTAssertTrue(events.withLockedValue { $0.contains { $0.event == "control.connection_dropped" && $0.detail == "reason=slow_reader" } })
+    }
+
+    func testSubscriptionsLeaveRoomForAStop() async throws {
+        let operation = ControlOperationID(rawValue: UUID())
+        let quiet = ControlRuntimeStream(
+            next: { _ in
+                try await Task.sleep(for: .seconds(60))
+                throw RuntimeWaitEnd.disconnected
+            },
+            cancel: {}
+        )
+        try await serving(Script(exchange: { try Self.reply(to: $0, .admission(.accepted(operation))) }, stream: quiet)) { client, _ in
+            var open: [RuntimeSubscription] = []
+            for _ in 0..<3 { open.append(try await client.subscribe(.live, deadline: Self.soon)) }
+            try await Task.sleep(for: .milliseconds(100))
+            let extra = try await client.subscribe(.live, deadline: Self.soon)
+            let refused = await Self.failure { try await extra.next(Self.soon) }
+            XCTAssertEqual(refused, .wire(.subscriberLimit))
+            let admission = try await Self.stop(client)
+            XCTAssertEqual(admission, .accepted(operation), "open subscriptions must never keep a Stop out (#587)")
+            open.forEach { $0.cancel() }
+        }
+    }
+
+    func testTheServerWaitsForFramesInShortTurns() async throws {
+        let asked = expectation(description: "the server waits for a frame")
+        let longest = NIOLockedValueBox<Duration?>(nil)
+        let stream = ControlRuntimeStream(
+            next: { deadline in
+                longest.withLockedValue { $0 = deadline.remaining(at: ContinuousClock.now) }
+                asked.fulfill()
+                throw RuntimeWaitEnd.disconnected
+            },
+            cancel: {}
+        )
+        try await serving(Script(stream: stream)) { client, _ in
+            let subscription = try await client.subscribe(.live, deadline: Self.soon)
+            await self.fulfillment(of: [asked], timeout: 10)
+            subscription.cancel()
+        }
+        let wait = try XCTUnwrap(longest.withLockedValue { $0 })
+        XCTAssertLessThan(wait, .seconds(61), "the service sleeps until this deadline, and a cancelled sleep stays in memory until then (#587)")
     }
 
     func testACancelledWaitLeavesTheNextFrameToRead() async throws {
@@ -122,6 +191,27 @@ final class ControlSocketTests: XCTestCase {
         XCTAssertEqual(next, Data("later\n".utf8))
         stream.cancel()
         await server.stop()
+    }
+
+    func testAWaitTheMacSleptThroughMovesNothing() async throws {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { close(pair[1]) }
+        // The clock jumps as it does over a sleep. The Dispatch timer does not notice.
+        let slept = NIOLockedValueBox(Duration.zero)
+        let connection = try ControlSocketConnection(
+            adopting: pair[0], limits: try Self.frameLimits(), now: { ContinuousClock.now.advanced(by: slept.withLockedValue { $0 }) }
+        )
+        let deadline = Self.soon
+        let reading = Task { try await connection.readFrame(deadline: deadline) }
+        try await Task.sleep(for: .milliseconds(50))
+        slept.withLockedValue { $0 = .seconds(3_600) }
+        XCTAssertEqual(write(pair[1], "late\n", 5), 5)
+        let late = await reading.result
+        XCTAssertThrowsError(try late.get()) { XCTAssertEqual($0 as? RuntimeWaitEnd, .deadlineExpired) }
+        let next = try await connection.readFrame(deadline: .after(.seconds(3_610), from: ContinuousClock.now))
+        XCTAssertEqual(next, Data("late\n".utf8))
+        connection.close()
     }
 
     func testAnExpiredReadLeavesAFrameThatAlreadyArrived() async throws {
@@ -182,6 +272,53 @@ final class ControlSocketTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("not ours".utf8), "the server removes only the file it made (#483)")
     }
 
+    func testASocketLeftByACrashIsReplaced() throws {
+        let first = try RuntimeSocketFile(path: path)
+        // What the kernel does when the process dies: the descriptors close and both files stay.
+        close(first.listener)
+        first.releaseLock()
+        let second = try RuntimeSocketFile(path: path)
+        XCTAssertTrue(second.replacedStale)
+        XCTAssertNil(second.removeFile())
+        close(second.listener)
+        second.releaseLock()
+        let third = try RuntimeSocketFile(path: path)
+        XCTAssertFalse(third.replacedStale)
+        XCTAssertNil(third.removeFile())
+        close(third.listener)
+    }
+
+    func testACrashBeforeTheSocketReachesItsPathIsCleared() throws {
+        let other = directory.appendingPathComponent("other").path
+        let crashed = try RuntimeSocketFile(path: other)
+        close(crashed.listener)
+        try FileManager.default.moveItem(atPath: other, toPath: path + ".new")
+        let file = try RuntimeSocketFile(path: path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path + ".new"))
+        XCTAssertNil(file.removeFile())
+        close(file.listener)
+    }
+
+    func testALiveServerWithAFullQueueKeepsItsSocket() throws {
+        // Another program's server, which does not know the lock file. It refuses the next connection exactly as a dead one would.
+        let foreign = try RuntimeSocketFile(path: directory.appendingPathComponent("foreign").path)
+        defer { close(foreign.listener) }
+        try FileManager.default.moveItem(atPath: directory.appendingPathComponent("foreign").path, toPath: path)
+        var waiting: [ControlSocketConnection] = []
+        while waiting.count < 200 {
+            do {
+                waiting.append(try ControlSocketConnection.connect(to: path, limits: try Self.frameLimits(), deadline: Self.soon))
+            } catch {
+                XCTAssertEqual((error as? POSIXError)?.code, .ECONNREFUSED)
+                break
+            }
+        }
+        XCTAssertLessThan(waiting.count, 200, "the queue must be full for this test to mean anything")
+        XCTAssertThrowsError(try RuntimeSocketFile(path: path)) { XCTAssertEqual($0 as? RuntimeSocketError, .occupied(self.path)) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path))
+        waiting.forEach { $0.close() }
+    }
+
     func testAPathTooLongForASocketSaysSo() throws {
         let long = "/tmp/" + String(repeating: "d", count: 120)
         let server = RuntimeSocketServer(path: long, transport: Script(), limits: try Self.limits(), emit: { _ in })
@@ -196,7 +333,7 @@ final class ControlSocketTests: XCTestCase {
 
     private static func limits() throws -> RuntimeSocketLimits {
         RuntimeSocketLimits(
-            maxConnections: 4, requestFrame: try ControlFrameLimits(maxFrameBytes: 4096), replyFrame: try frameLimits(),
+            maxConnections: 4, maxSubscriptions: 3, requestFrame: try ControlFrameLimits(maxFrameBytes: 4096), replyFrame: try frameLimits(),
             requestTime: .seconds(5), answerTime: .seconds(30), writeTime: .milliseconds(500), drainTime: .milliseconds(500)
         )
     }

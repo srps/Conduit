@@ -178,8 +178,9 @@ private struct FramedRuntimeClient: RuntimeClient {
         let message: ControlRuntimeMessage
         do {
             message = try receiveReply(reply, correlation: correlation, limits: limits)
-        } catch ControlRuntimeWireError.unsupportedVersion {
-            // A host of another version refuses every request of this one, so nothing was admitted.
+        } catch ControlRuntimeWireError.unsupportedVersion where ControlRuntimeCodec.statesAnotherVersion(reply) {
+            // A host of another version refuses every request of this one, so nothing was admitted. A reply that states no version proves
+            // nothing, and it stays an invalid reply.
             throw ExchangeFailure.hostFailure(.unsupportedVersion)
         } catch {
             throw ExchangeFailure.invalidReply
@@ -314,7 +315,7 @@ private func receiveReply(
     limits: ControlFrameLimits
 ) throws -> ControlRuntimeMessage {
     let message = try ControlRuntimeCodec.decodeFullFrame(bytes, limits: limits)
-    if case .response(.failure) = message.body, message.correlation == .unreadable { return message }
+    if case .response(.failure(let code)) = message.body, code.meansUnreadableRequest, message.correlation == .unreadable { return message }
     guard message.correlation == correlation else { throw ControlRuntimeWireError.malformedMessage }
     return message
 }
@@ -378,7 +379,7 @@ private final class FramedSubscription: @unchecked Sendable {
         let message: ControlRuntimeMessage
         do {
             message = try receiveReply(bytes, correlation: correlation, limits: limits)
-        } catch ControlRuntimeWireError.unsupportedVersion {
+        } catch ControlRuntimeWireError.unsupportedVersion where ControlRuntimeCodec.statesAnotherVersion(bytes) {
             throw finish(.wire(.unsupportedVersion))
         } catch {
             throw finish(.unexpectedReply)
