@@ -9,6 +9,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Proxy and tunnels
 
+- When an upstream proxy dies, a new HTTPS connection moves to another one.
+  Before, the retry could ask the dead proxy again and fail while a working
+  one was available (#310).
 - Conduit releases HTTP response observers when each exchange ends. An
   old exchange can no longer resume reads on a reused connection (#433).
 - The PAC evaluator skips requests that timed out while waiting in the

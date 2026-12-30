@@ -533,9 +533,8 @@ final class ConnectionPoolTests: XCTestCase {
         let liveProxy = UpstreamProxy(name: "live", host: "127.0.0.1", port: livePort, priority: 1)
         // `chooseProxyLocked` starts with index 1 for a two-upstream pool, so
         // the live proxy is the first attempted upstream. If the local auth
-        // throttle is incorrectly retried, `switchToNextUpstream()` moves to
-        // the invalid port and the final error will no longer be the local
-        // throttle signal.
+        // throttle is incorrectly retried, the request moves to the invalid
+        // port and the final error will no longer be the local throttle signal.
         config.upstreams = [invalidRetryProxy, liveProxy]
         config.pendingAuthHandshakeGlobalLimit = 1
         config.pendingAuthHandshakesPerSource = 1
@@ -769,9 +768,11 @@ final class ConnectionPoolTests: XCTestCase {
         defer { pool.closeAll() }
 
         do {
-            _ = try await pool.makeDedicatedTunnelConnection(forcedProxy: proxy, target: "origin.test:443") {
+            var route = UpstreamRoute(only: proxy)
+            let dial = pool.makeDedicatedTunnelConnection(on: &route, target: "origin.test:443") {
                 $0.channel.eventLoop.makeSucceededFuture($0)
-            }.get()
+            }
+            _ = try await XCTUnwrap(dial).get()
             XCTFail("Dedicated CONNECT tunnel acquisition should respect maxConnections")
         } catch ConnectionPoolError.poolExhausted {
             // Expected.

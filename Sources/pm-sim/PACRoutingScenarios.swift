@@ -150,18 +150,22 @@ enum PACRoutingScenarios {
         let fixture = Fixture()
         ScenarioCleanup.register { await fixture.stop() }
         try await fixture.startOrigins()
-        let refusing = FakeUpstreamProxy(group: fixture.group, originHost: "127.0.0.1",
-            originPort: fixture.relayed.port, requireAuth: false)
-        try await refusing.start()
-        refusing.connectRefusalStatus = 503
-        ScenarioCleanup.register { await refusing.stop() }
-        let refused = "PROXY 127.0.0.1:\(refusing.port)"
+        // Two proxies, because a request asks one address once however often the script names it.
+        let refusing = (0..<2).map { _ in
+            FakeUpstreamProxy(group: fixture.group, originHost: "127.0.0.1", originPort: fixture.relayed.port, requireAuth: false)
+        }
+        for proxy in refusing {
+            try await proxy.start()
+            proxy.connectRefusalStatus = 503
+            ScenarioCleanup.register { await proxy.stop() }
+        }
+        let refused = refusing.map { "PROXY 127.0.0.1:\($0.port)" }
         let healthy = "PROXY 127.0.0.1:\(fixture.upstream!.port)"
-        let entries = [refused, refused, healthy] + Array(repeating: refused, count: 2_000) + ["DIRECT"]
+        let entries = refused + [healthy] + Array(repeating: refused[0], count: 2_000) + ["DIRECT"]
         let script = "function FindProxyForURL(url, host) { return '\(entries.joined(separator: ";"))'; }"
         try await fixture.startProxy(strict: false, pacScript: script, verbose: verbose, routeLimit: 2)
         let denied = try await fixture.connect()
-        let attempts = refusing.connectAttemptCount
+        let attempts = refusing.map(\.connectAttemptCount)
         let excludedHealthy = fixture.upstream!.connectCount == 0
         try await fixture.startProxy(strict: false, pacScript: script, verbose: verbose, routeLimit: 3)
         let recovered = try await fixture.connect()
@@ -171,7 +175,7 @@ enum PACRoutingScenarios {
             durationSeconds: Date().timeIntervalSince(started), aggregateMBps: 0,
             minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [
-                .init("fallback attempts obey the configured cap", !denied.hasPrefix("HTTP/1.1 200") && attempts == 2 && excludedHealthy),
+                .init("fallback attempts obey the configured cap", !denied.hasPrefix("HTTP/1.1 200") && attempts == [1, 1] && excludedHealthy),
                 .init("DIRECT beyond the bound is never promoted under either cap", fixture.target.connectionCount == 0),
                 .init("raising the cap retains the next proxy in order", recovered.hasPrefix("HTTP/1.1 200") && fixture.upstream!.connectCount == 1),
                 .init("truncation reports contain counts without PAC text", reports.count == 2 && reports.allSatisfy { $0.detail?.contains("dropped=") == true && $0.detail?.contains("127.0.0.1") == false }),

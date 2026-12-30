@@ -635,9 +635,11 @@ final class RuntimePhysicalOrderingTests: XCTestCase {
         ]
         addTeardownBlock { await orchestrator.stopTunnels() }
         // A connection someone else holds in the shared pool, as the transparent proxy's would be.
-        let pooled = try await orchestrator.tunnelConnectionPool.makeDedicatedTunnelConnection(target: "origin.test:443") {
+        var route = UpstreamRoute()
+        let dial = orchestrator.tunnelConnectionPool.makeDedicatedTunnelConnection(on: &route, target: "origin.test:443") {
             $0.channel.eventLoop.makeSucceededFuture($0)
-        }.get()
+        }
+        let pooled = try await XCTUnwrap(dial).get()
 
         await orchestrator.startTunnels()
         XCTAssertEqual(orchestrator.snapshot.tunnelsRunState, .running)

@@ -417,6 +417,8 @@ package final class ConnectionPool: @unchecked Sendable {
     /// Advanced by every `resetCircuitsAfterFlap`. An attempt keeps the value it started under, and a failure it
     /// reports after a later reset is not counted.
     private var breakerResetEpoch: UInt64 = 0
+    /// A dead upstream fails every request the same way, so a repeated move is counted rather than reported.
+    private let failoverGate = RuntimeEventRepeatGate()
 
     package init(
         group: EventLoopGroup,
@@ -445,7 +447,8 @@ package final class ConnectionPool: @unchecked Sendable {
     }
 
     package func exchange(head: HTTPRequestHead, requestBody: HTTPRequestBody?) -> EventLoopFuture<UpstreamExchangeResponse> {
-        guard let attempt = attempt(forcedProxy: nil, origin: ExchangeOrigin(head), { attempt in
+        var route = UpstreamRoute()
+        guard let attempt = attempt(on: &route, origin: ExchangeOrigin(head), { attempt in
             bufferedExchange(on: attempt, head: head, requestBody: requestBody, allowRetry: true,
                              preferFreshConnection: false, authSource: nil)
         }) else {
@@ -498,7 +501,8 @@ package final class ConnectionPool: @unchecked Sendable {
         exchange: ProxyExchange? = nil
     ) -> StreamingExchangeAttempt {
         let acquired = forcedProxy.map { _ in NIOLockedValueBox(false) }
-        guard let attempt = attempt(forcedProxy: forcedProxy, origin: ExchangeOrigin(head), { attempt in
+        var route = UpstreamRoute(only: forcedProxy)
+        guard let attempt = attempt(on: &route, origin: ExchangeOrigin(head), { attempt in
             streamingExchange(
                 head: head, requestBody: requestBody, clientChannel: clientChannel, authSource: authSource,
                 attempt: attempt, acquired: acquired, exchange: exchange
@@ -564,18 +568,18 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
-    /// Dials a dedicated tunnel connection to `forcedProxy` or the selected upstream and runs `handshake` on it.
+    /// Dials a dedicated tunnel connection to the next upstream on `route` and runs `handshake` on it. `nil` when none is left.
     /// The dial and the handshake are one exchange for the breaker: a tunnel `handshake` established is a success,
     /// and a failed dial or handshake is recorded as any exchange's failure. A half-open probe the selection took
     /// is held until `handshake`'s future completes. `clientLoop` is the loop of the client channel the tunnel
     /// will be relayed to, and the tunnel is dialed on it; `nil` when no client channel exists.
     package func makeDedicatedTunnelConnection<Tunnel: Sendable>(
-        forcedProxy: UpstreamProxy? = nil, target: String, on clientLoop: EventLoop? = nil,
+        on route: inout UpstreamRoute, target: String, clientLoop: EventLoop? = nil,
         exchange: ProxyExchange? = nil,
         handshake: @escaping @Sendable (PooledUpstreamConnection) -> EventLoopFuture<Tunnel>
-    ) -> EventLoopFuture<Tunnel> {
+    ) -> EventLoopFuture<Tunnel>? {
         let origin = ExchangeOrigin.connect(target)
-        guard let attempt = attempt(forcedProxy: forcedProxy, origin: origin, { attempt in
+        return attempt(on: &route, origin: origin) { attempt in
             exchange?.select(attempt.proxy.endpoint)
             let start = Date()
             return acquireConnection(for: attempt.proxy, target: target, mode: .dedicatedTunnel) {
@@ -589,22 +593,20 @@ package final class ConnectionPool: @unchecked Sendable {
                     self?.recordExchangeError(error, for: attempt, origin: origin)
                     throw error
                 }
-        }) else {
-            return group.next().makeFailedFuture(ConnectionPoolError.noUpstreamsConfigured)
-        }
-        return attempt.result
+        }?.result
     }
 
-    /// Runs `body` on `forcedProxy` or the selected upstream; `nil` when no upstream is enabled. A half-open probe
-    /// the selection took is ended before `result` completes, whatever the outcome (#279).
+    /// Runs `body` on the next upstream of `route` and records it there; `nil` when the route has none left. A half-open
+    /// probe the selection took is ended before `result` completes, whatever the outcome (#279).
     private func attempt<Value: Sendable>(
-        forcedProxy: UpstreamProxy?, origin: ExchangeOrigin, _ body: (UpstreamAttempt) -> EventLoopFuture<Value>
+        on route: inout UpstreamRoute, origin: ExchangeOrigin, _ body: (UpstreamAttempt) -> EventLoopFuture<Value>
     ) -> (upstream: UpstreamProxy, result: EventLoopFuture<Value>)? {
-        if let forcedProxy {
-            let attempt = UpstreamAttempt(proxy: forcedProxy, probe: nil, resetEpoch: lock.withLock { breakerResetEpoch })
-            return (forcedProxy, body(attempt))
-        }
-        guard let attempt = selectProxy(from: configProvider()) else { return nil }
+        let selected = route.isFixed
+            ? route.nextInChain.map { UpstreamAttempt(proxy: $0, probe: nil, resetEpoch: lock.withLock { breakerResetEpoch }) }
+            : selectProxy(from: configProvider(), for: route)
+        guard let attempt = selected else { return nil }
+        reportFailover(to: attempt.proxy, on: route, origin: origin)
+        route.ask(attempt.proxy)
         let result = body(attempt)
         guard let probe = attempt.probe else { return (attempt.proxy, result) }
         let ended = result.eventLoop.makePromise(of: Value.self)
@@ -613,6 +615,26 @@ package final class ConnectionPool: @unchecked Sendable {
             ended.completeWith(outcome)
         }
         return (attempt.proxy, ended.futureResult)
+    }
+
+    /// Made from the selection about to be dialed, so it cannot name another upstream (#310).
+    private func reportFailover(to next: UpstreamProxy, on route: UpstreamRoute, origin: ExchangeOrigin) {
+        guard let previous = route.asked.last, let failure = route.failure else { return }
+        let reason = Self.failoverReason(failure)
+        guard let suppressed = failoverGate.admit(host: "\(previous.endpoint) \(next.endpoint)", reason: reason) else { return }
+        let event = RuntimeEvent(
+            kind: .routing, event: "upstream.failover",
+            detail: "target=\(SensitiveValueSanitizer.observableTarget(origin.description)) from=\(previous.endpoint) to=\(next.endpoint) "
+                + "reason=\(reason) attempt=\(route.asked.count + 1) suppressed=\(suppressed)"
+        )
+        eventSink?(event)
+        logger.log(.warning, "\(event.event) \(event.detail ?? ""): \(failure.displayDescription)", category: .proxy)
+    }
+
+    private static func failoverReason(_ error: Error) -> String {
+        if ConnectionPoolError.isUpstreamResponseTimedOut(error) { return "silence" }
+        if case .upstreamReturnedStatus(let code, _)? = error as? ConnectionPoolError { return "status_\(code)" }
+        return ConnectFailureKind(error).rawValue
     }
 
     private func endProbe(
@@ -693,7 +715,8 @@ package final class ConnectionPool: @unchecked Sendable {
         // probe keeps its millisecond, and the floor is still one millisecond.
         let probeTimeout = TimeAmount.nanoseconds(max(DurationUnits.runtimeNanoseconds(configProvider().health.connectionCheckTimeout), 1_000_000))
         do {
-            guard let attempt = attempt(forcedProxy: nil, origin: ExchangeOrigin(head), { attempt in
+            var route = UpstreamRoute()
+            guard let attempt = attempt(on: &route, origin: ExchangeOrigin(head), { attempt in
                 let proxy = attempt.proxy
                 return bufferedExchange(
                     on: attempt, head: head, requestBody: nil, allowRetry: true,
@@ -882,10 +905,6 @@ package final class ConnectionPool: @unchecked Sendable {
             let index = min(preferredProxyIndex, max(0, proxies.count - 1))
             return proxies[index].endpoint
         }
-    }
-
-    package var enabledUpstreamCount: Int {
-        configProvider().enabledUpstreams.count
     }
 
     package var eventLoop: EventLoop {
@@ -1233,15 +1252,15 @@ package final class ConnectionPool: @unchecked Sendable {
         let resetEpoch: UInt64
     }
 
-    private func selectProxy(from config: ProxyConfig) -> UpstreamAttempt? {
-        let proxies = config.enabledUpstreams
-        guard !proxies.isEmpty else { return nil }
+    private func selectProxy(from config: ProxyConfig, for route: UpstreamRoute) -> UpstreamAttempt? {
+        let proxies = config.enabledUpstreams, left = proxies.filter { !route.hasAsked($0) }
+        guard !left.isEmpty else { return nil }
         let result: (selection: UpstreamAttempt, emission: PendingTransitionEmission?) = lock.withLock {
             syncUpstreamStatesLocked(with: proxies)
             let now = Date.now
             let selected: UpstreamProxy
             let claim: UpstreamCircuitBreaker.ProbeClaim?
-            switch selectableProxiesLocked(from: proxies, now: now) {
+            switch selectableProxiesLocked(from: left, now: now) {
             case .candidates(let candidates):
                 selected = chooseProxyLocked(from: candidates)
                 claim = breakers[selected.id]?.claimProbe(now: now)
@@ -1249,8 +1268,8 @@ package final class ConnectionPool: @unchecked Sendable {
                 selected = fallback
                 claim = breakers[fallback.id]?.forceHalfOpen()
             case .allProbing:
-                let index = min(preferredProxyIndex, max(0, proxies.count - 1))
-                return (UpstreamAttempt(proxy: proxies[index], probe: nil, resetEpoch: breakerResetEpoch), nil)
+                let index = min(preferredProxyIndex, left.count - 1)
+                return (UpstreamAttempt(proxy: left[index], probe: nil, resetEpoch: breakerResetEpoch), nil)
             }
             lastSelectedUpstreamID = selected.id
             if let selectedIndex = proxies.firstIndex(where: { $0.id == selected.id }) {

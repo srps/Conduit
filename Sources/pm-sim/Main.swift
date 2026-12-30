@@ -41,6 +41,7 @@ enum PMSim {
               keepalive               Verify OS accepts TCP keepalive socket options
               health-check            5 health checks through the pool (orchestrator behavior)
               failover                Stop upstream1, verify switchToNextUpstream recovers via upstream2
+              failover-connect        A used upstream dies; the next CONNECTs reach a live one, none asked twice (#310)
               prewarm-selection       Startup prewarm of every upstream leaves the first one active
               flood-slow-drain        AE5F6815 repro: fast origin flood + slow client, verify no truncation
               forced-proxy-precedence Routing: force rules override PAC DIRECT across proxy protocols
@@ -297,6 +298,7 @@ enum PMSim {
         "keepalive",
         "health-check",
         "failover",
+        "failover-connect",
         "prewarm-selection",
         "flood-slow-drain",
         "forced-proxy-precedence",
@@ -493,6 +495,8 @@ enum PMSim {
             return [try await OrchestratorScenarios.keepaliveReadback(verbose: verbose)]
         case "health-check":
             return [try await OrchestratorScenarios.healthCheck(verbose: verbose)]
+        case "failover-connect":
+            return [try await ConnectFailoverScenarios.run(verbose: verbose)]
         case "failover":
             return [try await OrchestratorScenarios.upstreamFailover(verbose: verbose)]
         case "prewarm-selection":
