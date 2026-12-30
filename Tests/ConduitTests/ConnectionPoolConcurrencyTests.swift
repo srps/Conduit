@@ -118,9 +118,11 @@ final class ConnectionPoolConcurrencyTests: XCTestCase {
         // The logger holds the pool through the box; break the cycle.
         addTeardownBlock { poolBox.withLockedValue { $0 = nil } }
 
-        let tunnel = try await pool.makeDedicatedTunnelConnection(target: "origin.test:443") {
+        var route = UpstreamRoute()
+        let dial = pool.makeDedicatedTunnelConnection(on: &route, target: "origin.test:443") {
             $0.channel.eventLoop.makeSucceededFuture($0)
-        }.get()
+        }
+        let tunnel = try await XCTUnwrap(dial).get()
 
         XCTAssertEqual(sweeps.withLockedValue { $0 }, [0], "the sweep at publication closes nothing")
         XCTAssertTrue(tunnel.isDedicatedTunnel)

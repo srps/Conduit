@@ -71,10 +71,9 @@ package final class CONNECTCoordinator: @unchecked Sendable {
             return pool.eventLoop.makeFailedFuture(ConnectionPoolError.malformedTunnelTarget)
         }
         guard whileNeeded() else { return pool.eventLoop.makeFailedFuture(ConnectionPoolError.tunnelClientClosed) }
-        let limit = proxyChain.isEmpty ? pool.enabledUpstreamCount : proxyChain.count
         return attemptTunnel(
-            target: target, authSource: authSource, proxyChain: proxyChain,
-            index: 0, limit: limit, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
+            target: target, authSource: authSource, route: UpstreamRoute(chain: proxyChain), on: clientLoop, exchange: exchange,
+            whileNeeded: whileNeeded
         )
     }
 
@@ -91,52 +90,45 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         logger.log(.warning, "\(event.event) \(event.detail ?? ""): not one visible-ASCII token; no upstream was dialled.", category: .proxy)
     }
 
-    /// PAC fixes the endpoint order. With no chain the pool chooses on every attempt. Both
-    /// paths must decide whether to retry before switching endpoints or opening another socket.
+    /// Asks the next upstream on `route`, and on failure the one after it, until one opens the tunnel or none is left. The last
+    /// failure is then the request's. PAC fixes the order; without a chain the pool chooses.
     private func attemptTunnel(
-        target: String, authSource: String?, proxyChain: [UpstreamProxy],
-        index: Int, limit: Int, on clientLoop: EventLoop?, exchange: ProxyExchange?,
+        target: String, authSource: String?, route: UpstreamRoute,
+        on clientLoop: EventLoop?, exchange: ProxyExchange?,
         whileNeeded: @escaping @Sendable () -> Bool
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
-        let forcedProxy = proxyChain.isEmpty ? nil : proxyChain[index]
-        let dial = attemptTunnel(
-            target: target, authSource: authSource, forcedProxy: forcedProxy, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
-        )
-        let loop = dial.eventLoop
+        var route = route
+        guard let dial = dialTunnel(
+            target: target, authSource: authSource, route: &route, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
+        ) else {
+            return (clientLoop ?? pool.eventLoop).makeFailedFuture(route.failure ?? ConnectionPoolError.noUpstreamsConfigured)
+        }
+        let loop = dial.eventLoop, asked = route
         return dial.flatMapError { [weak self] error in
             // A local refusal cannot be cured by another upstream. A 407 under None belongs to
             // the client, which would otherwise never learn that the proxy wants a sign-in.
-            let nextIndex = index + 1
-            guard let self, nextIndex < limit, whileNeeded(),
+            guard let self, whileNeeded(),
                   !ConnectionPoolError.isAuthHandshakeLimitExceeded(error),
                   !ConnectionPoolError.isVPNTransitionDuringConnect(error),
                   !ConnectionPoolError.isConnectionTrackingFull(error),
                   !ConnectionPoolError.isUpstreamSignInRequest(error) else { return loop.makeFailedFuture(error) }
-
-            let destination = SensitiveValueSanitizer.observableTarget(target)
-            if let forcedProxy {
-                let next = proxyChain[nextIndex].endpoint
-                self.logger.log(.warning, "PAC upstream \(forcedProxy.endpoint) failed for \(destination), trying \(next).", category: .proxy)
-            } else {
-                let next = self.pool.switchToNextUpstream() ?? "unknown"
-                self.logger.log(.warning, "Upstream failed for \(destination), switching to \(next) (attempt \(nextIndex + 1)/\(limit)).", category: .proxy)
-            }
+            var route = asked
+            route.failure = error
             return self.attemptTunnel(
-                target: target, authSource: authSource, proxyChain: proxyChain,
-                index: nextIndex, limit: limit, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
+                target: target, authSource: authSource, route: route, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
             )
         }
     }
 
-    private func attemptTunnel(
+    private func dialTunnel(
         target: String,
         authSource: String?,
-        forcedProxy: UpstreamProxy?,
+        route: inout UpstreamRoute,
         on clientLoop: EventLoop?, exchange: ProxyExchange?,
         whileNeeded: @escaping @Sendable () -> Bool
-    ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
+    ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)>? {
         let pool = self.pool
-        return pool.makeDedicatedTunnelConnection(forcedProxy: forcedProxy, target: target, on: clientLoop, exchange: exchange) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
+        return pool.makeDedicatedTunnelConnection(on: &route, target: target, clientLoop: clientLoop, exchange: exchange) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
             let clientClosed = !whileNeeded()
             guard let self, !clientClosed else {
                 let error = pool.abandonDedicatedTunnel(connection, target: target, clientClosed: clientClosed)

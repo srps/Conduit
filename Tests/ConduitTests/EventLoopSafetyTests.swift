@@ -27,33 +27,6 @@ final class EventLoopSafetyTests: XCTestCase {
         pool.closeAll()
     }
 
-    @MainActor
-    func testConnectionPoolEnabledUpstreamCount() {
-        let group = MultiThreadedEventLoopGroup.singleton
-        var config = ProxyConfig.testFixture()
-
-        let pool = ConnectionPool(
-            group: group,
-            logger: DiscardingLogSink(),
-            configProvider: { config },
-            authenticatorProvider: { _ in throw CredentialManagerError.missingCredentials }
-        )
-
-        XCTAssertEqual(pool.enabledUpstreamCount, 3)
-
-        config.upstreams[0].enabled = false
-        let pool2 = ConnectionPool(
-            group: group,
-            logger: DiscardingLogSink(),
-            configProvider: { config },
-            authenticatorProvider: { _ in throw CredentialManagerError.missingCredentials }
-        )
-        XCTAssertEqual(pool2.enabledUpstreamCount, 2)
-
-        pool.closeAll()
-        pool2.closeAll()
-    }
-
     // MARK: - Hop-to-eventLoop patterns
 
     @MainActor
