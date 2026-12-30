@@ -101,6 +101,11 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         return resume
     }
 
+    /// A channel to stand for a client: open until the test closes it, on the group's only loop.
+    private func startClientChannel() async throws -> Channel {
+        try await ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+    }
+
     private static func authenticator() -> ProxyAuthenticator {
         NTLMAuthenticator(credentials: ProxyCredentials(username: "test", domain: "TEST", workstation: "MAC", ntHash: SecretBytes.repeating(0, count: 16)))
     }
@@ -398,10 +403,11 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         let upstream = try await startAnsweringUpstream()
         let pool = makePool([("first", upstream.port)])
         defer { pool.closeAll() }
-        let needed = NIOLockedValueBox(true)
+        let client = try await startClientChannel()
         let parked = parkEventLoop()
-        let dial = coordinator(pool).connectUpstreamTunnel(target: "gone.test:443", whileNeeded: { needed.withLockedValue { $0 } })
-        needed.withLockedValue { $0 = false }
+        // The close is queued first, so it runs before the dial can land.
+        client.close(promise: nil)
+        let dial = coordinator(pool).connectUpstreamTunnel(target: "gone.test:443", for: client)
         parked.signal()
 
         do {
@@ -426,10 +432,11 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
     }
 
     private func checkRetry(useChain: Bool, clientLeaves: Bool) async throws {
-        let needed = NIOLockedValueBox(true)
-        // Either endpoint can win the pool's first latency comparison.
+        let client = try await startClientChannel()
+        // Either endpoint can win the pool's first latency comparison. The upstream shares the client's loop, so the close is done
+        // before the reply is sent.
         let answer: @Sendable (Int, String) -> ScriptedUpstream.Answer = { _, _ in
-            needed.withLockedValue { $0 = !clientLeaves }
+            if clientLeaves { client.close(promise: nil) }
             return .status(502)
         }
         let first = try await startUpstream(answer)
@@ -439,7 +446,7 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         let chain = useChain ? [proxy("first"), proxy("second")] : []
         do {
             _ = try await coordinator(pool).connectUpstreamTunnel(
-                target: "gone.test:443", proxyChain: chain, whileNeeded: { needed.withLockedValue { $0 } }
+                target: "gone.test:443", proxyChain: chain, for: client
             ).get()
             XCTFail("the test proxies both reject CONNECT (#436)")
         } catch {
@@ -450,6 +457,7 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
                        "retry only for live clients, including the PAC chain (chain=\(useChain), left=\(clientLeaves), #436)")
         if useChain { XCTAssertEqual(second.requestLines.count, clientLeaves ? 0 : 1) }
         XCTAssertTrue(pool.allConnectionSnapshot.isEmpty)
+        if !clientLeaves { try await client.close().get() }
     }
 
     func testATunnelWhoseCoordinatorIsReleasedBeforeItsDialLandsLeavesThePool() async throws {

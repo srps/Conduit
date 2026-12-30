@@ -79,7 +79,7 @@ package final class TransparentTCPProxy: @unchecked Sendable {
                 return channel.pipeline.addHandler(building: {
                     SNIInterceptHandler(
                         connectTunnel: { target, client in
-                            coordinator.connectUpstreamTunnel(target: target, on: client.eventLoop, whileNeeded: { client.isActive })
+                            coordinator.connectUpstreamTunnel(target: target, for: client)
                         },
                         connectionPool: pool,
                         logger: log,

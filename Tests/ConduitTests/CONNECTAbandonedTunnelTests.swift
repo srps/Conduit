@@ -57,13 +57,17 @@ final class CONNECTAbandonedTunnelTests: XCTestCase {
         let port = try XCTUnwrap(listener.localAddress?.port)
 
         let tunnels = 3
+        var clients: [Channel] = []
         for _ in 0..<tunnels {
             let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: port).get()
             try await client.writeAndFlush(client.allocator.buffer(string: "CONNECT origin.example:443 HTTP/1.1\r\nHost: origin.example:443\r\n\r\n")).get()
-            client.close(promise: nil)
+            clients.append(client)
         }
-        try await waitUntil { upstream.heldCount == tunnels && clientsGone.withLockedValue { $0 } == tunnels }
+        // A client that leaves sooner has no CONNECT written for it (#310).
+        try await waitUntil { upstream.heldCount == tunnels }
         XCTAssertEqual(upstream.heldCount, tunnels, "every CONNECT reached the upstream before its client left")
+        clients.forEach { $0.close(promise: nil) }
+        try await waitUntil { clientsGone.withLockedValue { $0 } == tunnels }
         XCTAssertEqual(clientsGone.withLockedValue { $0 }, tunnels, "the proxy saw every client close")
 
         upstream.releaseConnects()

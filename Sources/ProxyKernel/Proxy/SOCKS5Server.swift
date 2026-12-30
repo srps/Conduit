@@ -563,7 +563,7 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
         let clientEL = ctx.eventLoop
         let target = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
         let authSource = context.remoteAddress?.ipAddress
-        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain, on: clientEL, exchange: exchange)
+        connectCoordinator.connectUpstreamTunnel(target: target, authSource: authSource, proxyChain: proxyChain, for: ctx.channel, exchange: exchange)
             .hop(to: clientEL)
             .whenComplete { result in
                 switch result {
@@ -574,6 +574,10 @@ final class SOCKS5Handler: ChannelInboundHandler, @unchecked Sendable {
                     }
                     self.attachRelay(context: ctx, upstream: upstream, upstreamEndpoint: endpoint, authMethod: authMethod)
                 case .failure(let error):
+                    guard ctx.channel.isActive else {
+                        // `channelInactive` settled the exchange as the client's.
+                        return self.logger.log(.info, "SOCKS5 tunnel abandoned by the client before setup completed: \(error.displayDescription)", category: .proxy)
+                    }
                     self.logger.log(failureLogLevel, "SOCKS5 upstream tunnel failed: \(error.displayDescription)", category: .proxy)
                     self.exchange?.finish(.failed(HTTPProxyHandler.upstreamPathFailureClass(error)))
                     self.sendReply(context: ctx, rep: 0x05)

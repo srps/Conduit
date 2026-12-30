@@ -110,12 +110,13 @@ final class UpstreamLoopPinningTests: XCTestCase {
         let coordinator = CONNECTCoordinator(
             pool: pool, authenticatorProvider: { _ in PinningTestAuthenticator() }, logger: DiscardingLogSink()
         )
-        let clientLoop = clientGroup.next()
+        let client = try await ServerBootstrap(group: clientGroup).bind(host: "127.0.0.1", port: 0).get()
 
-        let tunnel = try await coordinator.connectUpstreamTunnel(target: "origin.test:443", on: clientLoop).get()
+        let tunnel = try await coordinator.connectUpstreamTunnel(target: "origin.test:443", for: client).get()
 
-        XCTAssertTrue(tunnel.channel.eventLoop === clientLoop, "the tunnel was dialed on a loop other than its client's")
+        XCTAssertTrue(tunnel.channel.eventLoop === client.eventLoop, "the tunnel was dialed on a loop other than its client's")
         try await tunnel.channel.close().get()
+        try await client.close().get()
     }
 
     // MARK: - Fixtures
