@@ -10,8 +10,8 @@ import XCTest
 
 final class ScriptedUpstream: @unchecked Sendable {
     /// `openStream`: a chunked 200 with one chunk, then nothing, so the response never ends.
-    /// `stalledChallenge`: a 407 head that announces a body which never arrives.
-    enum Answer { case ok, status(Int), silent, openStream(@Sendable (Channel) -> Void), stalledChallenge }
+    /// `stalledChallenge`: a 407 head that announces a body which never arrives. `closes`: the connection ends without a reply.
+    enum Answer { case ok, status(Int), silent, closes, openStream(@Sendable (Channel) -> Void), stalledChallenge }
 
     private let script: @Sendable (_ connection: Int, _ requestLine: String) -> Answer
     private let connections = NIOLockedValueBox(0)
@@ -36,6 +36,7 @@ final class ScriptedUpstream: @unchecked Sendable {
                     let response: String
                     switch script(connection, requestLine) {
                     case .silent: return
+                    case .closes: return channel.close(promise: nil)
                     case .status(let code): response = "HTTP/1.1 \(code) Answered\r\nContent-Length: 0\r\n\r\n"
                     case .ok where requestLine.hasPrefix("CONNECT "): response = "HTTP/1.1 200 Connection established\r\n\r\n"
                     case .ok: response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
@@ -215,7 +216,7 @@ final class UpstreamSilenceTests: XCTestCase {
         XCTAssertEqual(counted().count, 1)
     }
 
-    func testAStatusTheUpstreamAnswersClearsPendingSilencesAndStillCountsAsAFailure() async throws {
+    func testAnErrorReplyClearsPendingSilencesAndCountsNothing() async throws {
         let upstream = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .silent }
         let pool = makePool(port: upstream.port, threshold: 2)
         defer { pool.closeAll() }
@@ -228,13 +229,13 @@ final class UpstreamSilenceTests: XCTestCase {
         } catch {
             XCTAssertTrue(ConnectionPoolError.isUpstreamAnswer(error), "\(error)")
         }
-        XCTAssertEqual(status(pool)?.consecutiveFailures, 1, "the 502 is the failure it always was")
+        XCTAssertEqual(status(pool)?.consecutiveFailures, 0, "an error reply is an answer (decision 0075)")
 
         assertTimedOut(await exchange(pool, "http://b.test/"))
         XCTAssertEqual(status(pool)?.circuitState, .closed, "the 502 was an answer, so a.test was cleared and b.test is the only pending origin")
         XCTAssertEqual(counted(), [])
         assertTimedOut(await exchange(pool, "http://c.test/"))
-        XCTAssertEqual(status(pool)?.circuitState, .open, "the counted silence is the second failure")
+        XCTAssertEqual(status(pool)?.consecutiveFailures, 1, "b.test and c.test are the first failure")
     }
 
     func testARefusedConnectStillTripsOnItsOwn() async throws {
@@ -320,13 +321,13 @@ final class UpstreamSilenceTests: XCTestCase {
     /// gives the probe slot back, so the next request probes again.
     func testAProbeWhoseChallengeBodyStallsGivesItsSlotBack() async throws {
         let subject = try await startUpstream { _, line in
-            if line.hasPrefix("CONNECT ") { return .status(502) }
+            if line.hasPrefix("CONNECT ") { return .closes }
             return line.contains("/challenge") ? .stalledChallenge : .ok
         }
         let pool = makePool(port: subject.port)
         defer { pool.closeAll() }
         await assertAnswered(exchange(pool, "http://warm.test/warm"))
-        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+        try await tripAndWaitForTheProbe(pool)
 
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "http://a.test/challenge")
         head.headers.add(name: "Host", value: "a.test")
@@ -359,16 +360,16 @@ final class UpstreamSilenceTests: XCTestCase {
         }
     }
 
-    private func tripOnAnAnswerAndWaitForTheProbe(_ pool: ConnectionPool) async throws {
+    private func tripAndWaitForTheProbe(_ pool: ConnectionPool) async throws {
         config.withLockedValue { $0.circuitBaseOpenIntervalSeconds = 0.2; $0.circuitMaxOpenIntervalSeconds = 0.4 }
         let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in Self.authenticator() }, logger: DiscardingLogSink())
         do {
             _ = try await coordinator.connectUpstreamTunnel(target: "x.test:443", proxyChain: [proxy]).get()
-            XCTFail("the upstream answers the CONNECT with a 502")
+            XCTFail("the upstream closes the CONNECT")
         } catch {
-            XCTAssertTrue(ConnectionPoolError.isUpstreamAnswer(error), "\(error)")
+            XCTAssertFalse(ConnectionPoolError.isLocalNonUpstreamFailure(error), "\(error)")
         }
-        XCTAssertEqual(status(pool)?.circuitState, .open, "the 502 trips with an empty ledger")
+        XCTAssertEqual(status(pool)?.circuitState, .open, "the closed CONNECT trips with an empty ledger")
         try await Task.sleep(for: .milliseconds(300))
     }
 
@@ -377,12 +378,12 @@ final class UpstreamSilenceTests: XCTestCase {
     }
 
     func testAProbeThatMeetsOnlyASlowOriginLeavesTheUpstreamSelectable() async throws {
-        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : (line.contains("/slow") ? .silent : .ok) }
+        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : (line.contains("/slow") ? .silent : .ok) }
         let other = try await startUpstream { _, _ in .ok }
         let pool = makePool(port: subject.port)
         defer { pool.closeAll() }
         await assertAnswered(exchange(pool, "http://warm.test/warm"))
-        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+        try await tripAndWaitForTheProbe(pool)
 
         assertTimedOut(await exchange(pool, "http://slow.test/slow"), "the half-open probe lands on a slow origin")
         XCTAssertEqual(status(pool)?.circuitState, .halfOpen, "one slow origin neither closes nor reopens the breaker")
@@ -398,13 +399,13 @@ final class UpstreamSilenceTests: XCTestCase {
     }
 
     func testAProbeToAnEndpointEditedAwayStillFreesTheSlot() async throws {
-        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : (line.contains("/slow") ? .silent : .ok) }
+        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : (line.contains("/slow") ? .silent : .ok) }
         let moved = try await startUpstream { _, _ in .ok }
         let other = try await startUpstream { _, _ in .ok }
         let pool = makePool(port: subject.port)
         defer { pool.closeAll() }
         await assertAnswered(exchange(pool, "http://warm.test/warm"))
-        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+        try await tripAndWaitForTheProbe(pool)
 
         var head = HTTPRequestHead(version: .http1_1, method: .GET, uri: "http://slow.test/slow")
         head.headers.add(name: "Host", value: "slow.test")
@@ -430,10 +431,10 @@ final class UpstreamSilenceTests: XCTestCase {
     }
 
     func testSilenceOnTwoOriginsDuringHalfOpenStillReopensTheBreaker() async throws {
-        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .silent }
+        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : .silent }
         let pool = makePool(port: subject.port)
         defer { pool.closeAll() }
-        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+        try await tripAndWaitForTheProbe(pool)
 
         assertTimedOut(await exchange(pool, "http://a.test/"))
         XCTAssertEqual(status(pool)?.circuitState, .halfOpen, "a.test alone is pending")
@@ -447,14 +448,14 @@ final class UpstreamSilenceTests: XCTestCase {
     }
 
     func testAnUpstreamThatLosesTheLatencyDuelIsNotLeftHoldingTheProbe() async throws {
-        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .ok }
+        let subject = try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : .ok }
         let otherFallsSilent = NIOLockedValueBox(false)
         let other = try await startUpstream { _, _ in otherFallsSilent.withLockedValue { $0 } ? .silent : .ok }
         let pool = makePool(port: other.port)
         defer { pool.closeAll() }
         await assertAnswered(exchange(pool, "http://warm.test/"), "gives the other upstream a measured latency")
         config.withLockedValue { $0.upstreams.insert(UpstreamProxy(name: "subject", host: "127.0.0.1", port: subject.port, priority: 0), at: 0) }
-        try await tripOnAnAnswerAndWaitForTheProbe(pool)
+        try await tripAndWaitForTheProbe(pool)
 
         await assertAnswered(exchange(pool, "http://fast.test/first"))
         XCTAssertEqual(subject.requestLines.filter { $0.hasPrefix("GET ") }, [], "the upstream with a measured latency wins the duel")

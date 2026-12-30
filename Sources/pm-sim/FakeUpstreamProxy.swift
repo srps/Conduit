@@ -69,6 +69,13 @@ final class FakeUpstreamProxy: @unchecked Sendable {
         set { connectRefusalBox.withLockedValue { $0 = newValue } }
     }
 
+    /// When true, an authenticated CONNECT is closed without a reply, the way a failing proxy ends it. Settable while running.
+    private let closesConnectsBox = NIOLockedValueBox(false)
+    var closesConnects: Bool {
+        get { closesConnectsBox.withLockedValue { $0 } }
+        set { closesConnectsBox.withLockedValue { $0 = newValue } }
+    }
+
     init(
         group: EventLoopGroup,
         originHost: String,
@@ -107,7 +114,7 @@ final class FakeUpstreamProxy: @unchecked Sendable {
         let serverFirst = self.serverFirst
         let challenge = self.challenge
         let originRelaySetupDelayMilliseconds = self.originRelaySetupDelayMilliseconds
-        let connectRefusalBox = self.connectRefusalBox
+        let connectRefusalBox = self.connectRefusalBox, closesConnectsBox = self.closesConnectsBox
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { [weak self] channel in
@@ -133,7 +140,8 @@ final class FakeUpstreamProxy: @unchecked Sendable {
                         },
                         floodMetricsBox: floodMetricsBox,
                         originRelaySetupDelayMilliseconds: originRelaySetupDelayMilliseconds,
-                        connectRefusal: { connectRefusalBox.withLockedValue { $0 } }
+                        connectRefusal: { connectRefusalBox.withLockedValue { $0 } },
+                        closesConnect: { closesConnectsBox.withLockedValue { $0 } }
                     )
                 )
             }
@@ -182,6 +190,7 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
     private let floodMetricsBox: NIOLockedValueBox<FloodRelayMetrics>?
     private let originRelaySetupDelayMilliseconds: Int
     private let connectRefusal: @Sendable () -> Int?
+    private let closesConnect: @Sendable () -> Bool
     private var phase: Phase
     private var accumulated = ByteBufferAllocator().buffer(capacity: 4096)
     private var originChannel: Channel?
@@ -198,8 +207,10 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
         onRequestHead: @escaping @Sendable (_ credentialed: Bool) -> Void = { _ in },
         floodMetricsBox: NIOLockedValueBox<FloodRelayMetrics>? = nil,
         originRelaySetupDelayMilliseconds: Int,
-        connectRefusal: @escaping @Sendable () -> Int? = { nil }
+        connectRefusal: @escaping @Sendable () -> Int? = { nil },
+        closesConnect: @escaping @Sendable () -> Bool = { false }
     ) {
+        self.closesConnect = closesConnect
         self.connectRefusal = connectRefusal
         self.serverFirst = serverFirst
         self.challenge = challenge
@@ -247,6 +258,7 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
 
         case .awaitingAuthedConnect:
             if method.uppercased() == "CONNECT" { onConnectAttempt() }
+            if method.uppercased() == "CONNECT", closesConnect() { return context.close(promise: nil) }
             if method.uppercased() == "CONNECT", let status = connectRefusal() {
                 let response = "HTTP/1.1 \(status) Refused\r\nContent-Length: 0\r\n\r\n"
                 var out = context.channel.allocator.buffer(capacity: response.utf8.count)

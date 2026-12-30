@@ -16,7 +16,7 @@ func releasedLoopbackPort() async throws -> Int {
 
 extension ConnectionPool {
     /// Fails `count` CONNECT tunnels forced through `proxy`, as traffic does: each must fail at the upstream, by a
-    /// refused dial or a refusing answer, so each counts against its breaker.
+    /// refused dial or a connection closed without a reply, so each counts against its breaker.
     func failTunnels(
         through proxy: UpstreamProxy, count: Int, target: String = "trip.test:443",
         file: StaticString = #filePath, line: UInt = #line

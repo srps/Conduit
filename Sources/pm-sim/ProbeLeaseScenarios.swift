@@ -30,7 +30,7 @@ enum ProbeLeaseScenarios {
                     channel.pipeline.addHandler(RequestLineHandler { channel, requestLine in
                         let response: String
                         if requestLine.hasPrefix("CONNECT ") {
-                            response = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+                            return channel.close(promise: nil)
                         } else if requestLine.contains("stream.test") {
                             streamingPeer.withLockedValue { $0 = channel }
                             plainRequests.withLockedValue { $0 += 1 }
@@ -181,8 +181,8 @@ enum ProbeLeaseScenarios {
         func tripWithCONNECT(_ name: String) async throws {
             guard let proxy = upstream(name) else { throw ScenarioExecutionError(message: "no upstream \(name)") }
             let error = await connect("trip.test:443", through: [proxy])
-            guard let error, ConnectionPoolError.isUpstreamAnswer(error), state(name) == .open else {
-                throw ScenarioExecutionError(message: "the 502 did not open \(name): \(String(describing: error))")
+            guard error != nil, state(name) == .open else {
+                throw ScenarioExecutionError(message: "the closed CONNECT did not open \(name): \(String(describing: error))")
             }
         }
     }

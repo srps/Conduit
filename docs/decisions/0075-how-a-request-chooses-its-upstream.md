@@ -61,7 +61,9 @@ The TLA+ model in [formal/upstream-selection](../../formal/upstream-selection/ch
 
 The first migration step landed in #576. [`UpstreamRoute`](../../Sources/ProxyKernel/Proxy/UpstreamRoute.swift) makes a CONNECT ask each upstream at most once, and `upstream.failover` names the one it asks next. The [`failover-connect`](../../Sources/pm-sim/ConnectFailoverScenarios.swift) scenario and the [unit tests](../../Tests/ConduitTests/UpstreamFailoverTests.swift) cover it.
 
-Does not prove: rules 1 to 3. The circuit breaker is still there, and it still counts error replies.
+An error reply to a CONNECT no longer counts against the upstream, in [`ConnectionPool`](../../Sources/ProxyKernel/Proxy/ConnectionPool.swift). The [`blocked-site`](../../Sources/pm-sim/ConnectFailoverScenarios.swift) scenario covers it, and a [unit test](../../Tests/ConduitTests/HalfOpenProbeLeaseTests.swift) covers the half-open breaker.
+
+Does not prove: the 30 seconds, and rules 2 and 3. The circuit breaker is still there.
 
 ## Open questions
 

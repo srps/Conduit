@@ -40,7 +40,7 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
     }
 
     private func startAnsweringUpstream() async throws -> ScriptedUpstream {
-        try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .ok }
+        try await startUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : .ok }
     }
 
     private func refusingPort() async throws -> Int {
@@ -140,11 +140,11 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         }
     }
 
-    /// Opens each breaker in turn with a 502 to a forced CONNECT, so the first named is the longest open.
+    /// Opens each breaker in turn by closing a forced CONNECT, so the first named is the longest open.
     private func tripInOrder(_ pool: ConnectionPool, _ names: [String], file: StaticString = #filePath, line: UInt = #line) async {
         for name in names {
             let error = await tunnel(pool, "trip.test:443", through: [proxy(name)])
-            XCTAssertTrue(error.map(ConnectionPoolError.isUpstreamAnswer) ?? false, "\(String(describing: error))", file: file, line: line)
+            XCTAssertFalse(error.map(ConnectionPoolError.isLocalNonUpstreamFailure) ?? true, "\(String(describing: error))", file: file, line: line)
             XCTAssertEqual(state(pool, name), .open, file: file, line: line)
         }
     }
@@ -246,7 +246,7 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
     private func checkStreamedProbe(localStop: Bool) async throws {
         let streamingPeer = NIOLockedValueBox<Channel?>(nil)
         let first = try await startUpstream { _, line in
-            if line.hasPrefix("CONNECT ") { return .status(502) }
+            if line.hasPrefix("CONNECT ") { return .closes }
             guard line.contains("stream.test") else { return .ok }
             return .openStream { channel in streamingPeer.withLockedValue { $0 = channel } }
         }
@@ -495,6 +495,25 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         XCTAssertEqual(state(pool, "first"), .open, "a refused dial is the upstream's failure, as it is for a plain request")
     }
 
+    /// A blocked site says nothing about the upstream that blocks it (decision 0075).
+    func testAnErrorReplyToACONNECTNeverOpensTheBreakerAndClosesAProbedOne() async throws {
+        let upstream = try await startUpstream { _, line in line.hasPrefix("CONNECT blocked.test:") ? .status(403) : .closes }
+        let pool = makePool([("first", upstream.port)])
+        defer { pool.closeAll() }
+        for _ in 0..<3 {
+            let error = await tunnel(pool, "blocked.test:443", through: [proxy("first")])
+            XCTAssertEqual(error as? ConnectionPoolError, .upstreamReturnedStatus(403, target: "blocked.test:443"))
+            XCTAssertEqual(state(pool, "first"), .closed)
+        }
+        XCTAssertNil(pool.upstreamStatuses().first?.ewmaLatencyMS, "a refusal does not rank the upstream")
+
+        await tripInOrder(pool, ["first"])
+        _ = await tunnel(pool, "blocked.test:443")
+        XCTAssertEqual(halfOpened("first"), 1, "the only upstream is probed")
+        XCTAssertEqual(state(pool, "first"), .closed, "the probe was answered")
+        XCTAssertEqual(released(), [])
+    }
+
     func testACONNECTProbeWhoseDialIsRefusedReopensTheBreakerAndIsTriedAgain() async throws {
         let port = try await refusingPort()
         let second = try await startAnsweringUpstream()
@@ -506,7 +525,7 @@ final class HalfOpenProbeLeaseTests: XCTestCase {
         await tripInOrder(pool, ["second"])
 
         let probeError = await tunnel(pool, "probe.test:443")
-        XCTAssertNotNil(probeError, "the refused probe, then the other upstream's 502")
+        XCTAssertNotNil(probeError, "the refused probe, then the other upstream's closed CONNECT")
         XCTAssertEqual(halfOpened("first"), 1, "the CONNECT probed the longest-open upstream first")
         XCTAssertEqual(state(pool, "first"), .open, "its refused dial was the probe's failure")
         let reopened = events.withLockedValue { $0 }.filter { $0.event == "upstream.circuit_opened" }.compactMap(\.detail)

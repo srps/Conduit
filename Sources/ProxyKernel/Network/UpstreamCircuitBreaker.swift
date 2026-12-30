@@ -18,7 +18,7 @@ import Foundation
 ///
 /// Design invariants (all verified by `UpstreamCircuitBreakerTests`):
 ///
-///   * `state` only changes inside `recordFailure`, `recordSuccess`,
+///   * `state` only changes inside `recordFailure`, `recordSuccess`, `recordAnswer`,
 ///     `recordProbeAnswered`, `claimProbe`, `forceHalfOpen`, or `reset`. The breaker has no implicit time-driven
 ///     transitions; the caller drives the clock by passing `now:` at every
 ///     mutation. This keeps the structure deterministic for tests and
@@ -47,7 +47,7 @@ import Foundation
 ///     (return `nil`). The breaker is already saying "don't use this
 ///     upstream"; redundant failure signal is noise.
 ///   * The half-open probe slot is held by the `HalfOpenProbe` that
-///     `claimProbe` or `forceHalfOpen` returned. `recordSuccess`,
+///     `claimProbe` or `forceHalfOpen` returned. `recordSuccess`, `recordAnswer`,
 ///     `recordFailure` and `reset` clear it, as do `recordProbeAnswered` and
 ///     `endProbe` with that probe.
 package struct UpstreamCircuitBreaker: Sendable, Equatable {
@@ -153,15 +153,16 @@ package struct UpstreamCircuitBreaker: Sendable, Equatable {
         } else {
             ewmaLatencyMS = Double(latencyMS)
         }
+        return recordAnswer()
+    }
+
+    /// The upstream answered, if only to refuse one site. Closes as `recordSuccess` does, without a latency sample: a refusal is often
+    /// quicker than a tunnel, and would draw other requests to the upstream that refuses (decision 0075).
+    @discardableResult
+    package mutating func recordAnswer() -> Transition? {
         consecutiveFailures = 0
         firstFailureAt = nil
-
-        switch state {
-        case .closed:
-            return nil
-        case .open, .halfOpen:
-            return closeOnSuccess()
-        }
+        return state == .closed ? nil : closeOnSuccess()
     }
 
     /// The probe's exchange got its answer before it completed: a streamed response's head, after which the
@@ -170,9 +171,7 @@ package struct UpstreamCircuitBreaker: Sendable, Equatable {
     @discardableResult
     package mutating func recordProbeAnswered(_ answered: HalfOpenProbe) -> Transition? {
         guard probe == answered else { return nil }
-        consecutiveFailures = 0
-        firstFailureAt = nil
-        return closeOnSuccess()
+        return recordAnswer()
     }
 
     private mutating func closeOnSuccess() -> Transition {

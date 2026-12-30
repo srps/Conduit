@@ -279,6 +279,24 @@ final class UpstreamCircuitBreakerTests: XCTestCase {
         XCTAssertFalse(breaker.endProbe(held), "the answer was the verdict, so the attempt's end changes nothing")
     }
 
+    func testAnAnswerWithoutALatencyClearsFailuresAndClosesFromEveryState() throws {
+        let start = Date()
+        var breaker = UpstreamCircuitBreaker()
+        _ = breaker.recordSuccess(latencyMS: 40)
+        _ = breaker.recordFailure(now: start, threshold: 2, windowSeconds: 0, baseOpenInterval: 30, maxOpenInterval: 300)
+        XCTAssertNil(breaker.recordAnswer(), "a closed breaker has no transition to report")
+        XCTAssertEqual(breaker.consecutiveFailures, 0)
+        XCTAssertEqual(breaker.ewmaLatencyMS, 40, "an error reply is no measure of a tunnel")
+
+        for probes in [false, true] {
+            var open = openedBreaker(at: start)
+            if probes { _ = try XCTUnwrap(open.claimProbe(now: start.addingTimeInterval(31))) }
+            XCTAssertEqual(open.recordAnswer(), .closed(.probeSuccess), "probing=\(probes)")
+            XCTAssertEqual(open.state, .closed)
+            XCTAssertNil(open.probe)
+        }
+    }
+
     func testAnAnswerToAProbeThatNoLongerHoldsTheSlotChangesNothing() throws {
         let openedAt = Date()
         var breaker = openedBreaker(at: openedAt)
