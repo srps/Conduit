@@ -50,6 +50,61 @@ final class PACRoutingEngineByteExactTests: XCTestCase {
         XCTAssertEqual(pac.base.lastFetchedUTF8, Array(Self.pacURL(Respelled.decomposed).utf8))
     }
 
+    /// The old URL's failure says nothing about the new one, so the refresh goes on to it rather than fail its callers (#452).
+    func testAFetchThatFailsAfterAnEditIsFollowedByAFetchOfTheNewURL() async throws {
+        let url = NIOLockedValueBox(Self.pacURL("old")), fetched = NIOLockedValueBox<[String]>([])
+        let events = RuntimeEventLog(capacity: 16)
+        let engine = PACRoutingEngine(
+            configProvider: {
+                var config = ProxyConfig.testFixture()
+                config.pacRoutingEnabled = true
+                config.pacURL = url.withLockedValue { $0 }
+                return config
+            },
+            resolver: LastFetchPACEvaluator(), refreshInterval: 300,
+            pacLoader: { requested in
+                fetched.withLockedValue { $0.append(requested) }
+                guard requested == Self.pacURL("new") else {
+                    url.withLockedValue { $0 = Self.pacURL("new") }
+                    throw UnreachablePAC()
+                }
+                return "script"
+            },
+            eventSink: { events.append($0) }
+        )
+
+        try await engine.refresh(force: true)
+
+        XCTAssertEqual(fetched.withLockedValue { $0 }, [Self.pacURL("old"), Self.pacURL("new")])
+        XCTAssertNil(engine.backoffRemaining(), "the old URL's failure is not the new one's")
+        let failures = events.events.filter { $0.event == "pac.refresh_failed" }.compactMap(\.detail)
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertTrue(failures[0].hasSuffix(" superseded=url_changed"), failures[0])
+    }
+
+    /// Two scripts that differ only in how a character is composed are two scripts, so the old one's answers go (#452).
+    func testARespelledScriptIsAnotherScript() async throws {
+        Respelled.assertRespelling(Respelled.composed, Respelled.decomposed)
+        let script = NIOLockedValueBox(Respelled.composed), events = RuntimeEventLog(capacity: 16)
+        let engine = PACRoutingEngine(
+            configProvider: {
+                var config = ProxyConfig.testFixture()
+                config.pacRoutingEnabled = true
+                config.pacURL = Self.pacURL("proxy")
+                return config
+            },
+            resolver: LastFetchPACEvaluator(), refreshInterval: 300,
+            pacLoader: { _ in script.withLockedValue { $0 } }, eventSink: { events.append($0) }
+        )
+        try await engine.refresh(force: true)
+        try await engine.refresh(force: true)
+        script.withLockedValue { $0 = Respelled.decomposed }
+        try await engine.refresh(force: true)
+
+        let unchanged = events.events.filter { $0.event == "pac.refreshed" }.map { $0.detail?.hasSuffix(" script=unchanged") ?? false }
+        XCTAssertEqual(unchanged, [false, true, false])
+    }
+
     /// The failure backoff is per attempted URL. After the old bytes fail, the same bytes back off, and the respelled URL is a
     /// changed URL: fetched at once, as any other new URL is.
     func testARespellingAfterAFailedFetchIsFetchedDespiteTheBackoff() async throws {

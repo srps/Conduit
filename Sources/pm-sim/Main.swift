@@ -90,6 +90,7 @@ enum PMSim {
               vpn-pac-refresh         VPN connect/disconnect drops cached PAC answers; first request uses the new PAC
               pac-slow-host           slow PAC host: answered from cache, re-evaluated in the background, warning rate-limited
               pac-expired-queue       timed-out PAC jobs drain without delaying a fresh script
+              pac-late-answers        PAC work that ends after a URL edit, an expiry or another request (#452)
               pac-route-bounds        configurable PAC cap bounds real fallback attempts without promoting DIRECT
               upstream-flap           upstream up/down/up; assert breaker opens, half-opens, closes
               upstream-slow-origin    one slow origin behind a healthy upstream: 502s, no breaker, no failover (#197)
@@ -347,6 +348,7 @@ enum PMSim {
         "vpn-pac-refresh",
         "pac-slow-host",
         "pac-expired-queue",
+        "pac-late-answers",
         "pac-route-bounds",
         "upstream-flap",
         "upstream-slow-origin",
@@ -603,6 +605,8 @@ enum PMSim {
             return [try await VPNPACScenarios.refreshOnTransition(verbose: verbose)]
         case "pac-slow-host":
             return [try await PACRevalidationScenarios.slowHost(verbose: verbose)]
+        case "pac-late-answers":
+            return [try await PACEditScenarios.lateAnswers(verbose: verbose)]
         case "pac-expired-queue":
             return [try await PACRevalidationScenarios.expiredQueue()]
         case "pac-route-bounds":

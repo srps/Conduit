@@ -123,6 +123,28 @@ final class PACRoutingEngineTests: XCTestCase {
         XCTAssertTrue(names().contains("configured.proxy.example.com"), "a configured upstream stays a tunnel name")
     }
 
+    /// The script loaded from the old URL is still there until the next lookup, but the configuration no longer names it (#452).
+    func testAnEvaluationHeldAcrossAURLEditRoutesNoRequest() async throws {
+        var initial = ProxyConfig.testFixture()
+        initial.pacURL = "http://example.com/old.pac"
+        initial.pacRoutingEnabled = true
+        let config = NIOLockedValueBox(initial)
+        let gate = GatedPacScriptEvaluator()
+        let engine = PACRoutingEngine(
+            configProvider: { config.withLockedValue { $0 } },
+            resolver: StaticPacEvaluator(scriptEvaluator: gate), refreshInterval: 300
+        )
+        try await engine.refresh(force: true)
+
+        let held = engine.decisionFuture(for: "https://a.example.org/", host: "a.example.org", on: MultiThreadedEventLoopGroup.singleton.next())
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        config.withLockedValue { $0.pacURL = "http://example.com/new.pac" }
+        gate.release.signal()
+
+        let decision = try await held.get()
+        XCTAssertEqual(decision, .noUsableAnswer(.superseded, rejected: []))
+    }
+
     func testAnAnswerStartedBeforeTheSetWasEmptiedIsNotRecorded() async throws {
         var config = ProxyConfig.testFixture()
         config.pacURL = "http://example.com/proxy.pac"

@@ -17,6 +17,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   use for every site (#310).
 - Conduit releases HTTP response observers when each exchange ends. An
   old exchange can no longer resume reads on a reused connection (#433).
+- After you change the PAC address, requests no longer follow an answer
+  from the old one. If the old address fails while you change it, Conduit
+  goes on to load the new one instead of reporting a failure (#452).
 - The PAC evaluator skips requests that timed out while waiting in the
   queue, leaving time for current requests (#438).
 - Transparent TCP connections preserve the order of bytes sent while

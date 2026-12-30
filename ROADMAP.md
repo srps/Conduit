@@ -41,9 +41,8 @@ checks in [Owner and release checks](#owner-and-release-checks).
 
 ### Next fixes in the shared runtime [Rel, UI, Obs]
 
-1. **Network changes.** After a VPN, path or PAC change, prevent old probes
-   and lookups from restoring direct routes ([#196](https://github.com/srps/Conduit/issues/196))
-   or PAC decisions ([#452](https://github.com/srps/Conduit/issues/452)).
+1. **Network changes.** After a VPN or path change, prevent old probes
+   from restoring direct routes ([#196](https://github.com/srps/Conduit/issues/196)).
    Hold each old operation across the change and complete it last.
 2. **Settings.** Stop dismissed setup flows from saving new drafts or
    testing settings that never took effect ([#472](https://github.com/srps/Conduit/issues/472)).
