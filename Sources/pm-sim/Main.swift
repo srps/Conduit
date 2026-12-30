@@ -53,6 +53,7 @@ enum PMSim {
               strict-hint-upstream-refusal Routing: no strict-mode hint when the upstream refuses by policy (403); hint on 502
               client-hangup-after-response Routing: a client hang-up after the upstream answered is no upstream failure, hint or DIRECT retry
               connect-abandoned-before-tunnel Tunnels: a client that leaves before its CONNECT tunnel is attached leaves no upstream connection open
+              connect-abandoned-no-retry  Tunnels: a client that leaves during its CONNECT is not retried on another upstream (#310)
               memory-growth           Memory: repeated tunnels, requests and DNS lookups leave no live heap blocks behind; not in all, needs its own process
               http-response-interruption   Distinguish a clean EOF from a response cut by a VPN change, restart or stop (#432)
               upstream-exchange-failure    Routing: a failed upstream exchange is one line naming its target and the upstream it dialed
@@ -315,6 +316,7 @@ enum PMSim {
         "strict-hint-upstream-refusal",
         "client-hangup-after-response",
         "connect-abandoned-before-tunnel",
+        "connect-abandoned-no-retry",
         "http-response-interruption",
         "upstream-exchange-failure",
         "gateway-probe-blocklist",
@@ -533,6 +535,8 @@ enum PMSim {
             return [try await MemoryGrowthScenarios.run(verbose: verbose)]
         case "connect-abandoned-before-tunnel":
             return [try await AbandonedConnectScenarios.run(verbose: verbose)]
+        case "connect-abandoned-no-retry":
+            return [try await AbandonedConnectScenarios.noRetry(verbose: verbose)]
         case "http-response-interruption":
             return [try await ExchangeFailureScenarios.interruptedHTTP()]
         case "upstream-exchange-failure":

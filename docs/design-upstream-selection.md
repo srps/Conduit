@@ -1,6 +1,6 @@
 # Choosing an upstream
 
-Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md) and [0076](decisions/0076-a-silent-upstream-that-answers-others.md). The first two migration steps have landed. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md) and [0076](decisions/0076-a-silent-upstream-that-answers-others.md). The first three migration steps have landed. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
 When an upstream dies, the next request must reach a live one. At e86b6b87 it often does not, because the retry asks the dead upstream again. This document says what is wrong, what replaces it, and in what order.
 
@@ -20,7 +20,7 @@ This is the status of every problem listed in #310, and of the related ones in #
 | The first authentication step has no deadline (#280) | Present, read | One deadline from the dial on |
 | An authentication result that lands after an HTTP exchange ended still sends the request (#280) | Present, read | Migration step 7 |
 | Every CONNECT response timeout moves to the next upstream, 45 s later (#280) | Present, read | Rule 3 |
-| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy, 38dac31e (#436). Present for HTTP CONNECT, SOCKS and tunnels | Migration step 3 |
+| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy in 38dac31e (#436), and for HTTP CONNECT, SOCKS and tunnels in #580 | Migration step 3 |
 | The latency that ranks upstreams includes the download | Present, read | Latency is the time to an open tunnel or a response head |
 | The displayed active upstream can be one that no request used | Present, read | The pool is its only writer |
 | Probe slots kept by a failed dial, a long stream or a stalled 407. Failures from before a VPN reset. A replay that is not safe | Fixed: #279, #343, #430 | |
@@ -134,7 +134,7 @@ Plain HTTP gets no company, because a request that was sent may not be sent agai
 
 - **Health check (#181, #207).** One check is one request with a route, so it fails only when no upstream answers. The `switchUpstream` recovery step goes, because a check already asks them all.
 - **Tunnels (#250).** If the shared tunnel pool is split, each part gets its own standings.
-- **Client gone.** HTTP CONNECT, SOCKS and tunnels stop asking when the client leaves, as the transparent proxy does.
+- **Client gone.** HTTP CONNECT, SOCKS, tunnels and the transparent proxy stop asking when the client leaves. They pass the client's channel to `connectUpstreamTunnel`, which checks it before each CONNECT and before each retry.
 
 ## #310's invariants
 
@@ -193,7 +193,7 @@ Each step lands on its own, and the repository works after each. New events go t
 | --- | --- | --- | --- |
 | 1 | The route, for CONNECT with and without PAC, and `upstream.failover`. Done in #576 | Each upstream is asked once. The event names the one asked next | `failover-connect` |
 | 2 | An error reply to a CONNECT no longer counts as a breaker failure. Done | Repeated 403s leave the upstream closed and first. A dead upstream still opens | `blocked-site` |
-| 3 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
+| 3 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves. Done in #580 | A client that leaves stops the retries | `connect-abandoned-no-retry` |
 | 4 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
 | 5 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
 | 6 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site costs one extra tunnel. The attempts that lost are closed. A silent site does not move an upstream that answers others | `hung-upstream`, `silent-site` |

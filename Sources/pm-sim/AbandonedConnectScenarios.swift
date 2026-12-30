@@ -60,17 +60,16 @@ enum AbandonedConnectScenarios {
         var notes: [String] = []
         for (leg, port) in [("http", httpPort), ("socks5", socksPort)] {
             upstream.reset()
+            var clients: [Channel] = []
             for index in 0..<tunnels {
                 let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: port).get()
                 let host = "origin-\(index).example"
-                let request: [UInt8] = leg == "http"
-                    ? Array("CONNECT \(host):443 HTTP/1.1\r\nHost: \(host):443\r\n\r\n".utf8)
-                    : [0x05, 0x01, 0x00, 0x05, 0x01, 0x00, 0x03, UInt8(host.utf8.count)] + Array(host.utf8) + [0x01, 0xbb]
-                var buffer = client.allocator.buffer(capacity: request.count)
-                buffer.writeBytes(request)
-                try await client.writeAndFlush(buffer).get()
-                client.close(promise: nil)
+                try await client.writeAndFlush(ByteBuffer(bytes: connectRequest(leg, host: host))).get()
+                clients.append(client)
             }
+            // A client that leaves sooner has no CONNECT written for it (#310).
+            try await waitUntil { upstream.heldCount == tunnels }
+            clients.forEach { $0.close(promise: nil) }
             try await waitUntil { upstream.heldCount == tunnels && server.inboundConnectionCount == 0 }
             let held = upstream.heldCount
             let sawClientsLeave = server.inboundConnectionCount == 0
@@ -107,6 +106,103 @@ enum AbandonedConnectScenarios {
         )
     }
 
+    /// `pm-sim connect-abandoned-no-retry` (#310): the client leaves while the first of two upstreams holds its CONNECT, which that
+    /// upstream then refuses. The other upstream must not be asked, because each ask costs it a sign-in. A client that stays follows
+    /// each one that left: it does reach the other upstream, and by then a retry for the first would have arrived too.
+    @RuntimeActor
+    static func noRetry(verbose: Bool) async throws -> ScenarioResult {
+        let started = Date(), group = MultiThreadedEventLoopGroup.singleton
+        let logger = ConsoleLogSink(minLevel: verbose ? .debug : .error)
+        let upstreams = [HeldConnectUpstream(), HeldConnectUpstream()]
+        for upstream in upstreams {
+            ScenarioCleanup.register { upstream.stop() }
+            try await upstream.start(group: group)
+        }
+        var config = GenericDefaults.shared.makeConfig()
+        config.localHost = "127.0.0.1"
+        config.localPort = 0
+        config.socksEnabled = true
+        config.socksPort = 0
+        config.localPACEnabled = false
+        config.pacRoutingEnabled = false
+        config.noProxyHosts = []
+        config.forceProxyHosts = []
+        config.upstreams = upstreams.enumerated().map { index, upstream in
+            UpstreamProxy(name: "u\(index)", host: "127.0.0.1", port: upstream.port, priority: index)
+        }
+        let fixed = config
+
+        let server = LocalProxyServer(
+            logger: logger, configProvider: { fixed }, directModeProvider: { (false, .none) },
+            authenticatorProvider: { _ in MockAuthenticator() },
+            directConnectDetector: DirectConnectDetector(group: group, logger: DiscardingLogSink()),
+            pacRoutingEngine: nil, onConnectionOpened: { _ in }, onConnectionClosed: { _ in }, onRequestCompleted: { _, _ in }
+        )
+        try await server.start()
+        ScenarioCleanup.register { await server.stop() }
+
+        let pool = ConnectionPool(
+            group: group, logger: logger, configProvider: { fixed }, authenticatorProvider: { _ in MockAuthenticator() }
+        )
+        ScenarioCleanup.register { pool.closeAll() }
+        let coordinator = CONNECTCoordinator(pool: pool, authenticatorProvider: { _ in MockAuthenticator() }, logger: logger)
+        let forwarder = TunnelForwarder(
+            group: group, connectCoordinator: coordinator, connectionPool: pool, logger: logger, dnsResponderPort: 0
+        )
+        ScenarioCleanup.register { await forwarder.stop() }
+        let tunnelClients = NIOLockedValueBox(0)
+        forwarder.sessionTracker.onChange = { open in tunnelClients.withLockedValue { $0 = open } }
+        let stories = ["leaves", "stays"]
+        let tunnels = await forwarder.start(
+            tunnels: stories.map { TunnelDefinition(localPort: 0, remoteHost: "tunnel-\($0).example", remotePort: 443, proxied: true) },
+            listenHost: "127.0.0.1"
+        )
+        guard let httpPort = server.listeningPort, let socksPort = server.socksListeningPort, tunnels.boundPorts.count == 2 else {
+            throw Failure(message: "HTTP, SOCKS or tunnel listener missing")
+        }
+
+        var assertions: [ScenarioAssertion] = []
+        for (leg, ports) in [("http", [httpPort, httpPort]), ("socks5", [socksPort, socksPort]), ("tunnel", tunnels.boundPorts)] {
+            for (story, port) in zip(stories, ports) {
+                let host = "\(leg)-\(story).example"
+                func asked() -> [Int] { upstreams.map { $0.connects(to: host) } }
+                let client = try await ClientBootstrap(group: group).connect(host: "127.0.0.1", port: port).get()
+                if leg != "tunnel" { try await client.writeAndFlush(ByteBuffer(bytes: connectRequest(leg, host: host))).get() }
+                try await waitUntil { asked().reduce(0, +) == 1 }
+                assertions.append(.init("\(host): one upstream holds the CONNECT", asked().reduce(0, +) == 1))
+                if story == "leaves" {
+                    try await client.close().get()
+                    try await waitUntil { server.inboundConnectionCount == 0 && tunnelClients.withLockedValue { $0 } == 0 }
+                    assertions.append(.init("\(host): the proxy saw the client leave",
+                                            server.inboundConnectionCount == 0 && tunnelClients.withLockedValue { $0 } == 0))
+                    upstreams.forEach { $0.releaseConnects(with: HeldConnectUpstream.refusal) }
+                } else {
+                    upstreams.forEach { $0.releaseConnects(with: HeldConnectUpstream.refusal) }
+                    try await waitUntil { asked() == [1, 1] }
+                    assertions.append(.init("\(host): the other upstream is asked", asked() == [1, 1]))
+                    upstreams.forEach { $0.releaseConnects(with: HeldConnectUpstream.refusal) }
+                    client.close(promise: nil)
+                }
+            }
+            let abandoned = upstreams.map { $0.connects(to: "\(leg)-leaves.example") }
+            assertions.append(.init("\(leg): no other upstream is asked for the client that left (\(abandoned))", abandoned.reduce(0, +) == 1))
+        }
+        await forwarder.stop()
+        await server.stop()
+
+        return ScenarioResult(
+            name: "connect-abandoned-no-retry", clientCount: 6, clientsOpened: 6, clientsWithFirstByte: 0, clientsClosedEarly: 3,
+            totalBytes: 0, durationSeconds: Date().timeIntervalSince(started), aggregateMBps: 0, minBytes: 0, maxBytes: 0,
+            medianBytes: 0, assertions: assertions, notes: []
+        )
+    }
+
+    private static func connectRequest(_ leg: String, host: String) -> [UInt8] {
+        leg == "http"
+            ? Array("CONNECT \(host):443 HTTP/1.1\r\nHost: \(host):443\r\n\r\n".utf8)
+            : [0x05, 0x01, 0x00, 0x05, 0x01, 0x00, 0x03, UInt8(host.utf8.count)] + Array(host.utf8) + [0x01, 0xbb]
+    }
+
     /// Polls a condition; the deadline only keeps a regression from hanging pm-sim.
     @RuntimeActor
     private static func waitUntil(_ condition: @RuntimeActor () -> Bool) async throws {
@@ -117,15 +213,19 @@ enum AbandonedConnectScenarios {
     }
 }
 
-/// Reads each CONNECT head and holds its 200 until `releaseConnects()`.
+/// Reads each CONNECT head and holds its reply until `releaseConnects()`.
 private final class HeldConnectUpstream: @unchecked Sendable {
+    static let refusal = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+
     private var channel: Channel?
-    private let held = NIOLockedValueBox<[Channel]>([])
+    private let held = NIOLockedValueBox<[(channel: Channel, head: String)]>([])
 
     var port: Int { channel?.localAddress?.port ?? 0 }
     var heldCount: Int { held.withLockedValue { $0.count } }
     /// Connections that sent a CONNECT and are still open.
-    var openCount: Int { held.withLockedValue { $0.filter(\.isActive).count } }
+    var openCount: Int { held.withLockedValue { $0.filter { $0.channel.isActive }.count } }
+
+    func connects(to host: String) -> Int { held.withLockedValue { $0.count { $0.head.hasPrefix("CONNECT \(host):") } } }
 
     func start(group: EventLoopGroup) async throws {
         let held = self.held
@@ -143,29 +243,30 @@ private final class HeldConnectUpstream: @unchecked Sendable {
         held.withLockedValue { $0.removeAll() }
     }
 
-    func releaseConnects() {
-        for child in held.withLockedValue({ $0 }) {
-            child.writeAndFlush(child.allocator.buffer(string: "HTTP/1.1 200 Connection Established\r\n\r\n"), promise: nil)
+    /// A connection that is already answered and closed ignores the write.
+    func releaseConnects(with reply: String = "HTTP/1.1 200 Connection Established\r\n\r\n") {
+        for (child, _) in held.withLockedValue({ $0 }) {
+            child.writeAndFlush(child.allocator.buffer(string: reply), promise: nil)
         }
     }
 
     func stop() {
-        for child in held.withLockedValue({ $0 }) { child.close(promise: nil) }
+        for (child, _) in held.withLockedValue({ $0 }) { child.close(promise: nil) }
         channel?.close(promise: nil)
     }
 
     private final class HeadReader: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
-        private let held: NIOLockedValueBox<[Channel]>
+        private let held: NIOLockedValueBox<[(channel: Channel, head: String)]>
         private var text = ""
 
-        init(held: NIOLockedValueBox<[Channel]>) { self.held = held }
+        init(held: NIOLockedValueBox<[(channel: Channel, head: String)]>) { self.held = held }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             var buffer = unwrapInboundIn(data)
             guard !text.contains("\r\n\r\n") else { return }
             text += buffer.readString(length: buffer.readableBytes) ?? ""
-            if text.contains("\r\n\r\n") { held.withLockedValue { $0.append(context.channel) } }
+            if text.contains("\r\n\r\n") { held.withLockedValue { $0.append((context.channel, text)) } }
         }
     }
 }

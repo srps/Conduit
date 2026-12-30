@@ -14,8 +14,8 @@ extension Channel {
     private static var offLoopDial: String {
         """
         An upstream channel was dialed off its client's event loop.
-          fix: dial with ClientBootstrap(group: clientLoop), or pass the client's loop as `on:` to \
-        CONNECTCoordinator.connectUpstreamTunnel or ConnectionPool.makeDedicatedTunnelConnection.
+          fix: dial with ClientBootstrap(group: clientLoop), or pass the client's channel as `for:` to \
+        CONNECTCoordinator.connectUpstreamTunnel, or its loop to ConnectionPool.makeDedicatedTunnelConnection.
           why: a relay whose two channels share a loop needs no hop between its handlers and hands no buffer to another \
         thread; a missed hop between loops was the cc3a4d3 and #352 races.
           see: docs/decisions/0055-upstream-channels-on-the-client-loop.md; Sources/ProxyKernel/AGENTS.md (Event loop and connections).

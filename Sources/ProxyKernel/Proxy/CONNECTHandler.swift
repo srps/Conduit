@@ -54,26 +54,22 @@ package final class CONNECTCoordinator: @unchecked Sendable {
     /// Establish CONNECT tunnel to upstream proxy, returning the raw tunnel channel.
     /// Uses the configured ProxyAuthenticator for 407 challenge-response.
     /// Retries with the next upstream on connection failure.
-    /// `clientLoop` is the loop of the client channel the tunnel will be relayed to; every attempt dials on it, so
-    /// the relay's two channels share one loop. `nil` when no client channel exists.
-    /// A transparent client can leave during a dial or a failed handshake. Check its liveness
-    /// before writing CONNECT on a new socket and before selecting another upstream (#436).
+    /// `client` is the channel the tunnel will be relayed to, `nil` when there is none. Every attempt dials on its loop, so the
+    /// relay's two channels share one. Once it closes, no CONNECT is written and no other upstream is asked (#436, #310).
     package func connectUpstreamTunnel(
         target: String,
         authSource: String? = nil,
         proxyChain: [UpstreamProxy] = [],
-        on clientLoop: EventLoop? = nil, exchange: ProxyExchange? = nil,
-        whileNeeded: @escaping @Sendable () -> Bool = { true }
+        for client: Channel? = nil, exchange: ProxyExchange? = nil
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         // Every path that tunnels through an upstream comes through here, and `target` is written into an authenticated request.
         guard TunnelAuthority.isWritable(target) else {
             reportRejectedTarget(target)
             return pool.eventLoop.makeFailedFuture(ConnectionPoolError.malformedTunnelTarget)
         }
-        guard whileNeeded() else { return pool.eventLoop.makeFailedFuture(ConnectionPoolError.tunnelClientClosed) }
+        guard client?.isActive ?? true else { return pool.eventLoop.makeFailedFuture(ConnectionPoolError.tunnelClientClosed) }
         return attemptTunnel(
-            target: target, authSource: authSource, route: UpstreamRoute(chain: proxyChain), on: clientLoop, exchange: exchange,
-            whileNeeded: whileNeeded
+            target: target, authSource: authSource, route: UpstreamRoute(chain: proxyChain), for: client, exchange: exchange
         )
     }
 
@@ -94,20 +90,19 @@ package final class CONNECTCoordinator: @unchecked Sendable {
     /// failure is then the request's. PAC fixes the order; without a chain the pool chooses.
     private func attemptTunnel(
         target: String, authSource: String?, route: UpstreamRoute,
-        on clientLoop: EventLoop?, exchange: ProxyExchange?,
-        whileNeeded: @escaping @Sendable () -> Bool
+        for client: Channel?, exchange: ProxyExchange?
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> {
         var route = route
         guard let dial = dialTunnel(
-            target: target, authSource: authSource, route: &route, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
+            target: target, authSource: authSource, route: &route, for: client, exchange: exchange
         ) else {
-            return (clientLoop ?? pool.eventLoop).makeFailedFuture(route.failure ?? ConnectionPoolError.noUpstreamsConfigured)
+            return (client?.eventLoop ?? pool.eventLoop).makeFailedFuture(route.failure ?? ConnectionPoolError.noUpstreamsConfigured)
         }
         let loop = dial.eventLoop, asked = route
         return dial.flatMapError { [weak self] error in
             // A local refusal cannot be cured by another upstream. A 407 under None belongs to
             // the client, which would otherwise never learn that the proxy wants a sign-in.
-            guard let self, whileNeeded(),
+            guard let self, client?.isActive ?? true,
                   !ConnectionPoolError.isAuthHandshakeLimitExceeded(error),
                   !ConnectionPoolError.isVPNTransitionDuringConnect(error),
                   !ConnectionPoolError.isConnectionTrackingFull(error),
@@ -115,7 +110,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
             var route = asked
             route.failure = error
             return self.attemptTunnel(
-                target: target, authSource: authSource, route: route, on: clientLoop, exchange: exchange, whileNeeded: whileNeeded
+                target: target, authSource: authSource, route: route, for: client, exchange: exchange
             )
         }
     }
@@ -124,12 +119,11 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         target: String,
         authSource: String?,
         route: inout UpstreamRoute,
-        on clientLoop: EventLoop?, exchange: ProxyExchange?,
-        whileNeeded: @escaping @Sendable () -> Bool
+        for client: Channel?, exchange: ProxyExchange?
     ) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)>? {
         let pool = self.pool
-        return pool.makeDedicatedTunnelConnection(on: &route, target: target, clientLoop: clientLoop, exchange: exchange) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
-            let clientClosed = !whileNeeded()
+        return pool.makeDedicatedTunnelConnection(on: &route, target: target, clientLoop: client?.eventLoop, exchange: exchange) { [weak self] (connection: PooledUpstreamConnection) -> EventLoopFuture<(channel: Channel, endpoint: String, authMethod: String?)> in
+            let clientClosed = client?.isActive == false
             guard let self, !clientClosed else {
                 let error = pool.abandonDedicatedTunnel(connection, target: target, clientClosed: clientClosed)
                 return connection.channel.eventLoop.makeFailedFuture(error)
@@ -198,7 +192,7 @@ package final class CONNECTCoordinator: @unchecked Sendable {
         let pool = self.pool
         let authSource = clientContext.remoteAddress?.ipAddress
         return connectUpstreamTunnel(
-            target: requestHead.uri, authSource: authSource, proxyChain: proxyChain, on: clientEL, exchange: exchange
+            target: requestHead.uri, authSource: authSource, proxyChain: proxyChain, for: ctx.channel, exchange: exchange
         )
             .hop(to: clientEL)
             .flatMap { [weak self] (upstreamChannel, endpoint, authMethod) in

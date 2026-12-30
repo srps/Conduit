@@ -63,6 +63,8 @@ The first migration step landed in #576. [`UpstreamRoute`](../../Sources/ProxyKe
 
 An error reply to a CONNECT no longer counts against the upstream, in [`ConnectionPool`](../../Sources/ProxyKernel/Proxy/ConnectionPool.swift). The [`blocked-site`](../../Sources/pm-sim/ConnectFailoverScenarios.swift) scenario covers it, and a [unit test](../../Tests/ConduitTests/HalfOpenProbeLeaseTests.swift) covers the half-open breaker.
 
+A request also stops asking once its client has left (#580). The [`connect-abandoned-no-retry`](../../Sources/pm-sim/AbandonedConnectScenarios.swift) scenario covers HTTP CONNECT, SOCKS and tunnels.
+
 Does not prove: the 30 seconds, and rules 2 and 3. The circuit breaker is still there.
 
 ## Open questions

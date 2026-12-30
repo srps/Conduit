@@ -697,7 +697,7 @@ private final class ProxiedTunnelClientHandler: ChannelInboundHandler, @unchecke
         // Hop the CONNECT result to the client channel's event loop — every
         // piece of handler state is owned by it. Same shape as
         // DirectTunnelClientHandler so the two flows read identically.
-        connectCoordinator.connectUpstreamTunnel(target: target, on: context.eventLoop)
+        connectCoordinator.connectUpstreamTunnel(target: target, for: clientChannel)
             .hop(to: context.eventLoop)
             .whenComplete { [self] result in
                 handleConnectResult(result, clientChannel: clientChannel)
@@ -734,6 +734,9 @@ private final class ProxiedTunnelClientHandler: ChannelInboundHandler, @unchecke
                 }
 
         case .failure(let error):
+            if clientGone {
+                return logger.log(.info, "Proxied tunnel \(label): abandoned by the client before setup completed: \(error.displayDescription)", category: .tunnel)
+            }
             logger.log(
                 .error,
                 "Proxied tunnel \(label): CONNECT failed — \(error.displayDescription)",
