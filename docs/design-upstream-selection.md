@@ -1,6 +1,6 @@
 # Choosing an upstream
 
-Status: proposed, for #310. #576 has the first step, and nothing else is implemented. [Decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md) is not accepted yet. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md). The first migration step has landed (#576). The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
 When an upstream dies, the next request must reach a live one. At e86b6b87 it often does not, because the retry asks the dead upstream again. This document says what is wrong, what replaces it, and in what order.
 
@@ -14,13 +14,14 @@ This is the status of every problem listed in #310, and of the related ones in #
 | Plain HTTP without PAC never fails over: with one dead upstream of two, a GET got a 502 | Present, seen | The route |
 | Dials that this Mac refuses count against the upstream | Present, seen (`EADDRNOTAVAIL`) | Rule 1: stepping back stops nothing |
 | An outcome from an edited endpoint credits or charges the new one | Present, seen. Fixed for silences, 64576f11 | Entries are keyed by address |
+| An error reply to a CONNECT counts as a failure, so opening a blocked site can take a healthy upstream out of use | Present, read (`recordExchangeError`) | Rule 1: an error reply is an answer |
 | The breaker's backoff is wall-clock time | Present, read | A monotonic clock |
 | Any failure reopens a half-open breaker, not only the probe's | Present, read | There is no half-open state |
 | The first authentication step has no deadline (#280) | Present, read | One deadline from the dial on |
-| An authentication result that lands after an HTTP exchange ended still sends the request (#280) | Present, read | Migration step 6 |
+| An authentication result that lands after an HTTP exchange ended still sends the request (#280) | Present, read | Migration step 7 |
 | Every CONNECT response timeout moves to the next upstream, 45 s later (#280) | Present, read | Rule 3 |
-| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy, 38dac31e (#436). Present for HTTP CONNECT, SOCKS and tunnels | Migration step 2 |
-| The latency that ranks upstreams includes the download | Present, read | Latency is the time to an answer |
+| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy, 38dac31e (#436). Present for HTTP CONNECT, SOCKS and tunnels | Migration step 3 |
+| The latency that ranks upstreams includes the download | Present, read | Latency is the time to an open tunnel or a response head |
 | The displayed active upstream can be one that no request used | Present, read | The pool is its only writer |
 | Probe slots kept by a failed dial, a long stream or a stalled 407. Failures from before a VPN reset. A replay that is not safe | Fixed: #279, #343, #430 | |
 
@@ -53,10 +54,11 @@ package struct UpstreamEndpoint: Hashable, Sendable { let host: String; let port
 /// No lock, no NIO, and the clock is passed in. ConnectionPool keeps it under its lock.
 package struct UpstreamStandings: Sendable {
     private var steppedBack: [UpstreamEndpoint: ContinuousClock.Instant]   // until when
-    private var latency: [UpstreamEndpoint: Double]                        // average time to an answer
+    private var latency: [UpstreamEndpoint: Double]                        // average time to open a tunnel or get a response
 
     mutating func next(on route: inout UpstreamRoute, now: ContinuousClock.Instant) -> UpstreamProxy?
-    mutating func answered(_ endpoint: UpstreamEndpoint, after: Duration)
+    mutating func served(_ endpoint: UpstreamEndpoint, after: Duration)
+    mutating func repliedError(_ endpoint: UpstreamEndpoint)                // takes no time, so it cannot change the ranking
     mutating func gaveNoAnswer(_ endpoint: UpstreamEndpoint, now: ContinuousClock.Instant)
 }
 ```
@@ -80,15 +82,18 @@ Taking one that is due puts it at the back for another 30 seconds (rule 2). Othe
 | Outcome | This upstream | This request |
 | --- | --- | --- |
 | Tunnel open, or a response to plain HTTP with any status | Front | Served |
-| Error reply to a CONNECT | Front. [Open question 1](decisions/0075-how-a-request-chooses-its-upstream.md#open-questions) | Next upstream |
+| Error reply to a CONNECT | Front. Its latency does not change | Next upstream |
 | The dial failed, for any reason, here or there | Back | Next upstream |
 | Closed or reset before a reply, or a reply that does not parse | Back | Next upstream, if the request may be repeated |
 | Silent while another upstream opened the tunnel | Back | Served by the other |
 | Response timeout, and no other upstream did better | No change | A CONNECT asks the next upstream. HTTP fails |
+| The upstream refuses the sign-in | [Open question 2](decisions/0075-how-a-request-chooses-its-upstream.md#open-questions) | As today |
 | No credentials for this upstream, or a 407 with Authentication set to None | No change | As today |
 | Client left, VPN sweep, or a local limit | No change | Ends |
 
 "May be repeated" is #430's rule, unchanged. A CONNECT may. A request that was never sent may. One that was sent may only if its method is idempotent.
+
+An error reply never counts against an upstream, and never for it in the ranking. A 403 for a blocked site often comes back faster than a tunnel opens. If its time counted, opening a blocked site would pull other requests towards the upstream that blocks it.
 
 A dial that this Mac refuses steps the upstream back like any other. If the network is down, all of them step back together, the order stays as it was, and each request still asks them all. That is why no list of local errors is needed.
 
@@ -147,14 +152,13 @@ The model also has `NotReplayed` (#430), `NothingAfterEnd` (#280), `CompanyInSil
 | --- | --- | --- | --- |
 | `outcomes-scored` | 2 upstreams, 2 requests, every behaviour and request kind, 1 change of behaviour | 1,129,076 | 24 |
 | `outcomes-pac` | The same in PAC order | 912,723 | 24 |
-| `errors-beaten` | The same as the first, with the other answer to open question 1 | 1,129,060 | 24 |
 | `three-upstreams` | 3 upstreams, 1 request, scored and PAC, 1 change | 3,176,475 | 19 |
 | `three-upstreams-shared` | 3 upstreams, 2 CONNECTs, alive or hung | 14,783,976 | 33 |
 | `identity` | 2 upstreams, 2 CONNECTs, 2 edits | 11,024,932 | 25 |
 | `return` | 1 upstream, 3 requests, 2 changes | 153,333 | 21 |
 | `progress` | As `outcomes-scored`, with the two properties that something ends | 1,129,076 | 24 |
 
-Each of the 19 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
+Each of the 20 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
 
 ```sh
 python3 formal/upstream-selection/check.py --mutants                 # tlx, about a minute
@@ -172,7 +176,8 @@ What it does not show:
 
 - Plain HTTP alone never learns that an upstream is hung. Each request that chooses it waits for the timeout. CONNECT traffic on the same pool steps it back within seconds.
 - The 5 seconds are a guess, because there were no logs to measure. Too short costs extra sign-ins for slow sites. Too long costs waiting when an upstream hangs.
-- An upstream that answers with errors at once, because its own link is down, keeps its place under rule 1. Open question 1 is about this.
+- An upstream that answers with errors at once, because its own link is down, keeps its place. Each request that starts there pays one extra round trip. Counting such replies would also count blocked sites, which the owner ruled out.
+- A site blocked by a closed connection or by silence looks like a failure, and steps the upstream back for 30 seconds.
 
 ## Migration
 
@@ -180,13 +185,14 @@ Each step lands on its own, and the repository works after each. New events go t
 
 | # | Change | Tests | pm-sim scenario |
 | --- | --- | --- | --- |
-| 1 | The route, for CONNECT with and without PAC, and `upstream.failover`. In #576 | Each upstream is asked once. The event names the one asked next | `failover-connect` |
-| 2 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
-| 3 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
-| 4 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
-| 5 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site blames nobody. The attempts that lost are closed | `hung-upstream` |
-| 6 | The deadline from the dial on, and no request sent after its exchange ended (#280) | A provider that never answers. A result after the deadline sends nothing | `auth-first-step-hangs` |
-| 7 | The health check uses a route. `switchToNextUpstream` and its recovery step go. The pool is the only writer of the active upstream | A check passes when one of two upstreams answers | `failover`, without the switch call |
-| 8 | The model joins the drift check, as `formal/vpn-detection` has | `scripts/check-model-drift.py` | |
+| 1 | The route, for CONNECT with and without PAC, and `upstream.failover`. Done in #576 | Each upstream is asked once. The event names the one asked next | `failover-connect` |
+| 2 | An error reply to a CONNECT no longer counts as a breaker failure | Repeated 403s leave the upstream closed and first. A dead upstream still opens | `blocked-site` |
+| 3 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
+| 4 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
+| 5 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
+| 6 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site costs one extra tunnel. The attempts that lost are closed | `hung-upstream` |
+| 7 | The deadline from the dial on, and no request sent after its exchange ended (#280) | A provider that never answers. A result after the deadline sends nothing | `auth-first-step-hangs` |
+| 8 | The health check uses a route. `switchToNextUpstream` and its recovery step go. The pool is the only writer of the active upstream | A check passes when one of two upstreams answers | `failover`, without the switch call |
+| 9 | The model joins the drift check, as `formal/vpn-detection` has | `scripts/check-model-drift.py` | |
 
-Step 4 removes more code than it adds, and is the largest.
+Step 5 removes more code than it adds, and is the largest.

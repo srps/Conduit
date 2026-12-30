@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model-check the upstream selection design proposed for #310 (docs/design-upstream-selection.md).
+"""Model-check the upstream selection design for #310 (docs/design-upstream-selection.md).
 
     python3 formal/upstream-selection/check.py                    # today's bug, then the design
     python3 formal/upstream-selection/check.py --mutants          # also show each property catching its bug
@@ -8,7 +8,8 @@
     python3 formal/upstream-selection/check.py --jobs 3 --workers 2   # searches at once, workers in each
 
 UpstreamSelectionToday.tla is the chooser at e86b6b87. Its three checks must FAIL: they reproduce the
-bug. UpstreamSelection.tla is the design, which no code implements yet, so nothing here runs in CI.
+bug. UpstreamSelection.tla is the design. Most of it is not built
+yet, so nothing here runs in CI.
 
 The engines, their pins and how their output is read are formal/vpn-detection/check.py's. Output
 lands in formal/upstream-selection/.out/<check>/.
@@ -34,13 +35,11 @@ PROGRESS = ["RequestEnds", "BackEnds"]
 shared.TEMPORAL.update(PROGRESS)
 
 BASE = dict(N=2, R=2, Kinds='{"connect", "post"}', Routes='{"scored"}',
-            Modes='{"alive", "refusing", "resets", "error", "hung"}', ErrorRule='"answer"', MaxModeChanges=1, MaxEdits=0)
+            Modes='{"alive", "refusing", "resets", "error", "hung"}', MaxModeChanges=1, MaxEdits=0)
 CHECKS = {  # name -> (bounds, properties)
     # Every outcome and request kind on two upstreams, with one of them changing under way.
     "outcomes-scored": (BASE, []),
     "outcomes-pac": (dict(BASE, Routes='{"fixed"}'), []),
-    # The other answer to the open question about error replies keeps every property.
-    "errors-beaten": (dict(BASE, ErrorRule='"beaten"'), []),
     # Three upstreams, so three attempts can run at once and a retry has a choice.
     "three-upstreams": (dict(BASE, N=3, R=1, Routes='{"scored", "fixed"}'), []),
     "three-upstreams-shared": (dict(BASE, N=3, Kinds='{"connect"}', Modes='{"alive", "hung"}',
@@ -92,7 +91,10 @@ MUTANTS = [  # (name, what the code would do, edits, property, check whose bound
        '    /\\ req\' = Ended(r, u, req[r].kind = "connect")\n    /\\ standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]\n'
        '    /\\ UNCHANGED <<path, endpoint, changes, edits>>')], "action:BlamedForCause", "outcomes-scored"),
     ("winner-blames-all", "every attempt that lost steps back, the one just started included",
-     [("Beaten(r, u) == (req[r].quiet \\ {u})", "Beaten(r, u) == (Running(req[r]) \\ {u})")],
+     [("Beaten(r, u) == req[r].quiet \\ {u}", "Beaten(r, u) == Running(req[r]) \\ {u}")],
+     "action:BlamedForCause", "outcomes-scored"),
+    ("error-blames", "an error reply steps the upstream back, so a blocked site moves traffic off it: today's bug",
+     [('standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "front"]', 'standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]')],
      "action:BlamedForCause", "outcomes-scored"),
     ("old-address-blames", "a failure on the address before an edit steps the new one back: today's bug",
      [("/\\ standing' = [standing EXCEPT ![u][req[r].ep[u]] = \"back\"]\n    /\\ req' = Ended",

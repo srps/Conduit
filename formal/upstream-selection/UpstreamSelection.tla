@@ -1,6 +1,6 @@
 ----------------------- MODULE UpstreamSelection -----------------------
 (***************************************************************************)
-(* The upstream selection and retry design proposed for #310, in           *)
+(* The upstream selection and retry design for #310, in                    *)
 (* docs/design-upstream-selection.md. It describes the design, not code    *)
 (* that exists; UpstreamSelectionToday.tla has the chooser it replaces.    *)
 (*                                                                         *)
@@ -23,8 +23,6 @@ CONSTANTS N,               \* upstreams, in configured (and PAC) order
           Kinds,           \* "connect": may be asked twice. "post": may not be once sent (#430)
           Routes,          \* "scored" (automatic) or "fixed" (PAC order)
           Modes,           \* what an address can do, see `path`
-          ErrorRule,       \* what an error reply says: "answer" (nothing against the upstream), or "beaten"
-                           \* (it steps back if another upstream then opens the same tunnel)
           MaxModeChanges, MaxEdits
 
 Upstreams == 1..N
@@ -130,8 +128,9 @@ GivesNoAnswer(r, u) ==
     /\ req' = Ended(r, u, req[r].kind = "connect" \/ req[r].run[u] = "dialing")
     /\ UNCHANGED <<path, endpoint, changes, edits>>
 
-(* The attempts another upstream beat to it: silent all this while, or refused with an error. *)
-Beaten(r, u) == (req[r].quiet \ {u}) \cup (IF ErrorRule = "beaten" THEN req[r].errors ELSE {})
+(* The attempts another upstream beat to it: silent all this while. One that replied with an error is not
+   among them: a blocked site says nothing about the upstream that blocks it. *)
+Beaten(r, u) == req[r].quiet \ {u}
 
 (* What a request keeps once it is served or its client left: no property reads more. *)
 Over(result, u) == [Idle EXCEPT !.st = "done", !.result = result, !.by = u]
@@ -150,8 +149,7 @@ Serves(r, u) ==
 RepliesError(r, u) ==
     /\ req[r].run[u] = "asked" /\ Doing(r, u) = "error" /\ req[r].kind = "connect"
     /\ standing' = [standing EXCEPT ![u][req[r].ep[u]] = "front"]
-    \* `ep` stays, for Beaten.
-    /\ req' = [req EXCEPT ![r].run[u] = "off", ![r].quiet = @ \ {u}, ![r].errors = @ \cup {u}]
+    /\ req' = [req EXCEPT ![r].run[u] = "off", ![r].quiet = @ \ {u}, ![r].ep[u] = 0, ![r].errors = @ \cup {u}]
     /\ UNCHANGED <<path, endpoint, changes, edits>>
 
 (* Nothing for a few seconds, from the dial on. A slow answer looks the same as none. *)
@@ -247,14 +245,12 @@ On(r, u, e) == req[r].run[u] # "off" /\ req[r].ep[u] = e
 StepsBack(u, e) == standing[u][e] # "back" /\ standing'[u][e] = "back"
 
 (* An address steps back only when it gave no answer, when another upstream served a request it was
-   asked first and left waiting (or refused, under "beaten"), or when it is given its one try. *)
+   asked first and left waiting, or when it is given its one try. *)
 BlamedForCause == [][\A u \in Upstreams, e \in Endpoints : StepsBack(u, e) =>
     \E r \in Requests :
        \/ Took(r, u) /\ standing[u][e] = "due" /\ endpoint[u] = e
        \/ On(r, u, e) /\ req'[r].run[u] = "off" /\ path[u][e] \in {"refusing", "resets"}
-       \/ On(r, u, e) /\ u \in req[r].quiet /\ req'[r].result = "served" /\ req'[r].by # u
-       \/ /\ ErrorRule = "beaten" /\ u \in req[r].errors /\ req[r].ep[u] = e
-          /\ req'[r].result = "served" /\ req'[r].by # u]_vars
+       \/ On(r, u, e) /\ u \in req[r].quiet /\ req'[r].result = "served" /\ req'[r].by # u]_vars
 
 (* Only an answer from this address puts it in front. *)
 FrontByAnswer == [][\A u \in Upstreams, e \in Endpoints :
