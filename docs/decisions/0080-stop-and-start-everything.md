@@ -26,6 +26,8 @@ Three separate Stops also have no common result. A client that lost its connecti
 7. No client can end the daemon through its socket. A Quit is refused there. macOS ends the daemon.
 8. The daemon serves traffic even when its socket cannot open. It reports each cause once and tries again until the socket opens.
 
+9. A daemon that starts the runtime when it launches admits that Start before its socket opens. Every command of a client is therefore newer and wins. A Stop during the launch leaves the daemon running and stopped.
+
 ## Alternatives
 
 - **`pmctl stop` turns everything off for good.** A stop for five minutes would then cost the user their DNS setting.
@@ -56,7 +58,7 @@ The design is disproved if a client can need the whole Stop and be refused it fo
 - [`RuntimeAliasTable`](../../Sources/ConduitControl/RuntimeAliasTable.swift) gives the Stop its place, and [`RuntimeServiceAdmissionTests`](../../Tests/ConduitTests/RuntimeServiceAdmissionTests.swift) fill every other one first (item 6).
 - [`RuntimeControlSocket`](../../Sources/ConduitRuntime/RuntimeControlSocket.swift) opens the daemon's socket (item 8).
 - [`pm-sim daemon-control`](../../Sources/pm-sim/DaemonControlScenario.swift) runs a host that manages the system DNS and proxy of a fake Mac, controlled through its actual socket. It covers each invariant above but the last.
-- [`test-daemon-control.py`](../../scripts/test-daemon-control.py) runs the two built programs. It kills the daemon at random points during commands and starts it again, cuts the connection right after a Stop, fills the queue of waiting clients, sends 32 commands at once, and compares the settings files and the Mac's settings before and after.
+- [`test-daemon-control.py`](../../scripts/test-daemon-control.py) runs the two built programs. It kills the daemon at random points during commands and starts it again, cuts the connection right after a Stop, fills the queue of waiting clients, stops the daemon while it starts, sends 32 commands at once, and compares the settings files and the Mac's settings before and after.
 - [`signin-lab`](../../scripts/signin-lab/lab.py) stops and starts a daemon that launchd runs, also after a crash.
 
 Does not prove: that a real Mac gets its own DNS servers back after a Stop. Every run above uses a fake Mac or has the macOS settings off.

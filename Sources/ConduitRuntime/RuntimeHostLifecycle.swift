@@ -352,6 +352,7 @@ extension RuntimeHost {
         switch workflow.admitStart(actions, expecting: revisions, requestID: requestID) {
         case .success(let ticket):
             pendingAdmissions += 1
+            admittedCommands += 1
             // Any admission makes a pending settle stale, whether or not it has reached a lane yet.
             stoppedEffectsJoin?.finish(.superseded)
             return .success(RuntimeAdmittedStart(ticket: ticket, actions: actions, operation: operation, restartsProxy: restartsProxy))
@@ -988,6 +989,7 @@ extension RuntimeHost {
     ) -> RuntimeAdmittedStop {
         precondition(reason != .processQuit, "the process quit is `shutdown`")
         pendingAdmissions += 1
+        admittedCommands += 1
         let revision = workflow.admitStop(modules, reason: reason)
         stoppedEffectsJoin?.finish(.superseded)
         let dnsStop = reason == .session && modules.contains(.dns) && !workflow.isTerminal ? workflow.pendingDNSStop : nil
@@ -1123,6 +1125,35 @@ extension RuntimeHost {
             restartsProxy: false
         )
     }
+
+    /// The start a daemon makes for itself when it launches (decision 0080). It is admitted before `socket` opens, so every command of a
+    /// client is newer and decides what runs. Returns once this start is done or a newer command took its place, and throws only when the
+    /// runtime could not start: the daemon ends then, and launchd tries again.
+    package func startAtLaunch(opening socket: RuntimeControlSocket?) async throws {
+        var unopened = socket
+        // A reload during the start replaces the settings it read, which ends it with nobody else starting the runtime.
+        for attempt in 1...Self.launchStartAttempts {
+            let admission = admitModuleStart(
+                Self.wholeRuntimeStart, expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .runtimeStart,
+                restartsProxy: false
+            )
+            let admitted = admittedCommands
+            unopened?.open()
+            unopened = nil
+            do {
+                _ = try await runAdmittedStart(try admission.get())
+                return
+            } catch {
+                if workflow.isTerminal || admittedCommands != admitted {
+                    logger.log(.notice, "A newer command decides what runs, not the start at launch: \(error.localizedDescription)", category: .general)
+                    return
+                }
+                guard error as? RuntimeStartRefusal == .superseded, attempt < Self.launchStartAttempts else { throw error }
+            }
+        }
+    }
+
+    private static let launchStartAttempts = 3
 
     /// Everything the saved settings turn on: DNS starts only as they say, and is not enabled by it.
     static let wholeRuntimeStart = PrivateModuleSlots<RuntimeModuleAction>(proxy: .start, dns: .configuredStart, tunnels: .start)

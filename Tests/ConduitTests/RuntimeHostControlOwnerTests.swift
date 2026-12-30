@@ -2331,6 +2331,22 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertTrue(composed.host.controlAdmissions.isEmpty)
     }
 
+    /// The daemon's own start (decision 0080). A Stop that arrives while it runs is newer and wins, and the daemon must not end for it:
+    /// `pmctl stop` leaves a daemon that answers, and launchd would start everything again after a failure exit.
+    @RuntimeActor func testAStopDuringTheStartAtLaunchWinsAndIsNoFailure() async throws {
+        let host = try await compose().host
+        let launch = Task { @RuntimeActor in try await host.startAtLaunch(opening: nil) }
+        while host.admittedCommands == 0 { await Task.yield() }
+        XCTAssertFalse(host.runtimeState().proxyIsUp, "the start is still under way")
+
+        _ = await host.runAdmittedStop(host.admitModuleStop(Set(ControlModule.allCases), reason: .facade))
+        try await launch.value
+        XCTAssertFalse(host.runtimeState().proxyIsUp)
+        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .stopped)
+        XCTAssertFalse(host.workflow.isTerminal, "the daemon goes on")
+        XCTAssertEqual(host.admittedCommands, 2, "the start is not tried again after a newer command")
+    }
+
     /// A Quit ends the process, and launchd restarts only a daemon that crashed. One sent over a socket would leave nothing to start again.
     @RuntimeActor func testAHostServedOverASocketRefusesAQuit() async throws {
         let composed = try await compose()

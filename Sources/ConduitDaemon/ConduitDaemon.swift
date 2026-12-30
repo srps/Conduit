@@ -135,31 +135,7 @@ enum ConduitDaemon {
             exit(1)
         }
 
-        // Before the first start, so `pmctl status` answers while it runs.
-        if !args.contains("--exit-after-ready") {
-            do {
-                let socket = try await RuntimeControlSocket(
-                    host: host, path: ControlSocket.path(in: session.environment.configDirectory), profile: .inProcessApp()
-                )
-                controlSocket = socket
-                await socket.open()
-            } catch {
-                logger.log(.error, "The control service could not be composed: \(error.localizedDescription)", category: .system)
-                logger.flush()
-                exit(1)
-            }
-        }
-
-        if args.contains("--start-runtime") {
-            do {
-                try await host.startRuntime()
-            } catch {
-                logger.log(.error, "Daemon runtime start failed: \(error.localizedDescription)", category: .general)
-                await host.flushEvents()
-                await leave(1, logger: logger)
-            }
-        }
-
+        // Before anything changes this Mac's settings: a signal that ends the process at once would leave them changed.
         for (sig, name) in [(SIGINT, "SIGINT"), (SIGTERM, "SIGTERM")] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -171,6 +147,32 @@ enum ConduitDaemon {
             }
             source.resume()
             retainedSources.append(source)
+        }
+
+        if !args.contains("--exit-after-ready") {
+            do {
+                let socket = try await RuntimeControlSocket(
+                    host: host, path: ControlSocket.path(in: session.environment.configDirectory), profile: .inProcessApp()
+                )
+                controlSocket = socket
+            } catch {
+                logger.log(.error, "The control service could not be composed: \(error.localizedDescription)", category: .system)
+                logger.flush()
+                exit(1)
+            }
+        }
+
+        if args.contains("--start-runtime") {
+            do {
+                // The socket opens while it starts, so `pmctl status` answers.
+                try await host.startAtLaunch(opening: controlSocket)
+            } catch {
+                logger.log(.error, "Daemon runtime start failed: \(error.localizedDescription)", category: .general)
+                await host.flushEvents()
+                await leave(1, logger: logger)
+            }
+        } else {
+            await controlSocket?.open()
         }
 
         // Joins launch recovery before it publishes anything; see `markReady`.

@@ -69,6 +69,8 @@ package final class RuntimeHost {
     /// Start, Stop and reload calls begun and not yet finished. A settle reads it, so a call that has not yet reached the lane or the
     /// workflow, still waiting for launch recovery, is seen.
     var pendingAdmissions = 0
+    /// Starts and Stops admitted so far. The workflow's generation also moves when a Start fails, so it cannot say that a newer command came.
+    var admittedCommands = 0
     let environment: RuntimeEnvironment
     let logger: any LogSink
     let eventWriter: RuntimeEventFileWriter

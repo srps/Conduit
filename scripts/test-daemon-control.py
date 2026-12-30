@@ -257,6 +257,55 @@ def check_death_during_stop(work, origin):
     daemon.end()
 
 
+def check_stop_during_launch(work, origin):
+    """The daemon's own start runs behind its open socket, so a stop can come before it is done. launchd starts a daemon that exits
+    again, with everything on, so it must stay up and stay stopped."""
+    print('A stop while the daemon starts')
+    daemon = Daemon(work, 'g')
+    exited, undone, refused = [], [], []
+    for attempt in range(12):
+        with (daemon.state / 'daemon.log').open('a') as log:
+            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+        until(lambda: (daemon.state / 'control.sock').exists())
+        time.sleep(attempt * 0.004)
+        answer = daemon.pmctl('stop')
+        if answer.returncode:
+            refused.append(answer.stderr.strip())
+        time.sleep(0.3)
+        if daemon.process.poll() is not None:
+            exited.append(daemon.process.returncode)
+        elif daemon.states() != ('stopped', 'stopped'):
+            undone.append(daemon.states())
+        daemon.end()
+    report('pmctl stop succeeds', not refused, ' | '.join(refused[:2]))
+    report('the daemon stays up', not exited, f'exited {len(exited)} of 12 times')
+    report('and stays stopped', not undone, undone[:2])
+    # launchd ends a daemon with SIGTERM, also one that has only begun.
+    ends = []
+    for attempt in range(8):
+        with (daemon.state / 'daemon.log').open('a') as log:
+            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+        until(lambda: (daemon.state / 'control.sock').exists())
+        time.sleep(attempt * 0.003)
+        ends.append((daemon.end(), (daemon.state / 'control.sock').exists()))
+    report('SIGTERM during the start ends it cleanly', all(end == (0, False) for end in ends), ends)
+
+
+def check_failed_launch(work, origin):
+    """A start nobody stopped and that cannot happen is a failure: launchd starts the daemon again only after a failure exit."""
+    print('A start that cannot happen')
+    with socket.create_server(('127.0.0.1', 0)) as holder:
+        daemon = Daemon(work, 'h', localPort=holder.getsockname()[1])
+        with (daemon.state / 'daemon.log').open('a') as log:
+            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+        try:
+            code = daemon.process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            code = 'still running after 30 s'
+    report('ends the daemon with a failure', code == 1, code)
+    report('and removes its socket', not (daemon.state / 'control.sock').exists())
+
+
 def check_blocked_socket(work, origin):
     print('Something else in the socket\'s place')
     daemon = Daemon(work, 'c')
@@ -340,7 +389,7 @@ def main():
 
     Daemon.__init__ = tracked
     try:
-        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_blocked_socket, check_full_queue, check_many_at_once):
+        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_stop_during_launch, check_failed_launch, check_blocked_socket, check_full_queue, check_many_at_once):
             check(work, origin)
     finally:
         for daemon in running:
