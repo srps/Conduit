@@ -45,7 +45,7 @@ final class RuntimeActorPlacementTests: XCTestCase {
         let control = try makeFramedRuntimeClient(
             transport: composition.transport, limits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
         )
-        return Composed(harness: harness, control: control, editor: PrivateEditorClient(transport: composition.transport))
+        return Composed(harness: harness, control: control, editor: PrivateEditorClient(transport: composition.privateTransport))
     }
 
     private func deadline() -> RuntimeDeadline { .after(.seconds(30), from: .now) }

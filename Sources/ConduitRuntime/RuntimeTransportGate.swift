@@ -192,9 +192,9 @@ enum RuntimeWaitOutcome: Sendable {
     /// A subscription opened. A nil subscriber means the open was refused, and `first` is the refusal frame.
     case opened(subscriber: Int?, first: Data)
     case failed(ControlRuntimeTransportFailure)
-    /// A private exchange's owner turn: copy-on-write values or an admission. The caller maps and encodes it off the owner, so no
-    /// private reply bytes exist inside the round.
-    case privateTurn(RuntimePrivateTurn)
+    /// A private exchange's owner turn ran, or its budget ended first. The exchange holds the turn's value itself, so no private value
+    /// or reply byte passes through the wait.
+    case privateTurn
 }
 
 /// The phase of one wait. It is read and changed only under the gate's lock.

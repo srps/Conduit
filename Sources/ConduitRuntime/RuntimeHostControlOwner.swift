@@ -571,7 +571,7 @@ extension RuntimeHost {
         do {
             clients = RuntimeInMemoryClients(
                 control: try makeFramedRuntimeClient(transport: composition.transport, limits: clientFrameLimits, wireBudgetCap: wireBudgetCap),
-                editor: PrivateEditorClient(transport: composition.transport)
+                editor: PrivateEditorClient(transport: composition.privateTransport)
             )
         } catch {
             // No client holds the composition, so the host is left with none: every connection the composition made is undone.
@@ -613,8 +613,8 @@ package struct RuntimeInMemoryClients: Sendable {
 struct RuntimeControlComposition {
     let service: RuntimeServiceCore
     let transport: RuntimeInMemoryTransport
-    /// The composition's one private custody, shared by every transport it builds (decisions 0021 and 0034).
-    let privateCustody: RuntimePrivateCustody
+    /// The composition's one private channel, with its one private custody (decisions 0021 and 0034).
+    let privateTransport: RuntimePrivateTransport
 
     init(
         host: RuntimeHost,
@@ -631,12 +631,8 @@ struct RuntimeControlComposition {
             makeOperationID: { ControlOperationID(rawValue: UUID()) }
         )
         self.service = service
-        let custody = RuntimePrivateCustody(limits: limits)
-        privateCustody = custody
-        transport = RuntimeInMemoryTransport(
-            core: service, limits: limits, timing: timing, scheduling: scheduling,
-            privateChannel: RuntimePrivateChannel(custody: custody, owner: host)
-        )
+        transport = RuntimeInMemoryTransport(core: service, limits: limits, timing: timing, scheduling: scheduling)
+        privateTransport = RuntimePrivateTransport(ordinary: transport, custody: RuntimePrivateCustody(limits: limits), owner: host)
         // The host's whole observation is bound here, together, for every composition (decision 0014): its safe state, every event it
         // records, beside its file writer, and the quit's end, which ends every stream after what was published. Weak throughout: the
         // service holds the host as its owner, so the host must not keep the service alive.

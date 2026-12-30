@@ -284,20 +284,23 @@ struct RuntimePrivateRound: Sendable {
         guard reservation.beginWait() else { throw ControlRuntimeTransportFailure.notSent(.invalidReply) }
         let budgetEnds = arrival.advanced(by: .milliseconds(budget.rawValue))
         let bounded = budgetEnds < caller.instant
-        let answered = NIOLockedValueBox(false)
+        let answered = NIOLockedValueBox<RuntimePrivateTurn?>(nil)
         let outcome = await transport.wait(
             on: reservation.ticket,
             deadline: bounded ? RuntimeDeadline(instant: budgetEnds) : caller,
-            boundRefusal: bounded ? .privateTurn(refusal) : nil
+            boundRefusal: bounded ? .privateTurn : nil
         ) { _ in
-            answered.withLockedValue { $0 = true }
-            return .privateTurn(body())
+            let turn = body()
+            answered.withLockedValue { $0 = turn }
+            return .privateTurn
         }
         switch outcome {
-        case .privateTurn(let turn):
+        case .privateTurn:
+            // A refusal made before any claim waits for nothing.
+            guard let turn = answered.withLockedValue({ $0 }) else { return refusal }
             // A round that answered is ending its hop and has cancelled its timer: the slot is free once the client scope ends, so the
-            // client's next exchange is not refused busy by this one. A refusal made before any claim waits for nothing.
-            if answered.withLockedValue({ $0 }) { await reservation.ticket.settled(leaving: .clientScope) }
+            // client's next exchange is not refused busy by this one.
+            await reservation.ticket.settled(leaving: .clientScope)
             return turn
         case .failed(let failure):
             throw failure
@@ -307,43 +310,44 @@ struct RuntimePrivateRound: Sendable {
     }
 }
 
-/// The composition's private channel: its one custody and the host that answers it. Every transport of the composition shares it.
-struct RuntimePrivateChannel: Sendable {
+/// The composition's private channel: its one custody and the host that answers it, over the ordinary transport's service, clock and
+/// waits. The ordinary transport does not know it, so a service can be composed with no private channel at all.
+struct RuntimePrivateTransport: PrivateEditorTransport {
+    let ordinary: RuntimeInMemoryTransport
     let custody: RuntimePrivateCustody
     let owner: RuntimeHost
-}
 
-extension RuntimeInMemoryTransport: PrivateEditorTransport {
     func withPrivateExchange<T: Sendable>(
         _ purpose: PrivateExchangePurpose,
         capacityUntil: RuntimeDeadline?,
         _ body: (PrivateExchange) async throws -> T
     ) async throws -> T {
-        guard let channel = privateChannel else { throw ControlRuntimeTransportFailure.notSent(.disconnected) }
+        let owner = self.owner
+        let core = ordinary.core
+        let timing = ordinary.timing
         let reservation: RuntimePrivateReservation
         if let capacityUntil {
-            switch await channel.custody.reserve(purpose, until: capacityUntil, timing: timing) {
+            switch await custody.reserve(purpose, until: capacityUntil, timing: timing) {
             case .success(let reserved): reservation = reserved
             case .failure(let end): throw ControlRuntimeTransportFailure.notSent(end)
             }
         } else {
-            guard let reserved = channel.custody.reserve(purpose) else { throw ControlRuntimeTransportFailure.notSent(.transportBusy) }
+            guard let reserved = custody.reserve(purpose) else { throw ControlRuntimeTransportFailure.notSent(.transportBusy) }
             reservation = reserved
         }
         defer { reservation.end() }
-        let core = self.core
         let now = timing.now
         return try await body(PrivateExchange { frame, deadline in
             // Before the frame is handed over, a known end means nothing was sent.
             if let end = Self.ended(deadline, now: now) { throw ControlRuntimeTransportFailure.notSent(end) }
-            let round = RuntimePrivateRound(transport: self, reservation: reservation, caller: deadline, arrival: now())
+            let round = RuntimePrivateRound(transport: ordinary, reservation: reservation, caller: deadline, arrival: now())
             switch purpose {
             case .read:
-                return try await Self.answerRead(frame, owner: channel.owner, round: round)
+                return try await Self.answerRead(frame, owner: owner, round: round)
             case .update:
-                return try await Self.answerUpdate(frame, owner: channel.owner, core: core, reservation: reservation, round: round)
+                return try await Self.answerUpdate(frame, owner: owner, core: core, reservation: reservation, round: round)
             case .preferences:
-                return try await Self.answerPreferences(frame, owner: channel.owner, core: core, reservation: reservation, round: round)
+                return try await Self.answerPreferences(frame, owner: owner, core: core, reservation: reservation, round: round)
             }
         })
     }

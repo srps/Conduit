@@ -26,7 +26,7 @@ final class RuntimeActorFairnessTests: XCTestCase {
         let harness: InteractiveHostHarness
         let host: RuntimeHost
         let control: any RuntimeClient
-        let transport: RuntimeInMemoryTransport
+        let privateTransport: RuntimePrivateTransport
     }
 
     @RuntimeActor
@@ -40,7 +40,7 @@ final class RuntimeActorFairnessTests: XCTestCase {
         let control = try makeFramedRuntimeClient(
             transport: composition.transport, limits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
         )
-        return Composed(harness: harness, host: host, control: control, transport: composition.transport)
+        return Composed(harness: harness, host: host, control: control, privateTransport: composition.privateTransport)
     }
 
     private func deadline() -> RuntimeDeadline { .after(.seconds(30), from: .now) }
@@ -101,7 +101,7 @@ final class RuntimeActorFairnessTests: XCTestCase {
     func testStatusAndStopAnswerWhileAPrivateTransferIsHeld() async throws {
         let composed = try await Self.compose()
         open.append(composed.harness)
-        let held = HeldPrivateTransport(inner: composed.transport)
+        let held = HeldPrivateTransport(inner: composed.privateTransport)
         defer { held.release() }
         let editor = PrivateEditorClient(transport: held)
         let incarnation = try await composed.control.readSnapshot(deadline: deadline()).stamp.incarnation

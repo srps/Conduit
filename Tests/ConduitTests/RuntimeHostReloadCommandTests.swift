@@ -36,7 +36,7 @@ final class RuntimeHostReloadCommandTests: XCTestCase {
         let client: any RuntimeClient
 
         var environment: RuntimeEnvironment { harness.environment }
-        var editor: PrivateEditorClient { PrivateEditorClient(transport: composition.transport) }
+        var editor: PrivateEditorClient { PrivateEditorClient(transport: composition.privateTransport) }
     }
 
     @RuntimeActor private func compose(stateFiles: (any StateFileAccessing)? = nil) async throws -> Composed {
