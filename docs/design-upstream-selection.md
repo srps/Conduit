@@ -1,6 +1,6 @@
 # Choosing an upstream
 
-Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md). The first migration step has landed (#576). The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md). The first two migration steps have landed. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
 When an upstream dies, the next request must reach a live one. At e86b6b87 it often does not, because the retry asks the dead upstream again. This document says what is wrong, what replaces it, and in what order.
 
@@ -186,7 +186,7 @@ Each step lands on its own, and the repository works after each. New events go t
 | # | Change | Tests | pm-sim scenario |
 | --- | --- | --- | --- |
 | 1 | The route, for CONNECT with and without PAC, and `upstream.failover`. Done in #576 | Each upstream is asked once. The event names the one asked next | `failover-connect` |
-| 2 | An error reply to a CONNECT no longer counts as a breaker failure | Repeated 403s leave the upstream closed and first. A dead upstream still opens | `blocked-site` |
+| 2 | An error reply to a CONNECT no longer counts as a breaker failure. Done | Repeated 403s leave the upstream closed and first. A dead upstream still opens | `blocked-site` |
 | 3 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
 | 4 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
 | 5 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
