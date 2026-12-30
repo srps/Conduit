@@ -353,10 +353,11 @@ enum PMProxy {
             eventLog: orchestrator.eventLog,
             logger: ConsoleLogSink()
         )
-        // Shutdown diagnostics use bounded stderr; an unread stdout pipe must
-        // not introduce a new unbounded wait after the flush deadline.
+        _ = await statusWriter.drain(until: .now + DiagnosticFlushPhase.writerWait)
         do {
-            let data = try CanonicalJSON.encoder().encode(writerStatistics?())
+            var statistics = writerStatistics?() ?? [:]
+            statistics["status"] = statusWriter.statistics
+            let data = try CanonicalJSON.encoder().encode(statistics)
             ConsoleLogSink().log(.notice, "observability.writer_statistics \(String(decoding: data, as: UTF8.self))")
         } catch {
             ConsoleLogSink().log(.warning, "Failed to encode shutdown statistics: \(error.localizedDescription)")
@@ -487,6 +488,20 @@ enum PMProxy {
 
     private static let statusEncoder: JSONEncoder = CanonicalJSON.encoder()
 
+    /// stdout may be a pipe nobody reads. Its writes wait here, never on the owner, which also has to run a Stop (#483). At the bound the
+    /// newest row is dropped and counted, and the next tick offers the current state again. The count appears in the shutdown statistics
+    /// only: in a row it would make every row a change.
+    private static let statusWriter: BoundedRecordWriter = {
+        var limits = RecordWriterLimits()
+        limits.maxPendingRecords = 64
+        limits.maxBatchBytes = limits.maxPendingBytes
+        return BoundedRecordWriter(limits: limits, write: { rows in
+            for row in rows { try FileHandle.standardOutput.write(contentsOf: row) }
+        }, reportFailure: { reason in
+            ConsoleLogSink().log(.warning, "Failed to write status: \(reason)", category: .general)
+        })
+    }()
+
     @RuntimeActor
     private static var lastEmittedSnapshot: ProxyOrchestratorSnapshot?
     @RuntimeActor
@@ -539,9 +554,7 @@ enum PMProxy {
     ) throws {
         let statistics = observability ?? writerStatistics?()
         let payload = StatusEvent(kind: kind, snapshot: snapshot, startupMilliseconds: startupMilliseconds, observability: statistics)
-        let data = try statusEncoder.encode(payload)
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data([0x0A]))
+        guard statusWriter.append(try statusEncoder.encode(payload) + Data([0x0A])) else { return }
         lastEmittedSnapshot = snapshot
         lastEmittedWriterStatistics = statistics
     }

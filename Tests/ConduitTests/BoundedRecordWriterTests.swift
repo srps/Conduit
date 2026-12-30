@@ -52,8 +52,8 @@ final class BoundedRecordWriterTests: XCTestCase {
         limits.maxBatchBytes = 8
         let writer = BoundedRecordWriter(limits: limits, write: { _ in XCTFail("Oversized record written") },
                                          reportFailure: { _ in })
-        writer.append(Data(repeating: 1, count: 5))
-        writer.append(Data(repeating: 1, count: 9))
+        XCTAssertFalse(writer.append(Data(repeating: 1, count: 5)), "the caller learns that its record was dropped")
+        XCTAssertFalse(writer.append(Data(repeating: 1, count: 9)))
         XCTAssertTrue(writer.flush())
         XCTAssertEqual(writer.statistics.droppedRecords, 2)
         XCTAssertEqual(writer.statistics.pendingBytes, 0)
