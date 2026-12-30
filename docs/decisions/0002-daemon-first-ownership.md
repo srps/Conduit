@@ -49,4 +49,4 @@ Sign-in from a LaunchAgent (2026-12-30, macOS 27.3, debug build, ad-hoc signed),
 
 ## Open questions
 
-- Who saves the NTLM password. See [Credential and Auth Model](../design-daemon-first-control-plane.md#credential-and-auth-model). It is decided before the app becomes a client.
+None. [0078](0078-one-control-protocol.md) settles who saves the NTLM hash and which protocol the daemon serves.

@@ -142,7 +142,8 @@ the migration. Quitting and reopening the UI must leave existing traffic flowing
 and reconnect the UI to the same runtime.
 
 1. **Production control socket.** Serve status, commands and bounded
-   subscriptions from `ConduitDaemon`. Define operation phases ([#375](https://github.com/srps/Conduit/issues/375)),
+   subscriptions from `ConduitDaemon`, over one protocol for the app, `pmctl`
+   and `pm-proxy` ([0078](docs/decisions/0078-one-control-protocol.md)). Define operation phases ([#375](https://github.com/srps/Conduit/issues/375)),
    resolve lost Quit replies within their deadline ([#468](https://github.com/srps/Conduit/issues/468)) and reject pages
    from a different host ([#470](https://github.com/srps/Conduit/issues/470)). Keep `pm-proxy` isolated from macOS settings.
 2. **User-session LaunchAgent.** Establish exclusive ownership ([#48](https://github.com/srps/Conduit/issues/48)),

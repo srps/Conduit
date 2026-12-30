@@ -111,7 +111,7 @@ The control socket is a Unix-domain socket at:
 $state-dir/control.sock
 ```
 
-The shared DTOs live in `ConduitShared/ControlProtocol.swift`. They already cover the first cut of `status`, `reload`, `stop`, `events`, `diag`, and `test-upstream`; this work extends them rather than inventing another wire contract.
+The daemon serves the framed protocol the app already uses, and every other client moves to it ([0078](decisions/0078-one-control-protocol.md)). The values live in `ConduitShared/ControlRuntime*.swift` and the service in `ConduitControl`. `ConduitShared/ControlProtocol.swift` is the earlier protocol, which `pmctl` and `pm-proxy` still use until they move.
 
 Required daemon commands:
 
@@ -127,7 +127,7 @@ Required daemon commands:
 
 Protocol rules:
 
-- Every request carries `protocolVersion`.
+- Every frame carries `version`.
 - Request frames are newline-delimited JSON with a fixed max size.
 - Unknown versions fail closed with a structured error.
 - Errors use stable codes plus human-readable messages.
@@ -176,15 +176,15 @@ certificate). The certificate and the identifier do not help: another build of t
 - An update of the daemon raises the prompt once, as an update of the app does today. The daemon starts without a window, so until the
   user answers, NTLM sign-in fails and Kerberos goes on working.
 
-**Open:** either the daemon saves the password, which the app then has to send it over a private channel, or the app goes on saving it and
-the user approves each read. Signing with an Apple Developer ID may remove the prompt after an update; that is not tested.
+The daemon therefore saves the NTLM hash itself, sent by the app over a private connection
+([0078](decisions/0078-one-control-protocol.md)). Signing with an Apple Developer ID may remove the prompt after an update; that is not tested.
 
 ## Migration Sequence
 
 ### Step 1: Lock the Contract
 
-- Update `ControlProtocol` with missing commands and stable errors.
-- Add shared `DaemonClient` socket code usable by both `Conduit` and `pmctl`.
+- Serve the framed protocol over a socket from `ConduitControl` (0078).
+- Add one socket client in `ConduitShared`, used by both `Conduit` and `pmctl`.
 - Add control-protocol unit tests for version mismatch, unknown command, frame limit, and redaction.
 
 ### Step 2: Add `ConduitDaemon`
@@ -216,7 +216,7 @@ the user approves each read. Signing with an Apple Developer ID may remove the p
 
 ### Step 6: App Becomes Client
 
-- Replace direct `AppState.startProxy()` / `stopProxy()` orchestration with `DaemonClient`.
+- Replace the app's in-process transport with the socket client.
 - Subscribe to daemon snapshots/events and feed `RuntimePresentationAdapter`.
 - Move settings save/reload through daemon commands.
 - Keep dev-only in-process fallback until the daemon path is stable.
@@ -242,14 +242,3 @@ the user approves each read. Signing with an Apple Developer ID may remove the p
 - Reload DNS-only config; HTTP and tunnel sessions survive.
 - Reinstall/upgrade the app bundle; daemon either survives or restarts with stale state repaired.
 - `pm-proxy --state-dir /tmp/pm-test --port 0 --dns-port 0 --status-interval 2` remains side-effect-free.
-
-## First Implementation Step
-
-Keep the first coding change small:
-
-1. Extend `ControlProtocol` with missing commands and error codes.
-2. Extract a shared `DaemonClient` socket helper.
-3. Add the empty `ConduitDaemon` target with `status` returning a loaded-but-stopped snapshot.
-4. Add tests for the protocol and socket framing.
-
-Do not move `AppState` ownership in the first step. The first step should make the daemon addressable; the next step can move runtime ownership.
