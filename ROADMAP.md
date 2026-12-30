@@ -151,7 +151,8 @@ and reconnect the UI to the same runtime.
    changes and retire the AppleScript writer. Review helper boundaries ([#32](https://github.com/srps/Conduit/issues/32), [#76](https://github.com/srps/Conduit/issues/76))
    and verify Keychain, Kerberos and CFNetwork in the logged-in user session. [`signin-lab`](scripts/signin-lab/lab.py)
    covers a made-up network; a corporate network and a start at login are still to verify.
-3. **App and menu bar.** Move production to the daemon client. Exercise
+3. **App and menu bar.** Move production to the daemon client, with a Quit
+   that leaves the proxy running ([0079](docs/decisions/0079-quit-with-the-daemon.md)). Exercise
    disconnect, reconnect and host replacement ([#476](https://github.com/srps/Conduit/issues/476)). Keep the fake-machine
    development app and remove the production in-process fallback before 1.0.
 4. **Reload and diagnostics.** Prove that unrelated edits preserve live

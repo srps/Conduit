@@ -102,3 +102,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0076](0076-a-silent-upstream-that-answers-others.md) | A silent upstream that answers others keeps its place | accepted | planned | none |
 | [0077](0077-dns-keeps-answering-after-a-crash.md) | DNS keeps answering after Conduit dies | accepted | planned | none |
 | [0078](0078-one-control-protocol.md) | One control protocol, and the daemon saves the NTLM hash | accepted | partial | none |
+| [0079](0079-quit-with-the-daemon.md) | Quit leaves the proxy running, and the menu says so | accepted | planned | none |
