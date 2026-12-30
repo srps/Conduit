@@ -132,8 +132,7 @@ The records and the sizing are in
 [`ControlRuntimeSizing.swift`](../../Sources/ConduitShared/ControlRuntimeSizing.swift). The
 projection is in
 [`RuntimeSnapshotControlProjection.swift`](../../Sources/ProxyControlBridge/RuntimeSnapshotControlProjection.swift).
-The v2 probe mapping, [`RuntimeProbeControlProjection.swift`](../../Sources/ProxyControlBridge/RuntimeProbeControlProjection.swift),
-is unadopted: no owner adapter calls it. The verification record and measured sizes are in
+The v2 probe mapping is [`RuntimeProbeControlProjection.swift`](../../Sources/ProxyControlBridge/RuntimeProbeControlProjection.swift). The verification record and measured sizes are in
 [the checkpoint](../runtime-service-engine-checkpoint-2026-10-25.md#display-text-bounds-decision-0029-local-2026-10-25).
 
 Verification status: the focused wrapper passed on its second run, 357 tests with 0 failures,
@@ -147,10 +146,11 @@ through this policy before the framed clients carry it.
 [`RuntimeHostControlOwner.swift`](../../Sources/ConduitRuntime/RuntimeHostControlOwner.swift)
 calls `RuntimeSnapshotControlProjection` for the snapshot and the row pages (#254), and
 the app reads its status only through those clients (#258). The shipping frame and
-capacities are 0030's and 0038's. The probe mapping still has no caller: the shared
-owner refuses `test-upstream` as not implemented, so no v2 probe is produced yet.
+capacities are 0030's and 0038's. `pm-proxy` answers `test-upstream` through the probe mapping
+([`HeadlessControlOwner.swift`](../../Sources/ConduitControl/HeadlessControlOwner.swift), 0078). The
+shared host still refuses that command as not implemented.
 
-Does not prove: any frame, retention or deadline value; known-event detail bounds or redaction; the v1 probe text;
+Does not prove: any frame, retention or deadline value; known-event detail bounds or redaction;
 RSS behaviour; the row path's allocation; any time bound for URL-dense fields; a universal
 memory bound; a real VPN or installed build. Numeric widths are covered only by the one
 widened-metadata baseline shape.
@@ -162,4 +162,3 @@ widened-metadata baseline shape.
   and the measured maximum-text rows. This is an owner gate.
 - Known-event `kind`, `event` and `detail` have no display bound or redaction in the
   Bridge. They belong to the event-adoption slice.
-- The v1 `ControlUpstreamTestResult` keeps raw probe text, by design of the legacy wire.

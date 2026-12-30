@@ -2100,7 +2100,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
     /// The revision moves only with the body; a settlement no projection reflects reserves the next revision once, which the next body
     /// takes; a failure episode is reported once; and at the maximum a changed body and a reservation both fail closed.
     @RuntimeActor func testThePresentationRevisionMovesWithItsBodyReservesForASettlementAndFailsClosedAtTheMaximum() async throws {
-        var presentation = RuntimeHostPresentation()
+        var presentation = RuntimePresentationRevision()
         let first = try XCTUnwrap(presentation.stamp(try projected("A", at: 0)))
         XCTAssertEqual(presentation.stamp(try projected("A", at: 0)), first, "an equal body keeps its revision")
         XCTAssertEqual(presentation.stamp(try projected("B", at: 0))?.stamp.presentationRevision.rawValue, 1)
@@ -2115,7 +2115,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertFalse(presentation.failing, "a stamped body ends the episode")
         XCTAssertTrue(presentation.projectionFailed(), "a later failure begins a new episode")
 
-        var exhausted = RuntimeHostPresentation(revision: Int.max)
+        var exhausted = RuntimePresentationRevision(revision: Int.max)
         XCTAssertNotNil(exhausted.stamp(try projected("A", at: Int.max)))
         XCTAssertNil(exhausted.stamp(try projected("B", at: Int.max)), "a changed body past the maximum is refused, not given the old revision")
         XCTAssertFalse(exhausted.reserveUnprojected(), "no newer revision exists for a settlement")

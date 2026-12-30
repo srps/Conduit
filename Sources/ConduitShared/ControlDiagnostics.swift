@@ -49,6 +49,7 @@ public enum ControlDiagnostics {
         case let array as [Any]:
             return array.map { sanitizedJSONObject($0, fileKind: fileKind, path: path) }
         case let string as String:
+            if fileKind == .status, !statusKeptTextKeys.contains(path.last?.lowercased() ?? "") { return "<redacted>" }
             if let key = path.last?.lowercased(), ["destination", "target", "uri"].contains(key),
                let start = string.firstIndex(where: { $0 == "?" || $0 == "#" }) {
                 return sanitizeString(String(string[...start]) + "<redacted>")
@@ -160,11 +161,8 @@ public enum ControlDiagnostics {
         let key = rawKey.lowercased()
 
         switch fileKind {
-        case .generic, .platform:
+        case .generic, .platform, .status:
             return false
-        case .status:
-            return statusRedactedKeys.contains(key)
-                || localBindingHostKeys.contains(key)
         case .ready:
             return localBindingHostKeys.contains(key)
         case .snapshot:
@@ -191,10 +189,20 @@ public enum ControlDiagnostics {
         "sockshost",
     ]
 
-    private static let statusRedactedKeys: Set<String> = [
-        "activeupstream",
-        "healthsummary",
-        "profilename",
+    /// The only text a status keeps: fields whose values come from a fixed list, and the random ID of the run. All other text is redacted,
+    /// so a field added to the snapshot stays out of a bundle until someone decides that it names nothing of the user's.
+    private static let statusKeptTextKeys: Set<String> = [
+        "directmodecause",
+        "dnsrunstate",
+        "incarnation",
+        "kind",
+        "lastauthoutcome",
+        "matchedsource",
+        "proxystate",
+        "reason",
+        "state",
+        "tunnelsrunstate",
+        "type",
     ]
 
     private static let snapshotRedactedKeys: Set<String> = [

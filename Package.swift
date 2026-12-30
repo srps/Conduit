@@ -103,7 +103,7 @@ let package = Package(
         // owned scratch state (decision 0033).
         .target(
             name: "ConduitControl",
-            dependencies: ["ProxyKernel", "ProxyControlBridge", "ConduitShared"],
+            dependencies: ["ProxyKernel", "ProxyControlBridge", "ConduitShared", "RuntimeEvents"],
             path: "Sources/ConduitControl",
             exclude: ["AGENTS.md"]
         ),
@@ -135,7 +135,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "pm-proxy",
-            dependencies: ["ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "ConduitShared"],
+            dependencies: ["ConduitControl", "ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "ConduitShared"],
             path: "Sources/pm-proxy"
         ),
         .executableTarget(

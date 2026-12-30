@@ -968,23 +968,6 @@ final class RuntimeClientCodecTests: XCTestCase {
             try ControlRuntimeCodec.encodeBoundedPayload(message, limits: limits), limits: limits
         ), message)
     }
-
-    // MARK: - v1 is unchanged
-
-    func testV1RequestAndResponseBytesAreUnchanged() throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let request = try encoder.encode(ControlRequest(command: .status))
-        XCTAssertEqual(String(decoding: request, as: UTF8.self), #"{"arguments":[],"command":"status","protocolVersion":1}"#)
-
-        let response = try encoder.encode(ControlResponse.error(.unsupportedVersion, "Unsupported protocol version."))
-        XCTAssertEqual(
-            String(decoding: response, as: UTF8.self),
-            #"{"errorCode":"unsupported_version","errorMessage":"Unsupported protocol version.","protocolVersion":1,"success":false}"#
-        )
-        XCTAssertEqual(ControlSocket.maxFrameBytes, 16 * 1024)
-        XCTAssertEqual(ControlProtocolVersion.current, 1)
-    }
 }
 
 /// Counts every read of its elements, so a test can measure the work a consumer does.

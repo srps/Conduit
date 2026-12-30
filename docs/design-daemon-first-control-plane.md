@@ -63,17 +63,17 @@ ConduitDaemon (user LaunchAgent)
   DaemonRuntimeHost
     ProxyOrchestrator
     Platform side-effect coordinators
-    ControlSocketServer
+    RuntimeSocketServer
     EventFileWriter / SnapshotFileWriter
     LaunchAgent repair and crash-restart evidence
 
 Conduit.app
-  DaemonClient
+  RuntimeClient over ControlSocketTransport
     status / events / start / stop / reload / profile / diag
   SwiftUI views only mirror daemon state
 
 pmctl
-  DaemonClient over the same control socket
+  the same client over the same socket
 
 ConduitHelper
   privileged helper only
@@ -111,11 +111,11 @@ The control socket is a Unix-domain socket at:
 $state-dir/control.sock
 ```
 
-The daemon serves the framed protocol the app already uses, and every other client moves to it ([0078](decisions/0078-one-control-protocol.md)). The values live in `ConduitShared/ControlRuntime*.swift` and the service in `ConduitControl`. `ConduitShared/ControlProtocol.swift` is the earlier protocol, which `pmctl` and `pm-proxy` still use until they move.
+The daemon serves the framed protocol the app already uses, as `pm-proxy` does for `pmctl` ([0078](decisions/0078-one-control-protocol.md)). The values live in `ConduitShared/ControlRuntime*.swift` and the service in `ConduitControl`.
 
 Required daemon commands:
 
-- `status`: return the latest `ControlDaemonStatus`.
+- `status`: return the latest `ControlRuntimeSnapshot`.
 - `start`: start runtime and apply configured platform side effects.
 - `stop`: stop runtime and clear configured platform side effects.
 - `reload`: reload persisted config and apply `ConfigDiff` by subsystem.
@@ -184,7 +184,7 @@ The daemon therefore saves the NTLM hash itself, sent by the app over a private 
 ### Step 1: Lock the Contract
 
 - Done: `ConduitControl` serves the framed protocol over a socket, and `ConduitShared` has its one client (0078).
-- Move `pmctl` and `pm-proxy` to it and delete the earlier protocol.
+- Done: `pmctl` and `pm-proxy` use it, and the earlier protocol is deleted.
 - Add control-protocol unit tests for version mismatch, unknown command, frame limit, and redaction.
 
 ### Step 2: Add `ConduitDaemon`
@@ -202,7 +202,7 @@ The daemon therefore saves the NTLM hash itself, sent by the app over a private 
 
 ### Step 4: Serve the Control Socket
 
-- Add daemon-side `ControlSocketServer`.
+- Serve the host's control service with `RuntimeSocketServer`.
 - Implement `status`, `start`, `stop`, `reload`, and `events`.
 - Point `pmctl status/reload/stop/events` at the live daemon.
 

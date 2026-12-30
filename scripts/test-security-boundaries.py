@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise pm-proxy startup/reload boundaries using only a scratch directory.
+"""Exercise pm-proxy startup/reload boundaries, with pmctl as its client, using only a scratch directory.
 
 Build all products first, then run: python3 scripts/test-security-boundaries.py
 No company settings, credentials, or privileged operations are used.
@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -69,19 +68,15 @@ def explained(error):
     return f"FAIL [{guarded['rule']}] {what}\n  fix: {fix}\n  why: {why}\n  see: {see}\n\n{CHANGE_THE_RULE}"
 
 
-def control(directory, command):
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
-        client.connect(str(directory / "control.sock"))
-        client.sendall(json.dumps({"protocolVersion": 1, "command": command}).encode() + b"\n")
-        response = bytearray()
-        while b"\n" not in response:
-            chunk = client.recv(8192)
-            if not chunk:
-                break
-            response.extend(chunk)
-            assert len(response) < 1_048_576, "Unbounded control response"
-        return json.loads(response)
+def pmctl(directory, *command):
+    return subprocess.run([str(BINARY.with_name("pmctl")), *command, "--state-dir", str(directory)],
+                          capture_output=True, text=True, timeout=15)
+
+
+def status(directory):
+    result = pmctl(directory, "status", "--json")
+    assert result.returncode == 0, f"pmctl status failed: {result.stderr}"
+    return json.loads(result.stdout)
 
 
 def wait_until(predicate, description):
@@ -188,24 +183,26 @@ def main():
             try:
                 wait_until(lambda: (directory / "ready.json").exists(), "runtime startup")
                 guarding("reload-preservation")
-                original = control(directory, "status")["status"]
-                assert original["configGeneration"] == 0
+                original = status(directory)
+                assert original["stamp"]["configRevision"] == 0
                 assert original["profileName"] == config["profileName"]
                 assert original["directModeCause"] != "noUpstreamsConfigured"
 
                 def unchanged():
-                    current = control(directory, "status")["status"]
-                    for field in ["configGeneration", "profileName", "bindings", "isDirectMode", "directModeCause", "activeUpstream"]:
+                    current = status(directory)
+                    assert current["stamp"]["configRevision"] == original["stamp"]["configRevision"], (current, original)
+                    for field in ["profileName", "bindings", "directModeCause", "activeUpstream"]:
                         assert current.get(field) == original.get(field), (field, current, original)
 
-                for invalid in ["{", json.dumps({"localPort": "broken"}), json.dumps({"localHost": "192.0.2.1"})]:
+                for invalid, reason in [("{", "unreadable"), (json.dumps({"localPort": "broken"}), "unreadable"),
+                                        (json.dumps({"localHost": "192.0.2.1"}), "invalid_content")]:
                     config_file.write_text(invalid)
-                    response = control(directory, "reload")
-                    assert not response["success"] and response["errorCode"] == "invalid_request", response
+                    refused = pmctl(directory, "reload")
+                    assert refused.returncode == 1 and f"({reason})" in refused.stderr, refused
                     unchanged()
                     assert config_file.read_text() == invalid
                 config_file.unlink()
-                assert not control(directory, "reload")["success"]
+                assert pmctl(directory, "reload").returncode == 1
                 unchanged()
                 events_file = directory / "events.ndjson"
 
@@ -219,9 +216,10 @@ def main():
                 unchanged()
                 config["profileName"] = "Security regression repaired"
                 config_file.write_text(json.dumps(config))
-                assert control(directory, "reload")["success"]
-                repaired = control(directory, "status")["status"]
-                assert repaired["configGeneration"] == 1
+                reloaded = pmctl(directory, "reload")
+                assert reloaded.returncode == 0, reloaded
+                repaired = status(directory)
+                assert repaired["stamp"]["configRevision"] == 1
                 assert repaired["profileName"] == config["profileName"]
                 assert repaired["directModeCause"] == original["directModeCause"]
                 # SIGINT and SIGTERM share one handler: a stop that traps instead of exiting would be hidden by the cleanup below.

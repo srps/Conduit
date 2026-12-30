@@ -38,7 +38,7 @@ The proxy runtime runs inside the SwiftUI app. An AppKit termination, force-quit
 ## Implementation evidence
 
 - [`ConduitDaemon`](../../Sources/ConduitDaemon/ConduitDaemon.swift) and [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift) host the runtime over the same managers as the app.
-- [`ControlProtocol`](../../Sources/ConduitShared/ControlProtocol.swift), [`DaemonClient`](../../Sources/ConduitShared/DaemonClient.swift) and [`pmctl`](../../Sources/pmctl/PMCtl.swift) exist; [`ControlProtocolTests`](../../Tests/ConduitTests/ControlProtocolTests.swift) and [`DaemonRuntimeHostTests`](../../Tests/ConduitTests/DaemonRuntimeHostTests.swift) cover them over `FakeMachine`.
+- [`pmctl`](../../Sources/pmctl/ControlSession.swift) controls `pm-proxy` over the one control protocol ([0078](0078-one-control-protocol.md)); [`DaemonRuntimeHostTests`](../../Tests/ConduitTests/DaemonRuntimeHostTests.swift) cover the daemon's host over `FakeMachine`.
 - ROADMAP Next 1 and 2 are partial; Next 3 (the app adopts the client) has not started.
 
 Remaining (2026-12-14 audit, #369): the app and `ConduitDaemon` now compose the same [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift), and the app reaches it only through the framed clients ([`AppComposition`](../../Sources/Conduit/App/AppComposition.swift), PR #258). That host still runs in the app process. The daemon as the production runtime, its control socket, LaunchAgent lifecycle, exclusive ownership and owner-death recovery, and the app as a client of that daemon (ROADMAP Next 1 to 3) are owned by [#48](https://github.com/srps/Conduit/issues/48).

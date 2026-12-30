@@ -26,7 +26,7 @@ package struct RuntimeServiceProfile: Sendable {
 
     /// Ordinary request and reply frames (decision 0030). The private frames are fixed by `PrivateConfigurationFrame` (decision 0034).
     static let maxRequestBytes = 4_096
-    static let maxReplyBytes = 65_536
+    static let maxReplyBytes = ControlSocket.maxReplyBytes
     /// Retained aliases, outcomes and finished-operation log entries, each for `retentionSeconds`.
     static let aliasCapacityPerPartition = 64
     static let outcomeCapacity = 64

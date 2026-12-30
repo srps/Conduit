@@ -1011,18 +1011,8 @@ package final class ProxyOrchestrator {
         }
     }
 
-    package func testUpstream(named name: String) async -> ProbeResult? {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else {
-            emitEvent(.health, "upstream.test.invalid", detail: "reason=empty_name")
-            return nil
-        }
-        guard var upstream = config.upstreams.first(where: {
-            $0.name == trimmedName || $0.endpoint == trimmedName
-        }) else {
-            emitEvent(.health, "upstream.test.not_found", detail: "name=\(trimmedName)")
-            return nil
-        }
+    package func testUpstream(_ upstream: UpstreamProxy) async -> ProbeResult? {
+        var upstream = upstream
         upstream.enabled = true
         let prober = UpstreamProber(group: MultiThreadedEventLoopGroup.singleton, logger: logStore)
         guard let result = await prober.probeAll([upstream]).first else {

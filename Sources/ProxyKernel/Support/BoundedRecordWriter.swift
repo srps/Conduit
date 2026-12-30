@@ -74,13 +74,15 @@ package final class BoundedRecordWriter: @unchecked Sendable {
         state.withLockedValue { $0.statistics.droppedRecords &+= 1 }
     }
 
-    package func append(_ data: Data) {
-        let schedule = state.withLockedValue { value -> Bool in
+    /// False when the record was dropped, which the statistics count.
+    @discardableResult
+    package func append(_ data: Data) -> Bool {
+        let schedule = state.withLockedValue { value -> Bool? in
             guard value.statistics.pendingRecords < limits.maxPendingRecords,
                   data.count <= limits.maxBatchBytes,
                   data.count <= limits.maxPendingBytes - value.statistics.pendingBytes else {
                 value.statistics.droppedRecords &+= 1
-                return false
+                return nil
             }
             value.pending.append(data)
             value.statistics.pendingRecords += 1
@@ -90,7 +92,8 @@ package final class BoundedRecordWriter: @unchecked Sendable {
             drained.enter()
             return true
         }
-        if schedule { queue.async { [self] in drain() } }
+        if schedule == true { queue.async { [self] in drain() } }
+        return schedule != nil
     }
 
     /// A timeout does not cancel an OS write already in progress. Memory stays bounded

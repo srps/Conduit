@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""A tiny status interval stays quiet at rest and publishes writer-only changes."""
+"""A tiny status interval stays quiet at rest and publishes writer-only changes. A stdout pipe nobody reads never holds up a Stop."""
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -26,6 +27,11 @@ WHY = {
         RECORD,
         "compare writer statistics as well as the snapshot before suppressing a row, and submit the snapshot only when "
         "it changed"),
+    "stalled-output": (
+        "The owner that writes status rows also runs a Stop. A synchronous write to a full pipe blocked it, so SIGTERM and pmctl stop "
+        "never finished while the reader stalled (#483).",
+        "#483",
+        "keep stdout behind pm-proxy's bounded statusWriter, and keep the wait for it at shutdown bounded"),
 }
 
 CHANGE_THE_RULE = (
@@ -57,7 +63,44 @@ def wait_for(predicate, description):
     raise AssertionError("Timed out: " + description)
 
 
+def stalled_reader():
+    """The pipe is full before pm-proxy starts, so its first row can never be written."""
+    guarding("stalled-output")
+    for stop in ("SIGTERM", "pmctl stop"):
+        with tempfile.TemporaryDirectory(prefix="conduit-status-", dir="/tmp") as temporary:
+            directory = Path(temporary)
+            reader, writer = os.pipe()
+            os.set_blocking(writer, False)
+            try:
+                while True:
+                    os.write(writer, b"x" * 4096)
+            except BlockingIOError:
+                pass
+            os.set_blocking(writer, True)
+            with (directory / "stderr.log").open("w") as stderr:
+                process = subprocess.Popen([str(BINARY), "--minimal", "--state-dir", str(directory), "--port", "0"], stdout=writer, stderr=stderr)
+            os.close(writer)
+            try:
+                wait_for(lambda: (directory / "ready.json").exists(), "readiness with a full stdout pipe")
+                if stop == "SIGTERM":
+                    process.send_signal(signal.SIGTERM)
+                else:
+                    subprocess.run([str(BINARY.with_name("pmctl")), "stop", "--state-dir", str(directory)], check=True, timeout=8,
+                                   stdout=subprocess.DEVNULL)
+                code = process.wait(timeout=8)
+                assert code == 0, f"{stop} with a stalled reader exited {code}"
+            except subprocess.TimeoutExpired:
+                raise AssertionError(f"{stop} did not finish while stdout was full")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                os.close(reader)
+
+
 def main():
+    stalled_reader()
+    guarding(None)
     with tempfile.TemporaryDirectory(prefix="conduit-status-", dir="/tmp") as temporary:
         directory = Path(temporary)
         config = directory / "config.json"
@@ -110,7 +153,7 @@ def main():
                 guarding(None)
                 process.send_signal(signal.SIGTERM)
                 assert process.wait(timeout=8) == 0, "Proxy did not stop normally"
-                print("PASS: microsecond status request stays quiet unchanged, publishes writer-only changes, and respects 10 Hz")
+                print("PASS: microsecond status request stays quiet unchanged, publishes writer-only changes, respects 10 Hz, and stops with a stalled reader")
             finally:
                 if process.poll() is None:
                     process.kill()

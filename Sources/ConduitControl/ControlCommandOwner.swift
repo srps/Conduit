@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
 import ProxyKernel
+import RuntimeEvents
 
 /// The owner's synchronous answer to one command. The owner records its own fence here, and it starts no
 /// effect. Every newly received Stop reaches the owner, including one that would coalesce, because the owner
@@ -112,4 +113,25 @@ package protocol ControlCommandOwner: AnyObject {
 extension ControlCommandOwner {
     /// An owner with no quit window reserves no flush.
     package func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool { false }
+}
+
+extension ControlServiceFault {
+    /// The event a host records for this fault: one case for one, with no default, so a new fault fails to compile here.
+    package var event: RuntimeEvent {
+        let recorded: RuntimeServiceFault = switch self {
+        case .submitCommandNotEncodable: .submitCommandNotEncodable
+        case .outcomeNotEncodable: .outcomeNotEncodable
+        case .projectionNotEncodable: .projectionNotEncodable
+        case .projectionCountMismatch: .projectionCountMismatch
+        case .snapshotIncarnationMismatch: .snapshotIncarnationMismatch
+        case .revisionTotalChanged: .revisionTotalChanged
+        case .collectionAccountingMismatch: .collectionAccountingMismatch
+        case .quiescenceAccountingMismatch: .quiescenceAccountingMismatch
+        case .snapshotNotEncodable: .snapshotNotEncodable
+        case .snapshotOverBound: .snapshotOverBound
+        case .snapshotRevisionConflict: .snapshotRevisionConflict
+        case .snapshotRevisionRegressed: .snapshotRevisionRegressed
+        }
+        return RuntimeEvent(payload: .runtimeService(.fault(recorded)))
+    }
 }

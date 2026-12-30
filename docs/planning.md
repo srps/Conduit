@@ -84,8 +84,8 @@ and bounded cancellable subscriptions using the same versioned contract in
 memory and later over a socket. It must define command completion, cancellation
 after acceptance, deadline/unknown-outcome handling, initial-snapshot ordering,
 replay gaps and slow-subscriber behavior. The implemented v2 framed client now
-serves the app candidate through the shared host; the synchronous v1 `DaemonClient` and `ControlDaemonStatus` remain legacy
-compatibility surfaces. The v2 values eliminate contradictory outcomes and
+serves the app candidate through the shared host, and `pmctl` and `pm-proxy` over a socket. `ControlDaemonStatus` remains
+only in the daemon's ready file and its `--print-status` output. The v2 values eliminate contradictory outcomes and
 duplicate derived state, keep private values out of ordinary control/status/events and use the explicitly encoded private
 configuration boundary (0018), preserving existing wire compatibility deliberately.
 
@@ -248,7 +248,7 @@ ownership and user-session acceptance gates, rather than another runtime rewrite
 2. Add exclusive-owner LaunchAgent install/uninstall/upgrade and readiness behavior.
    Repair stale state, validate directory/socket ownership, and define restart policy
    and prior-exit evidence. Do not invent an exit code that was not observed.
-3. Move app/menu-bar commands and state subscriptions to `DaemonClient`. Reconnect
+3. Move app/menu-bar commands and state subscriptions to the socket client. Reconnect
    after UI exit/crash/restart. Keep development composition over `FakeMachine`.
 4. Verify reload and observable-file parity, including the daemon's connection audit
    sink and offline diagnostics. Distinguish a command's declaration from its
