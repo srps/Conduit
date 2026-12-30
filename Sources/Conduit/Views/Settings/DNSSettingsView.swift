@@ -106,7 +106,7 @@ struct DNSSettingsView: View {
                     )
                     .help("Tried top to bottom; the first reachable provider answers the query.")
                 }
-                CopyableValueRow(label: "Test with", value: "dig @127.0.0.1 -p \(appState.config.dnsForwarderPort) www.google.com")
+                CopyableValueRow(label: "Test with", value: "dig @127.0.0.1 -p \(runtime.bindings.dnsPort ?? appState.config.dnsForwarderPort) www.google.com")
                 CopyableValueRow(label: "Standalone CLI", value: "pm-dns --port \(appState.config.dnsForwarderPort) --verbose")
             } header: {
                 Text("DoH Providers")

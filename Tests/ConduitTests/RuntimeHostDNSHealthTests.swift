@@ -55,10 +55,6 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         return condition()
     }
 
-    @RuntimeActor private func forwarderPort(_ host: RuntimeHost) -> Int {
-        host.orchestrator.snapshot.bindings.dnsPort ?? host.config.dnsForwarderPort
-    }
-
     /// A failed reading restarts the relay; its own final probe finds the pipeline unresponsive, so the host's snapshot carries the fixed
     /// DNS error while the kernel still reports the forwarder running. A subscriber is told without asking, and a later read after the gap
     /// reads the same. An error of the kernel's own wins. An alive reading for the same run clears it, at a newer presentation revision.
@@ -72,7 +68,7 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         XCTAssertNil(before.dnsError)
 
         let token = host.lanes.dns.observationToken
-        host.handleDNSHealthResult(alive: false, forwarderPort: forwarderPort(host), armedBy: token)
+        host.handleDNSHealthResult(alive: false, armedBy: token)
         await host.deliveries.drain()
         XCTAssertTrue(host.dnsRelayUnresponsive)
         XCTAssertTrue(host.orchestrator.eventLog.events.contains {
@@ -95,7 +91,7 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         XCTAssertEqual(kernelError.dnsError, "Forwarder reported its own error", "the kernel's own error wins")
         host.orchestrator.mutateSnapshotForTesting { $0.dnsError = nil }
 
-        host.handleDNSHealthResult(alive: true, forwarderPort: forwarderPort(host), armedBy: token)
+        host.handleDNSHealthResult(alive: true, armedBy: token)
         XCTAssertFalse(host.dnsRelayUnresponsive)
         let recovered = try await composed.client.readSnapshot(deadline: deadline())
         XCTAssertNil(recovered.dnsError)
@@ -122,7 +118,7 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         XCTAssertTrue(host.systemDNSRecoveryDeclined, "a relay that did not start leaves the machine as the decline found it")
         harness.machine.privilege.failing = []
 
-        host.handleDNSHealthResult(alive: true, forwarderPort: forwarderPort(host), armedBy: host.lanes.dns.observationToken)
+        host.handleDNSHealthResult(alive: true, armedBy: host.lanes.dns.observationToken)
         XCTAssertFalse(host.systemDNSRecoveryDeclined, "the relay answers this run")
     }
 
@@ -147,7 +143,7 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         harness.dnsProbe.setAnswering([53])
         let run = host.lanes.dns.observationToken
         harness.hold.arm(onQueueLabeled: ".platform-work") { name, values in name == "dns-probe" && values == ["53"] }
-        host.handleDNSHealthResult(alive: false, forwarderPort: forwarderPort(host), armedBy: run)
+        host.handleDNSHealthResult(alive: false, armedBy: run)
         await harness.hold.waitUntilReached()
         harness.machine.privilege.failing = [.setDNSServers]
         let stop = Task { await host.stopRuntime() }
@@ -172,7 +168,7 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
 
         // The restart's own final probe asks port 53 on the platform queue, where it parks.
         harness.hold.arm(onQueueLabeled: ".platform-work") { name, values in name == "dns-probe" && values == ["53"] }
-        host.handleDNSHealthResult(alive: false, forwarderPort: forwarderPort(host), armedBy: runA)
+        host.handleDNSHealthResult(alive: false, armedBy: runA)
         await harness.hold.waitUntilReached()
         let stop = Task { await host.stopRuntime() }
         let superseded = try await eventually { runA.isSuperseded }
@@ -186,17 +182,17 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         let runB = host.lanes.dns.observationToken
         XCTAssertFalse(runB.isSuperseded)
         let relayStarts = harness.machine.privilege.commands(matching: .startDNSRelay).count
-        host.handleDNSHealthResult(alive: false, forwarderPort: forwarderPort(host), armedBy: runA)
+        host.handleDNSHealthResult(alive: false, armedBy: runA)
         await host.deliveries.drain()
         XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).count, relayStarts, "no restart for a superseded run")
         XCTAssertFalse(host.dnsRelayUnresponsive)
         let afterStaleReading = try await composed.client.readSnapshot(deadline: deadline())
         XCTAssertNil(afterStaleReading.dnsError)
 
-        host.handleDNSHealthResult(alive: false, forwarderPort: forwarderPort(host), armedBy: runB)
+        host.handleDNSHealthResult(alive: false, armedBy: runB)
         await host.deliveries.drain()
         XCTAssertTrue(host.dnsRelayUnresponsive, "B's own reading is B's observation")
-        host.handleDNSHealthResult(alive: true, forwarderPort: forwarderPort(host), armedBy: runA)
+        host.handleDNSHealthResult(alive: true, armedBy: runA)
         XCTAssertTrue(host.dnsRelayUnresponsive, "A's late alive reading clears nothing of B's")
         let degradedB = try await composed.client.readSnapshot(deadline: deadline())
         XCTAssertEqual(degradedB.dnsError, RuntimeHost.dnsRelayUnresponsiveError)
@@ -264,6 +260,57 @@ final class RuntimeHostDNSHealthTests: XCTestCase {
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running, "the failed Start leaves DNS running")
         await host.deliveries.drain()
         try await assertTheTimersReadingsAct(host, harness)
+        await host.stopRuntime()
+    }
+
+    @RuntimeActor private func relayTarget(_ harness: InteractiveHostHarness) -> Int? {
+        harness.machine.privilege.commands(matching: .startDNSRelay).last?.first.flatMap { Int($0) }
+    }
+
+    /// Port 0 makes every rebind take another port, as an edited port does.
+    @RuntimeActor private func rebindForwarder(_ host: RuntimeHost, _ harness: InteractiveHostHarness) async throws {
+        var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+        config.dohProviders = ["http://127.0.0.1:9/changed"]
+        try ProxyConfigPersistence.save(config, in: harness.environment)
+        guard case .adopted = await host.reloadConfiguration() else { return XCTFail("the reload was not adopted") }
+    }
+
+    /// The relay follows the forwarder to the port a DNS edit's rebind left it on, and the health timer restarts it there (#451).
+    @RuntimeActor func testTheRelayFollowsTheForwarderToANewPort() async throws {
+        let (host, harness) = try await makeProbingHost { $0.dnsForwarderPort = 0 }
+        try await host.startRuntime()
+        let first = try XCTUnwrap(host.orchestrator.snapshot.bindings.dnsPort)
+        XCTAssertEqual(relayTarget(harness), first)
+
+        try await rebindForwarder(host, harness)
+        let second = try XCTUnwrap(host.orchestrator.snapshot.bindings.dnsPort)
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(relayTarget(harness), second)
+        XCTAssertEqual(
+            host.orchestrator.eventLog.events.last { $0.event == "dns.relay_retargeted" }?.detail,
+            "port=\(second) reason=forwarder_rebound"
+        )
+
+        try await assertTheTimersReadingsAct(host, harness)
+        XCTAssertEqual(relayTarget(harness), second, "the timer restarts the relay at the bound port")
+        await host.stopRuntime()
+    }
+
+    /// A move the helper refuses is reported, and the timer's next failed reading makes it.
+    @RuntimeActor func testARefusedRelayMoveIsRetriedByTheHealthTimer() async throws {
+        let (host, harness) = try await makeProbingHost { $0.dnsForwarderPort = 0 }
+        try await host.startRuntime()
+        harness.machine.privilege.failing = [.startDNSRelay]
+        try await rebindForwarder(host, harness)
+        harness.machine.privilege.failing = []
+        let second = try XCTUnwrap(host.orchestrator.snapshot.bindings.dnsPort)
+
+        harness.dnsProbe.setAnswering([])
+        let starts = harness.machine.privilege.commands(matching: .startDNSRelay).count
+        let moved = try await eventually {
+            harness.machine.privilege.commands(matching: .startDNSRelay).count > starts && self.relayTarget(harness) == second
+        }
+        XCTAssertTrue(moved)
         await host.stopRuntime()
     }
 }

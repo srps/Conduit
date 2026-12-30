@@ -238,6 +238,8 @@ package final class RuntimeHost {
     /// The DNS lane operation the armed timer reads for. `adoptDNSHealthTimer` moves it to a later operation that left the forwarder
     /// running.
     private var dnsHealthTimerRun: NIOLockedValueBox<LifecycleLane.Token>?
+    /// Advanced whenever the timer is armed or stopped, so a reading or a restart names the timer that asked for it.
+    private var dnsHealthTimerGeneration: UInt64 = 0
     private let dnsHealthProbeInterval: Duration
     /// The health timer's one observation: the relay restart for the run that armed it found the pipeline still unresponsive. Control
     /// snapshots project it as the DNS error while the kernel runs the forwarder and reports no error of its own (`snapshot()`).
@@ -870,7 +872,7 @@ package final class RuntimeHost {
                                             advertised: platform.manageSystemProxy || platform.manageEnvironmentVariables)
         let vpnConnected = splitDNSGate.entriesWanted
         let gateReportSeen = splitDNSGateOrder.applied
-        let interceptReadyAtStart = orchestrator.snapshot.bindings.dnsInterceptReady
+        let interceptPortAtStart = orchestrator.snapshot.bindings.dnsInterceptPort
         let forwarderRunningAtStart = orchestrator.snapshot.dnsRunState == .running
         let entryPlace = splitDNSRepair.queue()
         let entryFiles = await platformWork.run { () -> SplitDNSEntryFileRepair.Observation? in
@@ -917,7 +919,7 @@ package final class RuntimeHost {
                     do {
                         try resolvers.refreshInterceptFiles(
                             config: config,
-                            interceptReady: interceptReadyAtStart,
+                            interceptPort: interceptPortAtStart,
                             forwarderRunning: forwarderRunningAtStart,
                             logger: logger
                         )
@@ -1171,11 +1173,11 @@ package final class RuntimeHost {
     private func interceptRefresh(for config: ProxyConfig, platform: PlatformIntegrationConfig) -> @Sendable () throws -> Void {
         guard platform.manageDNSResolvers else { return {} }
         let resolvers = dnsManager, logger = self.logger
-        let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
+        let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
         let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
         return {
             try resolvers.refreshInterceptFiles(
-                config: config, interceptReady: interceptReady, forwarderRunning: forwarderRunning, logger: logger
+                config: config, interceptPort: interceptPort, forwarderRunning: forwarderRunning, logger: logger
             )
         }
     }
@@ -1830,8 +1832,9 @@ package final class RuntimeHost {
     }
 
     /// Arms the probe for the DNS run that holds the lane now, and starts its observation clear.
-    func startDNSHealthTimer(forwarderPort: Int) {
+    func startDNSHealthTimer() {
         stopDNSHealthTimer()
+        let armed = dnsHealthTimerGeneration
         let manager = systemDNSManager
         let run = NIOLockedValueBox(lanes.dns.observationToken)
         // One reading on its way to the owner at a time: a tick while the last one has not landed adds nothing. Sendable, so the
@@ -1848,7 +1851,9 @@ package final class RuntimeHost {
             let alive = manager.probeLiveness()
             Task { @RuntimeActor [weak self] in
                 hopPending.withLockedValue { $0 = false }
-                self?.handleDNSHealthResult(alive: alive, forwarderPort: forwarderPort, armedBy: token)
+                // Manage system DNS going off and on again takes no lane, so the token alone cannot tell the two timers apart (#451).
+                guard let self, self.dnsHealthTimerGeneration == armed else { return }
+                self.handleDNSHealthResult(alive: alive, armedBy: token)
             }
         }
         dnsHealthTimer = timer
@@ -1868,6 +1873,7 @@ package final class RuntimeHost {
     }
 
     func stopDNSHealthTimer() {
+        dnsHealthTimerGeneration &+= 1
         dnsHealthTimer?.cancel()
         dnsHealthTimer = nil
         dnsHealthTimerRun = nil
@@ -1877,8 +1883,10 @@ package final class RuntimeHost {
     /// One probe reading for the run whose timer `token` armed. Internal so the host's tests can report a reading; the probe itself asks
     /// port 53 through the injected effect. A reading for a run a Stop or newer Start superseded, or taken while the kernel no longer
     /// runs the forwarder, describes no current pipeline and is dropped.
-    func handleDNSHealthResult(alive: Bool, forwarderPort: Int, armedBy token: LifecycleLane.Token) {
-        guard !token.isSuperseded, orchestrator.snapshot.dnsRunState == .running else { return }
+    func handleDNSHealthResult(alive: Bool, armedBy token: LifecycleLane.Token) {
+        // The port the forwarder is bound to now: a DNS edit can have moved it since the timer was armed (#451).
+        guard !token.isSuperseded, orchestrator.snapshot.dnsRunState == .running,
+              let forwarderPort = orchestrator.snapshot.bindings.dnsPort else { return }
         if alive {
             dnsRelayUnresponsive = false
             relayAnswered()
@@ -1891,17 +1899,20 @@ package final class RuntimeHost {
 
         logger.log(.warning, "DNS liveness probe failed. Attempting relay restart.", category: .system)
         let manager = systemDNSManager
+        let timer = dnsHealthTimerGeneration
         deliveries.deliver { [weak self, platformWork, logger] in
             let outcome = await platformWork.run {
                 manager.restartRelayIfManaged(forwarderPort: forwarderPort, logger: logger)
             }
-            self?.finishDNSRelayRestart(outcome, armedBy: token)
+            self?.finishDNSRelayRestart(outcome, armedBy: token, timer: timer)
         }
     }
 
     /// The restart's own final probe is the reading. It is reported whatever happened since, and it sets the observation only for the
-    /// run that asked for it, while the kernel still runs the forwarder.
-    private func finishDNSRelayRestart(_ outcome: SystemDNSManager.RelayRestart, armedBy token: LifecycleLane.Token) {
+    /// run and the timer that asked for it, while the kernel still runs the forwarder.
+    private func finishDNSRelayRestart(
+        _ outcome: SystemDNSManager.RelayRestart, armedBy token: LifecycleLane.Token, timer: UInt64
+    ) {
         dnsRelayRestartInFlight = false
         switch outcome {
         case .notManaged:
@@ -1912,10 +1923,33 @@ package final class RuntimeHost {
         case .unresponsive:
             orchestrator.eventLog.append(RuntimeEvent(kind: .health, event: "dns.pipeline_unresponsive", detail: "source=health_timer"))
         }
-        guard !token.isSuperseded, orchestrator.snapshot.dnsRunState == .running else { return }
+        guard !token.isSuperseded, timer == dnsHealthTimerGeneration, orchestrator.snapshot.dnsRunState == .running else { return }
         dnsRelayUnresponsive = outcome == .unresponsive
         if outcome == .restarted { relayAnswered() }
         requestVPNDNSOverrideRun(pollStatus: true)
+    }
+
+    /// Points the relay at the port a DNS edit's rebind left the forwarder on (#451). The armed timer says the relay is wanted, for a
+    /// kept Stop or switch-off too, whose services may have no journal record (decision 0053). A failed move is retried by the timer.
+    private func followForwarderWithRelay() async {
+        guard dnsHealthTimer != nil, orchestrator.snapshot.dnsRunState == .running,
+              let port = orchestrator.snapshot.bindings.dnsPort else { return }
+        let manager = systemDNSManager, logger = self.logger, events = orchestrator.eventLog
+        let token = lanes.dns.observationToken
+        let failure = await platformWork.run { () -> (any Error)? in
+            manager.serialized {
+                guard !token.isSuperseded, manager.startedRelayTarget != port else { return nil }
+                events.append(RuntimeEvent(kind: .config, event: "dns.relay_retargeted", detail: "port=\(port) reason=forwarder_rebound"))
+                do {
+                    try manager.startRelay(forwarderPort: port, logger: logger)
+                    return nil
+                } catch {
+                    return error
+                }
+            }
+        }
+        guard let failure, !token.isSuperseded else { return }
+        recordSystemDNSApply(failure: failure)
     }
 
     /// The status is read and encoded on the owner, in this turn. The directory and the atomic replacement run on `platformWork`, so
@@ -2084,6 +2118,7 @@ extension RuntimeHost: RuntimeReconcilerHost {
         let new = pass.new
         let platform = pass.platform
 
+        if pass.diff.dnsChanged { await followForwarderWithRelay() }
         if pass.diff.dnsChanged, platform.manageDNSResolvers, !pass.resolversFollowTheirFlag,
            pass.runtime.proxyIsUp || pass.runtime.dnsIsUp {
             // With the tunnel up the reconcile writes the new entries; either
@@ -2343,7 +2378,7 @@ extension RuntimeHost: RuntimeReconcilerHost {
             }
             let landed = saved && applyFailure == nil
             recordSystemDNSApply(failure: applyFailure)
-            startDNSHealthTimer(forwarderPort: forwarderPort)
+            startDNSHealthTimer()
             if landed { surfaceWritten(.systemDNS) }
             requestVPNDNSOverrideRun(pollStatus: true)
             return landed
@@ -2366,7 +2401,7 @@ extension RuntimeHost: RuntimeReconcilerHost {
             if case .relayKept(let reason, let services) = restore {
                 // The probe's relay restart keeps the relay that still serves those services up.
                 keptServing(operation: "switch_off", reason: reason, loopbackServices: services)
-                if let port = orchestrator.snapshot.bindings.dnsPort { startDNSHealthTimer(forwarderPort: port) }
+                if orchestrator.snapshot.bindings.dnsPort != nil { startDNSHealthTimer() }
             }
             if restore == .restored { surfaceWritten(.systemDNS) }
             return restore == .restored

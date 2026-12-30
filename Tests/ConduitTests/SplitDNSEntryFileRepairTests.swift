@@ -313,7 +313,7 @@ final class SplitDNSEntryFileRepairTests: XCTestCase {
         config.transparentProxyEnabled = true
         config.dnsInterceptRules = [DNSInterceptRule(pattern: "*.intercept.test")]
         try manager.applyEntryFiles(config: config, logger: nil)
-        try manager.applyInterceptFiles(config: config, logger: nil)
+        try manager.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil)
         var edited = config
         edited.dnsInterceptRules[0].enabled = false
         XCTAssertTrue(manager.unconfiguredRecordedFilesPresent(config: edited), "the disabled rule's file is residue")

@@ -3878,8 +3878,8 @@ final class DaemonRuntimeHostTests: XCTestCase {
         let onMainBefore = privilege.mainThreadOperations.filter { $0 == .startDNSRelay }.count
 
         let token = host.lanes.dns.observationToken
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: token)
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: token)
+        host.handleDNSHealthResult(alive: false, armedBy: token)
+        host.handleDNSHealthResult(alive: false, armedBy: token)
         await host.deliveries.drain()
 
         XCTAssertEqual(privilege.commands(matching: .startDNSRelay).count, startsBefore + 1, "one restart for the two ticks")
@@ -3895,7 +3895,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         let privilege = harness.machine.privilege
         let startsBefore = privilege.commands(matching: .startDNSRelay).count
 
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: host.lanes.dns.observationToken)
+        host.handleDNSHealthResult(alive: false, armedBy: host.lanes.dns.observationToken)
         await host.deliveries.drain()
 
         XCTAssertEqual(privilege.commands(matching: .startDNSRelay).count, startsBefore)
@@ -5005,7 +5005,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         var enabled = config
         enabled.transparentProxyEnabled = true
         enabled.dnsInterceptRules[0].enabled = true
-        try host.dnsManager.applyInterceptFiles(config: enabled, logger: nil)
+        try host.dnsManager.applyInterceptFiles(config: enabled, forwarderPort: 5053, logger: nil)
         XCTAssertNotNil(harness.machine.resolverFile(for: "intercept.test"))
         XCTAssertTrue(harness.journal.scopes(for: .resolverFile).contains("intercept.test"))
         XCTAssertTrue(host.dnsManager.unconfiguredRecordedFilesPresent(config: config), "the disabled rule's file is residue")

@@ -375,8 +375,7 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         let kept = await running.host.stopDNS()
         XCTAssertEqual(kept.keptServing, [.dns])
         XCTAssertNotNil(running.host.dnsHealthTimer, "the relay's probe still runs for the service on it")
-        let port = try XCTUnwrap(running.host.orchestrator.snapshot.bindings.dnsPort)
-        running.host.handleDNSHealthResult(alive: true, forwarderPort: port, armedBy: running.host.lanes.dns.observationToken)
+        running.host.handleDNSHealthResult(alive: true, armedBy: running.host.lanes.dns.observationToken)
         await running.host.deliveries.drain()
         XCTAssertNil(client.arm, "a good reading after the Stop does not put the relay back in front of the VPN")
 

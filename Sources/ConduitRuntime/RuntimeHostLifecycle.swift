@@ -647,7 +647,7 @@ extension RuntimeHost {
         await orchestrator.startDNS()
         if let stop = current() { return stop }
         let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
-        let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
+        let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
         let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
         let (systemDNSWasWritten, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
             var written = false
@@ -680,7 +680,7 @@ extension RuntimeHost {
                 do {
                     try resolvers.refreshInterceptFiles(
                         config: config,
-                        interceptReady: interceptReady,
+                        interceptPort: interceptPort,
                         forwarderRunning: forwarderRunning,
                         logger: logger
                     )
@@ -696,7 +696,7 @@ extension RuntimeHost {
         guard forwarderRunning else { return .failed }
         if platform.manageSystemDNS {
             // Whether or not `apply` succeeded: a refused or failed apply is what the probe's relay restart exists to retry.
-            startDNSHealthTimer(forwarderPort: forwarderPort)
+            startDNSHealthTimer()
             requestVPNDNSOverrideRun(pollStatus: true)
         }
         return .running
@@ -837,7 +837,7 @@ extension RuntimeHost {
         if case .relayKept(let reason, let services) = restore {
             keptServing(operation: "stop", reason: reason, loopbackServices: services)
             effect.keptServing.insert(.dns)
-            if holdsLane(effect, .dns), let port = orchestrator.snapshot.bindings.dnsPort { startDNSHealthTimer(forwarderPort: port) }
+            if holdsLane(effect, .dns), orchestrator.snapshot.bindings.dnsPort != nil { startDNSHealthTimer() }
             return false
         }
         if restore == .restored { surfaceWritten(.systemDNS) }
@@ -845,7 +845,7 @@ extension RuntimeHost {
         await orchestrator.stopDNS()
         // The proxy's own clear removes every resolver file; a proxy that stays up keeps its entry files.
         if terminal || holdsLane(effect, .dns), !proxyStops, platform.manageDNSResolvers {
-            let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
+            let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
             let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
             await platformWork.run {
                 resolvers.serialized {
@@ -853,7 +853,7 @@ extension RuntimeHost {
                     do {
                         try resolvers.refreshInterceptFiles(
                             config: config,
-                            interceptReady: interceptReady,
+                            interceptPort: interceptPort,
                             forwarderRunning: forwarderRunning,
                             logger: logger
                         )

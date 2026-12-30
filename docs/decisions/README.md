@@ -96,3 +96,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0070](0070-tlx-on-pull-requests-and-main.md) | Use tlx alone for routine pull requests and pushes to main | accepted | implemented | pending |
 | [0071](0071-parallel-vpn-model-checks.md) | Run the VPN checkers in parallel and test progress proofs alongside TLC | accepted | implemented | passed |
 | [0072](0072-release-packages-on-tags-and-dispatch.md) | Build release packages on version tags and manual runs | accepted | implemented | none |
+| [0073](0073-the-relay-follows-the-forwarder.md) | The DNS relay follows the forwarder to a new port | proposed | implemented | none |

@@ -92,6 +92,8 @@ Reviewed through `bbaf9775` for 0.8.1. Compare every covered declaration before 
 
 Removing the unused Foundation import in `SplitDNSVPNGate.swift` leaves `GateAdmits`, `Wanted` and the file operations unchanged. The gate still takes the same reports in order.
 
+The port an intercept resolver file names (#451). `applyProxySurfaces` hands the resolver sweep the forwarder's bound port instead of a flag. The entry files, their order on the platform queue and `runtimeStarted` are unchanged.
+
 | Model | Code |
 | --- | --- |
 | `store`, `Read`, `Notify`, `pendingCb`, `liveSubs` | `SystemTunnelStore` / `TunnelStoreReading.read`, `subscribe` (configd marks each subscription once; a cancelled session's queued callback may still run, `FakeTunnelStore.signalsQueuedBeforeCancelStillRun`) |

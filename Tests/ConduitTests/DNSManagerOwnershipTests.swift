@@ -67,7 +67,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         try entries.clear(config: config, logger: nil)
 
         let intercepts = makeManager()
-        try intercepts.applyInterceptFiles(config: config, logger: nil)
+        try intercepts.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil)
         XCTAssertTrue(intercepts.hasManagedState())
     }
 
@@ -188,7 +188,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         try manager.applyEntryFiles(config: config, logger: nil)
         recording.atLoginwindow = true
         XCTAssertThrowsError(try manager.applyEntryFiles(config: config, logger: nil))
-        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil))
         XCTAssertEqual(PlatformStateJournal(fileURL: journal.fileURL).scopes(for: .resolverFile), ["corp.example"])
         recording.atLoginwindow = false
         try manager.clearRecorded(configs: [config], logger: nil)
@@ -310,7 +310,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         XCTAssertThrowsError(try manager.applyEntryFiles(config: makeConfig(), logger: nil))
         var interceptConfig = makeInterceptConfig()
         interceptConfig.dns.transparentProxyEnabled = true
-        XCTAssertThrowsError(try manager.applyInterceptFiles(config: interceptConfig, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: interceptConfig, forwarderPort: 5053, logger: nil))
         XCTAssertTrue(recording.commands.isEmpty)
         XCTAssertEqual(try Data(contentsOf: journalDirectory.appendingPathComponent("platform-state.json")), Data("{ truncated".utf8))
     }

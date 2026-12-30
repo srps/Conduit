@@ -120,10 +120,10 @@ final class DNSManagerVPNGatingTests: XCTestCase {
     }
 
     func testApplyInterceptFilesWritesTheForwarderAddress() throws {
-        try manager.applyInterceptFiles(config: makeConfig(), logger: nil)
+        try manager.applyInterceptFiles(config: makeConfig(), forwarderPort: 49_152, logger: nil)
         XCTAssertEqual(appliedDomains(), ["intercepted.example"])
         let command = recording.commands(matching: .applyDNS).first { $0.first == "intercepted.example" }
-        XCTAssertEqual(Array(command?.dropFirst() ?? []), ["127.0.0.1", "5053"])
+        XCTAssertEqual(Array(command?.dropFirst() ?? []), ["127.0.0.1", "49152"], "the bound port, not the configured one")
     }
 
     /// Cleanup must not consult the enable flags: by the time it runs,

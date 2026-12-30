@@ -801,7 +801,7 @@ package final class DNSManager: @unchecked Sendable {
     /// listener is down blackholes the domain for every client on the machine
     /// and survives the process that wrote it. `stopDNS` pairs this with
     /// `clearInterceptFiles`.
-    package func applyInterceptFiles(config: ProxyConfig, logger: (any LogSink)?) throws {
+    package func applyInterceptFiles(config: ProxyConfig, forwarderPort: Int, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
         let interceptDomains = getInterceptDomains(from: config)
@@ -811,7 +811,7 @@ package final class DNSManager: @unchecked Sendable {
         }
         try journal?.requireReadableForApply()
         for domain in interceptDomains {
-            try writeResolver(domain: domain, servers: "127.0.0.1", port: config.dnsForwarderPort)
+            try writeResolver(domain: domain, servers: "127.0.0.1", port: forwarderPort)
         }
         logger?.log(.notice, "Applied \(interceptDomains.count) intercept resolver file(s) for the DNS forwarder.", category: .system)
     }
@@ -832,20 +832,20 @@ package final class DNSManager: @unchecked Sendable {
     /// stack).
     ///
     /// - Parameters:
-    ///   - interceptReady: `ProxyOrchestratorBindings.dnsInterceptReady`.
+    ///   - interceptPort: `ProxyOrchestratorBindings.dnsInterceptPort`.
     ///   - forwarderRunning: whether the forwarder claims to be up, which is
     ///     the only case where "not ready" is a surprise worth a warning; at
     ///     proxy start it has not been asked to bind yet, and this call is
     ///     there purely to sweep files a killed instance stranded.
     package func refreshInterceptFiles(
         config: ProxyConfig,
-        interceptReady: Bool,
+        interceptPort: Int?,
         forwarderRunning: Bool,
         logger: (any LogSink)?
     ) throws {
         operations.lock()
         defer { operations.unlock() }
-        guard interceptReady else {
+        guard let interceptPort else {
             if forwarderRunning, !config.enabledInterceptRules.isEmpty {
                 logger?.log(
                     .warning,
@@ -856,7 +856,7 @@ package final class DNSManager: @unchecked Sendable {
             try clearInterceptFiles(config: config, logger: logger)
             return
         }
-        try applyInterceptFiles(config: config, logger: logger)
+        try applyInterceptFiles(config: config, forwarderPort: interceptPort, logger: logger)
     }
 
     /// Removes only the intercept-rule resolver files (all rules, enabled or
