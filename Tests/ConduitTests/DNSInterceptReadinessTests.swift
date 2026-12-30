@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
+import PlatformMac
 @testable import ProxyKernel
 
 /// `dnsInterceptReady` gates whether `/etc/resolver/<domain>` intercept files
@@ -126,5 +127,63 @@ final class DNSInterceptReadinessTests: XCTestCase {
         XCTAssertNil(orchestrator.snapshot.bindings.dnsPort)
         XCTAssertNil(orchestrator.snapshot.bindings.transparentProxyPort)
         XCTAssertFalse(orchestrator.snapshot.bindings.dnsInterceptReady)
+    }
+
+    // MARK: - No route to port 443 (#451)
+
+    /// Without the helper's relay an intercepted client reaches port 443 only where something else accepts.
+    @RuntimeActor
+    func testARefusedRelayIsReadyOnlyWhereSomethingElseAccepts() async {
+        for accepts in [false, true] {
+            let client = RecordingPrivilegeClient()
+            client.failing = [.startTCPRelay]
+            let orchestrator = interceptOrchestrator(client: client) { _, port in
+                XCTAssertEqual(port, 443)
+                return accepts
+            }
+            await orchestrator.startDNS()
+            XCTAssertEqual(orchestrator.snapshot.dnsRunState, .running, "DNS serves without the intercept")
+            XCTAssertEqual(orchestrator.snapshot.bindings.dnsInterceptReady, accepts)
+            XCTAssertEqual(orchestrator.snapshot.dnsError == nil, accepts)
+            XCTAssertEqual(orchestrator.eventLog.events.filter { $0.event == "transparent_proxy.unavailable" }.map(\.detail),
+                           accepts ? [] : ["host=127.0.0.1 reason=relay_refused"])
+            await orchestrator.stopDNS()
+        }
+    }
+
+    /// The next start asks the helper again.
+    @RuntimeActor
+    func testTheNextStartPublishesOnceTheRelayStarts() async {
+        let client = RecordingPrivilegeClient()
+        client.failing = [.startTCPRelay]
+        let orchestrator = interceptOrchestrator(client: client) { _, _ in false }
+        await orchestrator.startDNS()
+        XCTAssertFalse(orchestrator.snapshot.bindings.dnsInterceptReady)
+        await orchestrator.stopDNS()
+        client.failing = []
+        await orchestrator.startDNS()
+        XCTAssertTrue(orchestrator.snapshot.bindings.dnsInterceptReady)
+        XCTAssertNil(orchestrator.snapshot.dnsError)
+        await orchestrator.stopDNS()
+    }
+
+    @RuntimeActor
+    private func interceptOrchestrator(
+        client: RecordingPrivilegeClient, probe: @escaping @Sendable (String, Int) -> Bool
+    ) -> ProxyOrchestrator {
+        var config = ProxyConfig.testFixture()
+        config.upstreams = []
+        config.localPort = 0
+        config.dnsForwarderEnabled = true
+        config.dnsForwarderPort = 0
+        config.transparentProxyEnabled = true
+        config.transparentProxyIP = "127.0.0.1"
+        config.transparentProxyPort = 0
+        config.dnsInterceptRules = [DNSInterceptRule(pattern: "*.intercepted.example", interceptIP: "127.0.0.1", enabled: true)]
+        return ProxyOrchestrator(
+            config: config, logger: DiscardingLogSink(),
+            relayCommand: { try client.execute($0.operation, values: $0.values) },
+            relayAcceptProbe: probe
+        )
     }
 }

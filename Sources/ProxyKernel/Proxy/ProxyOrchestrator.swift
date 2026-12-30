@@ -18,6 +18,8 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
     /// installation is gated on this — see `DNSManager.applyInterceptFiles`.
     package var transparentProxyHost: String?
     package var transparentProxyPort: Int?
+    /// Nothing accepts at the intercept address, and the forwarder answers for the names itself (`withdrawIntercepts`).
+    package var interceptsWithdrawn: Bool
     package var tunnels: [TunnelBindingInfo]
 
     package init(
@@ -31,6 +33,7 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
         dnsPort: Int? = nil,
         transparentProxyHost: String? = nil,
         transparentProxyPort: Int? = nil,
+        interceptsWithdrawn: Bool = false,
         tunnels: [TunnelBindingInfo] = []
     ) {
         self.proxyHost = proxyHost
@@ -43,6 +46,7 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
         self.dnsPort = dnsPort
         self.transparentProxyHost = transparentProxyHost
         self.transparentProxyPort = transparentProxyPort
+        self.interceptsWithdrawn = interceptsWithdrawn
         self.tunnels = tunnels
     }
 
@@ -60,10 +64,11 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
     /// before the transparent proxy bound — `transparentProxyPort` nil, this
     /// predicate false, and the resolver files silently withheld from a
     /// perfectly healthy stack.
-    package var dnsInterceptReady: Bool { dnsInterceptPort != nil }
+    package var dnsInterceptReady: Bool { dnsPort != nil && transparentProxyPort != nil }
 
-    /// The port an intercept resolver file names, while `dnsInterceptReady`: the bound one, which a configured 0 is not (#451).
-    package var dnsInterceptPort: Int? { transparentProxyPort == nil ? nil : dnsPort }
+    /// The port an intercept resolver file names: the bound one, which a configured 0 is not (#451). It stays through a withdrawal,
+    /// because only the forwarder can keep a name refused in strict mode. Without the file the system's own servers answer for it.
+    package var dnsInterceptPort: Int? { transparentProxyPort != nil || interceptsWithdrawn ? dnsPort : nil }
 
     package var localPACURL: String? {
         guard let localPACHost, let localPACPort else { return nil }
@@ -82,6 +87,7 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
         self.dnsPort = try c.decodeIfPresent(Int.self, forKey: .dnsPort)
         self.transparentProxyHost = try c.decodeIfPresent(String.self, forKey: .transparentProxyHost)
         self.transparentProxyPort = try c.decodeIfPresent(Int.self, forKey: .transparentProxyPort)
+        self.interceptsWithdrawn = try c.decodeIfPresent(Bool.self, forKey: .interceptsWithdrawn) ?? false
         self.tunnels = try c.decodeIfPresent([TunnelBindingInfo].self, forKey: .tunnels) ?? []
     }
 }
@@ -1268,6 +1274,9 @@ package final class ProxyOrchestrator {
         )
     }()
 
+    /// The intercept address nothing accepts on (`withdrawIntercepts`), until the next DNS start or stop.
+    private let deadInterceptBox = NIOLockedValueBox<String?>(nil)
+
     /// Internal so a test can hand in, before the first start, a forwarder whose `willBindTCP` holds a start inside its bind.
     lazy var dnsForwarder: LocalDNSForwarder = LocalDNSForwarder(
         group: MultiThreadedEventLoopGroup.singleton,
@@ -1293,6 +1302,13 @@ package final class ProxyOrchestrator {
         },
         doHRoute: { [routingBox] in routingBox.withLockedValue { $0.doHRoute } },
         localProxyPort: { [server = localProxyServer] in server.listeningPort },
+        // The origin's address sends the client direct, so it needs what the transparent proxy's own direct fallback needs. Without it
+        // the client is refused at the intercept address, as `transparent_proxy.blocked` would refuse it.
+        withheldIntercept: { [configBox, routingBox, deadInterceptBox] in
+            let cause = routingBox.withLockedValue { $0.cause }
+            guard HTTPProxyHandler.directFallbackAllowed(strictMode: configBox.current.strictMode, cause: cause) else { return nil }
+            return deadInterceptBox.withLockedValue { $0 }
+        },
         // A signal only: the hop reads the running core's counters when it runs. A stop clears them, and a later start's core counts
         // from zero, so a hop that lands after either publishes that operation's counts, never the ones it was queued with.
         onMetrics: { [weak self] in
@@ -1862,7 +1878,10 @@ package final class ProxyOrchestrator {
     /// Binds the forwarder, then the transparent proxy, as one effect for `epoch`, and publishes each only while `epoch` is the latest. A
     /// stop admitted during the bind closes what it bound once the effect ends. A config restart runs this under the epoch it captured, so
     /// it never renews a start that a newer stop took away.
-    private func runDNSStart(epoch: Int) async {
+    ///
+    /// `priorPort` is the port a restart closed. If the configured one cannot be bound, the forwarder goes back to it: under managed
+    /// system DNS the relay still points there, and a forwarder that is down fails every lookup on the Mac (#451).
+    private func runDNSStart(epoch: Int, priorPort: Int? = nil) async {
         guard dnsLifecycle.isCurrent(epoch) else { return }
         mutateSnapshot {
             $0.dnsRunState = .starting
@@ -1877,10 +1896,17 @@ package final class ProxyOrchestrator {
                 if self.dnsForwarder.listeningPort != nil {
                     await self.closeDNSListeners()
                 }
-                try await self.dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: currentConfig.dnsForwarderPort)
+                var portRefusal: String?
+                do {
+                    try await self.dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: currentConfig.dnsForwarderPort)
+                } catch {
+                    guard let priorPort, priorPort != currentConfig.dnsForwarderPort, self.dnsLifecycle.isCurrent(epoch) else { throw error }
+                    portRefusal = try await self.returnForwarder(to: priorPort, from: currentConfig.dnsForwarderPort, after: error)
+                }
                 guard self.dnsLifecycle.isCurrent(epoch) else { return }
                 self.mutateSnapshot {
                     $0.dnsRunState = .running
+                    $0.dnsError = portRefusal
                     $0.bindings.dnsHost = self.dnsForwarder.listeningHost
                     $0.bindings.dnsPort = self.dnsForwarder.listeningPort
                 }
@@ -1901,6 +1927,20 @@ package final class ProxyOrchestrator {
                 $0.dnsError = message
             }
         }
+    }
+
+    /// Binds the port the forwarder had before an edit whose port `refusal` kept it from. Returns what to show the user.
+    private func returnForwarder(to priorPort: Int, from port: Int, after refusal: any Error) async throws -> String {
+        do {
+            try await dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: priorPort)
+        } catch {
+            logStore.log(.warning, "DNS could not return to port \(priorPort) either: \(error.displayDescription)", category: .network)
+            throw refusal
+        }
+        emitEvent(.config, "dns.port_refused", detail: "port=\(port) kept=\(priorPort) error=\(refusal.displayDescription)")
+        let message = "DNS could not use port \(port) and stays on port \(priorPort): \(refusal.displayDescription)"
+        logStore.log(.warning, message, category: .network)
+        return message
     }
 
     package func stopDNS() async {
@@ -1926,6 +1966,7 @@ package final class ProxyOrchestrator {
     /// Restarts the running forwarder on the applied config as one operation under `epoch`, the running start the caller found admitted:
     /// a start or stop admitted after it supersedes the restart, which neither rebinds nor publishes after that operation.
     private func restartDNS(epoch: Int) async {
+        let priorPort = snapshot.bindings.dnsPort
         if await runInfallibleEffect(dnsLifecycle, epoch: epoch, category: .network, { await self.closeDNSListeners() }),
            dnsLifecycle.isCurrent(epoch) {
             mutateSnapshot {
@@ -1936,7 +1977,7 @@ package final class ProxyOrchestrator {
                 $0.bindings.dnsHost = nil
                 $0.bindings.dnsPort = nil
             }
-            await runDNSStart(epoch: epoch)
+            await runDNSStart(epoch: epoch, priorPort: priorPort)
         }
         // A start or stop admitted during the teardown or the rebind owns the forwarder and the snapshot now. Not a failure.
         guard !dnsLifecycle.isCurrent(epoch) else { return }
@@ -3562,29 +3603,27 @@ package final class ProxyOrchestrator {
         do {
             try await transparentProxy.start(host: ip, port: port)
         } catch {
-            logStore.log(
-                .warning,
-                "Transparent proxy failed to start on \(ip):\(port): \(error.displayDescription)",
-                category: .proxy
-            )
-            if relayStarted {
-                await stopTCPRelay()
-            }
+            await withdrawIntercepts(host: ip, reason: "bind_failed", epoch: epoch, because: """
+                the transparent proxy could not start on \(ip):\(port): \(error.displayDescription)
+                """)
             return
         }
 
         if relayStarted, let boundPort = transparentProxy.listeningPort, boundPort != relayTarget,
            !(await startTCPRelay(listenPort: 443, targetPort: boundPort, host: ip)) {
-            // The listener is up but the relay still points at the
-            // provisional port. Publishing would hand every intercepted
-            // domain an address that refuses; stop instead, and say so.
-            logStore.log(
-                .warning,
-                "Transparent proxy bound \(ip):\(boundPort) but the relay could not be re-pointed at it; not publishing.",
-                category: .proxy
-            )
-            await stopTCPRelay()
-            await transparentProxy.stop()
+            // The relay still points at the provisional port, which refuses.
+            await withdrawIntercepts(host: ip, reason: "relay_not_moved", epoch: epoch, because: """
+                the helper did not point the relay on \(ip):443 at port \(boundPort)
+                """)
+            return
+        }
+
+        // Clients connect to port 443, so without the helper's relay something else must accept there: this listener, if it is
+        // configured on 443, or a relay the user runs. A host without a relay command writes no resolver files.
+        if relayCommand != nil, !relayStarted, !(await relayAccepts(host: ip)) {
+            await withdrawIntercepts(host: ip, reason: "relay_refused", epoch: epoch, because: """
+                the helper did not start the relay on \(ip):443. Check that the helper is installed and up to date
+                """)
             return
         }
 
@@ -3600,13 +3639,32 @@ package final class ProxyOrchestrator {
         startTransparentRelayTimer()
     }
 
+    /// Turns intercepts off until the next DNS start, because intercepted clients would reach nothing at `host`. The names still ask the
+    /// forwarder, which resolves them as if no rule matched where they may go direct and otherwise keeps them refused.
+    private func withdrawIntercepts(host: String, reason: String, epoch: Int, because cause: String) async {
+        // A start that failed or timed out here can still have landed in the helper.
+        await stopTCPRelay()
+        await transparentProxy.stop()
+        guard dnsLifecycle.isCurrent(epoch) else { return }
+        deadInterceptBox.withLockedValue { $0 = host }
+        emitEvent(.health, "transparent_proxy.unavailable", detail: "host=\(host) reason=\(reason)")
+        let message = "DNS intercept is off: \(cause). Stop and start DNS to try again."
+        logStore.log(.warning, message, category: .proxy)
+        mutateSnapshot {
+            $0.bindings.interceptsWithdrawn = true
+            $0.dnsError = $0.dnsError.map { "\($0) \(message)" } ?? message
+        }
+    }
+
     private func stopTransparentProxy() async {
+        deadInterceptBox.withLockedValue { $0 = nil }
         stopTransparentRelayTimer()
         if tcpRelayActive { await stopTCPRelay() }
         await transparentProxy.stop()
         mutateSnapshot {
             $0.bindings.transparentProxyHost = nil
             $0.bindings.transparentProxyPort = nil
+            $0.bindings.interceptsWithdrawn = false
         }
     }
 
@@ -3783,14 +3841,18 @@ package final class ProxyOrchestrator {
     }
 
     private func probeAndReissueTransparentRelay(host: String, targetPort: Int, under fence: RelayReassertFence) async {
+        guard !(await relayAccepts(host: host)) else { return }
+        await reissueTransparentRelay(host: host, targetPort: targetPort, under: fence)
+    }
+
+    /// Whether anything accepts on the port intercepted clients connect to. Its connect can sit out a timeout, so it runs off the owner.
+    private func relayAccepts(host: String) async -> Bool {
         let probe = relayAcceptProbe
-        let accepting = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(returning: probe(host, 443))
             }
         }
-        guard !accepting else { return }
-        await reissueTransparentRelay(host: host, targetPort: targetPort, under: fence)
     }
 
     /// The probe ran outside the slot, so a slow connect never holds up a stop's teardown. The reissue runs inside it: a DNS stop admitted

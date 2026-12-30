@@ -45,6 +45,11 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - With **Manage system DNS** on, changing the DNS port no longer cuts off
   every lookup on the Mac. The relay on port 53 and the intercept resolver
   files follow the port the forwarder is bound to (#451).
+- Changing the DNS port to one another process holds leaves DNS on the
+  port it had, with a notice. Before, DNS went down (#451).
+- When the helper cannot open port 443 for DNS intercept, Conduit says so
+  and turns intercepts off. Before, they showed as ready while every
+  intercepted name failed (#451).
 - Stopping only the proxy keeps the intercept resolver files that DNS
   still serves. A domain with both a split-DNS entry and an intercept rule
   uses the intercept while DNS runs and the entry otherwise (#450).

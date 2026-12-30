@@ -3,12 +3,13 @@ import ConduitRuntime
 import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
+import NIOPosix
 import PlatformMac
 import ProxyAuth
 import ProxyKernel
 
-/// `pm-sim dns-port-follows-forwarder` (#451) and `pm-sim dns-resolver-owners` (#450): what the host publishes about its DNS, through
-/// the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
+/// `pm-sim dns-port-follows-forwarder`, `dns-port-taken` and `dns-intercept-withdrawn` (#451), and `dns-resolver-owners` (#450): what the
+/// host publishes about its DNS, through the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
 /// target, the resolver files and the services' DNS servers.
 enum DNSPublicationScenarios {
     private static let entryDomain = "corp.example"
@@ -57,6 +58,78 @@ enum DNSPublicationScenarios {
             _ = await stage.host.stopDNS()
             check("a DNS Stop restores the service's servers and stops the relay",
                   stage.serviceDNS == Stage.ownServers && !stage.machine.dnsRelayRunning)
+        }
+    }
+
+    /// A DNS port edit onto a port another process holds, under managed system DNS. The forwarder goes back to the port it had, which the
+    /// relay and the intercept file name, and says why. The next edit is a normal one.
+    @RuntimeActor
+    static func portTaken() async throws -> ScenarioResult {
+        let holder = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        defer { holder.close(promise: nil) }
+        guard let taken = holder.localAddress?.port else { throw ScenarioExecutionError(message: "the held port has no address") }
+        return try await run(
+            name: "dns-port-taken", platform: PlatformIntegrationConfig(manageDNSResolvers: true, manageSystemDNS: true),
+            probe: HeldDNSProbe(), configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
+        ) { stage, check in
+            try await stage.host.startRuntime()
+            let first = stage.boundPort
+            try await stage.reload { $0.dnsForwarderPort = taken }
+            let shown = try await stage.shownDNSError()
+            check("DNS still runs, on the port it had", first != nil && stage.host.status().dnsRunState == ModuleRunState.running.rawValue && stage.boundPort == first)
+            check("the relay and the intercept file name that port",
+                  stage.machine.dnsRelayRunning && stage.relayTarget == first && stage.file(interceptDomain) == stage.forwarderFile)
+            check("the status names both ports",
+                  shown?.contains("port \(taken) ") == true && shown?.contains("port \(first ?? 0):") == true)
+            check("the refusal is one event", try await stage.recorded("dns.port_refused", "port=\(taken) kept=\(first ?? 0)"))
+
+            try await stage.reload { $0.dnsForwarderPort = 0 }
+            let cleared = try await stage.shownDNSError() == nil
+            check("the next edit takes effect and clears the notice",
+                  cleared && stage.host.status().dnsRunState == ModuleRunState.running.rawValue && stage.relayTarget == stage.boundPort)
+        }
+    }
+
+    /// Only resolver files bring an intercepted name to Conduit here, and nothing can listen at the intercept address. The file must stay:
+    /// without it the system's own servers would send the client direct, which strict mode forbids.
+    @RuntimeActor
+    static func withdrawnInterceptFile() async throws -> ScenarioResult {
+        // Loopback, but no interface has it, so the listener cannot bind.
+        let address = "127.99.99.99"
+        return try await run(
+            name: "dns-intercept-withdrawn", platform: PlatformIntegrationConfig(manageDNSResolvers: true), probe: HeldDNSProbe(),
+            configure: {
+                $0.strictMode = true
+                $0.transparentProxyIP = address
+                $0.dnsInterceptRules = [DNSInterceptRule(pattern: "*.\(interceptDomain)", interceptIP: address, enabled: true)]
+            }
+        ) { stage, check in
+            @RuntimeActor func answer() async throws -> [UInt8]? {
+                guard let port = stage.boundPort else { return nil }
+                let query = DNSWireFormat.buildQuery(domain: "api.\(interceptDomain)", txID: 0x4511, qtype: 1)
+                return try await DNSBurstClient.ask([query], port: port, group: MultiThreadedEventLoopGroup.singleton).first
+            }
+            try await stage.host.startRuntime()
+            check("the withdrawal is reported",
+                  try await stage.recorded("transparent_proxy.unavailable", "host=\(address) reason=bind_failed"))
+            check("the intercept file still names the forwarder", stage.file(interceptDomain) != nil && stage.file(interceptDomain) == stage.forwarderFile)
+            let refused: [UInt8] = [127, 99, 99, 99]
+            // Off the VPN strict mode lets traffic go direct, so the rule applies once the VPN is up.
+            stage.vpn.emit(.connected)
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            var strict = try await answer()
+            while strict?.suffix(4) != refused[...], ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+                strict = try await answer()
+            }
+            check("in strict mode the name stays at the address that refuses it", strict?.suffix(4) == refused[...])
+
+            try await stage.reload { $0.strictMode = false }
+            check("out of strict mode the file stays", stage.file(interceptDomain) == stage.forwarderFile)
+            let open = try await answer()
+            check("and the name resolves as if no rule matched", open != nil && open?.suffix(4) != refused[...])
+            _ = await stage.host.stopDNS()
+            check("a DNS Stop removes the file", stage.file(interceptDomain) == nil)
         }
     }
 
@@ -149,6 +222,8 @@ enum DNSPublicationScenarios {
         private let locations: FakeNetworkLocationStore
         private var config: ProxyConfig
         private var platform: PlatformIntegrationConfig
+        /// One per host.
+        private var clients: RuntimeInMemoryClients?
 
         init(host: RuntimeHost, machine: FakeMachine, vpn: FakeVPNStatusObserver, environment: RuntimeEnvironment,
              locations: FakeNetworkLocationStore, config: ProxyConfig, platform: PlatformIntegrationConfig) {
@@ -167,6 +242,13 @@ enum DNSPublicationScenarios {
         var serviceDNS: NetworkSettingValue? { try? locations.snapshot().services[0].dns["ServerAddresses"] }
         var forwarderFile: String? { boundPort.map { "nameserver 127.0.0.1\nport \($0)" } }
         func file(_ domain: String) -> String? { machine.resolverFile(for: domain) }
+
+        /// The DNS error the app and `pmctl` are shown.
+        func shownDNSError() async throws -> String? {
+            let clients = try self.clients ?? host.makeInMemoryControlClient(profile: .inProcessApp())
+            self.clients = clients
+            return try await clients.control.readSnapshot(deadline: .after(.seconds(10), from: ContinuousClock.now)).dnsError
+        }
 
         func recorded(_ event: String, _ detail: String) async throws -> Bool {
             _ = await host.flushEvents()

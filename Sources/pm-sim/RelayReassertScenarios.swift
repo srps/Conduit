@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOPosix
 import PlatformMac
 import ProxyKernel
 
@@ -69,6 +70,54 @@ enum RelayReassertScenarios {
         )
     }
 
+    /// `pm-sim intercept-relay-refused` (#451): with nothing accepting on the intercept address's port 443, intercepts are off, so the
+    /// names resolve as if there were no rule, or stay refused in strict mode, which lets nothing go direct. With a relay the user runs
+    /// there, or no refusal, they are on.
+    @RuntimeActor
+    static func relayRefused() async throws -> ScenarioResult {
+        let start = Date()
+        var assertions: [ScenarioAssertion] = []
+        let intercept = "127.0.0.1"
+        for (name, refused, accepts, strict, on) in [
+            ("a refused relay with nothing on port 443", true, false, false, false),
+            ("the same in strict mode", true, false, true, false),
+            ("a refused relay with the user's own on port 443", true, true, false, true),
+            ("a started relay", false, false, false, true),
+        ] {
+            let client = RecordingPrivilegeClient()
+            client.failing = refused ? [.startTCPRelay] : []
+            let orchestrator = makeOrchestrator(client: client, relay: HeldStep(), configure: {
+                $0.dohProviders = ["http://127.0.0.1:9/dns-query"]
+                $0.strictMode = strict
+                $0.transparentProxyEnabled = true
+                $0.transparentProxyIP = intercept
+                $0.transparentProxyPort = 0
+                $0.dnsInterceptRules = [DNSInterceptRule(pattern: "*.intercept.example", interceptIP: intercept, enabled: true)]
+            }, probe: { _, _ in accepts })
+            await orchestrator.startDNS()
+            let snapshot = orchestrator.snapshot
+            assertions.append(.init("\(name): DNS runs", snapshot.dnsRunState == .running))
+            assertions.append(.init("\(name): intercepts are \(on ? "ready" : "not ready")", snapshot.bindings.dnsInterceptReady == on))
+            let events = orchestrator.eventLog.events.filter { $0.event == "transparent_proxy.unavailable" }.map(\.detail)
+            assertions.append(.init("\(name): \(on ? "nothing is" : "the reason is") reported",
+                                    events == (on ? [] : ["host=\(intercept) reason=relay_refused"]) && (snapshot.dnsError == nil) == on))
+            if let port = snapshot.bindings.dnsPort {
+                let query = DNSWireFormat.buildQuery(domain: "api.intercept.example", txID: 0x4510, qtype: 1)
+                let replies = try await DNSBurstClient.ask([query], port: port, group: MultiThreadedEventLoopGroup.singleton)
+                let intercepted = replies.first.map { $0.suffix(4) == [127, 0, 0, 1] }
+                assertions.append(.init("\(name): the name \(on || strict ? "gets" : "does not get") the intercept address",
+                                        intercepted == (on || strict)))
+            }
+            await orchestrator.stopDNS()
+        }
+        return ScenarioResult(
+            name: "intercept-relay-refused", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0,
+            clientsClosedEarly: 0, totalBytes: 0, durationSeconds: Date().timeIntervalSince(start),
+            aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
+            assertions: assertions, notes: []
+        )
+    }
+
     private struct SlotWitness {
         var heldOnPlatformQueue = false
         var queueLabel: String?
@@ -115,10 +164,12 @@ enum RelayReassertScenarios {
     private static func makeOrchestrator(
         client: RecordingPrivilegeClient,
         relay: HeldStep,
+        configure: (inout ProxyConfig) -> Void = { _ in },
         probe: @escaping @Sendable (String, Int) -> Bool
     ) -> ProxyOrchestrator {
         var config = GenericDefaults.shared.makeConfig()
         config.dnsForwarderPort = 0
+        configure(&config)
         let work = PlatformWork(label: relayQueueLabel)
         return ProxyOrchestrator(
             config: config,

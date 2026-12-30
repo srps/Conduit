@@ -80,6 +80,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)?
     private let doHRoute: @Sendable () -> DoHRoute
     private let localProxyPort: @Sendable () -> Int?
+    private let withheldIntercept: @Sendable () -> String?
     private let onMetrics: (@Sendable () -> Void)?
     private let tuning: DNSForwarderTuning
     private let tcpMaximumConnections: Int
@@ -132,6 +133,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         onResolutionRecovered: (@Sendable (DNSResolutionRecovery) -> Void)? = nil,
         doHRoute: @escaping @Sendable () -> DoHRoute = { .proxyAndDirect },
         localProxyPort: @escaping @Sendable () -> Int? = { nil },
+        // An intercept address nothing accepts on: a name whose rule gives it resolves as if the rule were off (#451).
+        withheldIntercept: @escaping @Sendable () -> String? = { nil },
         onMetrics: (@Sendable () -> Void)? = nil,
         // Exposed only so tests can drive the slow-lookup and idle rules
         // without waiting out the production timeouts.
@@ -154,6 +157,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         self.onResolutionRecovered = onResolutionRecovered
         self.doHRoute = doHRoute
         self.localProxyPort = localProxyPort
+        self.withheldIntercept = withheldIntercept
         self.onMetrics = onMetrics
         self.tuning = tuning
         self.tcpMaximumConnections = tcpMaximumConnections
@@ -187,6 +191,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             doHRoute: { .proxyAndDirect },
             localProxyPort: { nil },
             pathSatisfied: { true },
+            withheldIntercept: { nil },
             onMetrics: nil,
             tuning: DNSForwarderTuning()
         )
@@ -231,6 +236,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             doHRoute: doHRoute,
             localProxyPort: localProxyPort,
             pathSatisfied: { [pathSatisfied] in pathSatisfied.withLockedValue { $0 } },
+            withheldIntercept: withheldIntercept,
             onMetrics: onMetrics,
             tuning: tuning,
             eventSink: eventSink,
@@ -651,6 +657,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     private let doHRoute: @Sendable () -> DoHRoute
     private let localProxyPort: @Sendable () -> Int?
     private let pathSatisfied: @Sendable () -> Bool
+    private let withheldIntercept: @Sendable () -> String?
     private let onMetrics: (@Sendable () -> Void)?
     private let tuning: DNSForwarderTuning
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
@@ -771,6 +778,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         doHRoute: @escaping @Sendable () -> DoHRoute,
         localProxyPort: @escaping @Sendable () -> Int?,
         pathSatisfied: @escaping @Sendable () -> Bool,
+        withheldIntercept: @escaping @Sendable () -> String?,
         onMetrics: (@Sendable () -> Void)? = nil,
         tuning: DNSForwarderTuning,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
@@ -791,6 +799,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         self.doHRoute = doHRoute
         self.localProxyPort = localProxyPort
         self.pathSatisfied = pathSatisfied
+        self.withheldIntercept = withheldIntercept
         self.onMetrics = onMetrics
         let delegate = ProxyChallengeRefusingDelegate(client: .doh) { event in
             eventSink?(event)
@@ -2008,7 +2017,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         let rules = config.enabledInterceptRules
         guard !rules.isEmpty else { return nil }
         for rule in rules where rule.matches(domain) {
-            return rule.interceptIP
+            return rule.interceptIP == withheldIntercept() ? nil : rule.interceptIP
         }
         return nil
     }

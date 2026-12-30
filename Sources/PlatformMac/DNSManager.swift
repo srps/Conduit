@@ -474,8 +474,8 @@ package final class DNSManager: @unchecked Sendable {
     /// at the local DNS forwarder.
     ///
     /// These files are written *only* by `applyInterceptFiles`, which its
-    /// callers invoke exclusively once the forwarder and the transparent
-    /// proxy are both listening (`ProxyOrchestratorBindings.dnsInterceptReady`).
+    /// callers invoke exclusively once the forwarder answers for the rules
+    /// (`ProxyOrchestratorBindings.dnsInterceptPort`).
     /// `apply` must never write them, and `isApplied` must never demand them:
     /// `apply` runs at proxy start, before the forwarder binds — and in the
     /// GUI host, whether or not it ever will, since nothing there acts on
@@ -849,12 +849,13 @@ package final class DNSManager: @unchecked Sendable {
     /// these files.
     ///
     /// Contract for callers: invoke this only when
-    /// `ProxyOrchestratorBindings.dnsInterceptReady` is true — the forwarder
-    /// bound *and* the transparent proxy accepting. The file tells the system
-    /// resolver that `<domain>` is answered at `127.0.0.1:<port>`, and the
-    /// forwarder answers with the intercept IP; a file written while either
-    /// listener is down blackholes the domain for every client on the machine
-    /// and survives the process that wrote it. `stopDNS` pairs this with
+    /// `ProxyOrchestratorBindings.dnsInterceptPort` is set: the forwarder
+    /// bound, and the transparent proxy either accepting or withdrawn, when
+    /// the forwarder decides whether a name may go direct (#451). The file
+    /// tells the system resolver that `<domain>` is answered at
+    /// `127.0.0.1:<port>`; written before that, it blackholes the domain for
+    /// every client on the machine, and it survives the process that wrote
+    /// it. `stopDNS` pairs this with
     /// `clearInterceptFiles`.
     package func applyInterceptFiles(config: ProxyConfig, forwarderPort: Int, logger: (any LogSink)?) throws {
         operations.lock()

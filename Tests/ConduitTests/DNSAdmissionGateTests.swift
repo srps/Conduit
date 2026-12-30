@@ -279,7 +279,7 @@ final class DNSAdmissionGateTests: XCTestCase {
             configProvider: { ProxyConfig.testFixture() },
             doHRoute: { .proxyAndDirect },
             localProxyPort: { nil },
-            pathSatisfied: { true },
+            pathSatisfied: { true }, withheldIntercept: { nil },
             onMetrics: nil,
             tuning: DNSForwarderTuning()
         )

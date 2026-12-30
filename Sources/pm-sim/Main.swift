@@ -128,6 +128,9 @@ enum PMSim {
               dns-split-detection-failed DNS: a pushed-resolver store that cannot be read drops the detected set; the next reading restores it (0044)
               dns-split-detection-retries DNS: a pushed-resolver store that cannot be created or subscribed to is retried on the read schedule until it reads (0048, #304)
               dns-port-follows-forwarder DNS: the relay, its health restart and the intercept files follow the forwarder to the port it bound (#451)
+              dns-port-taken          DNS: a port edit onto a port in use keeps DNS on the port it had, and says so (#451)
+              dns-intercept-withdrawn DNS: with nothing at the intercept address, the resolver file stays, so strict mode still refuses the name (#451)
+              intercept-relay-refused DNS: with nothing on the intercept address's port 443, intercepted names resolve normally (#451)
               dns-resolver-owners     DNS: each resolver file has one owner through a reload, a VPN change and a Stop of one module (#450)
               dns-offvpn-network-resolver DNS: off the VPN with DoH blocked, the network's own DNS server answers; routing and the PAC recover (0050)
               dns-offvpn-network-resolver-not-following DNS: the same with dnsFollowVPNResolvers off (0059)
@@ -386,6 +389,9 @@ enum PMSim {
         "dns-split-detection-failed",
         "dns-split-detection-retries",
         "dns-port-follows-forwarder",
+        "dns-port-taken",
+        "dns-intercept-withdrawn",
+        "intercept-relay-refused",
         "dns-resolver-owners",
         "dns-offvpn-network-resolver",
         "dns-offvpn-network-resolver-not-following",
@@ -675,6 +681,12 @@ enum PMSim {
             return [try await SplitDNSFollowsVPNScenarios.detectionRetries()]
         case "dns-port-follows-forwarder":
             return [try await DNSPublicationScenarios.portFollowsForwarder()]
+        case "dns-intercept-withdrawn":
+            return [try await DNSPublicationScenarios.withdrawnInterceptFile()]
+        case "dns-port-taken":
+            return [try await DNSPublicationScenarios.portTaken()]
+        case "intercept-relay-refused":
+            return [try await RelayReassertScenarios.relayRefused()]
         case "dns-resolver-owners":
             return [try await DNSPublicationScenarios.resolverOwners()]
         case "dns-offvpn-network-resolver":

@@ -458,7 +458,7 @@ final class DNSTCPListenerTests: XCTestCase {
                 },
                 doHRoute: { .proxyAndDirect },
                 localProxyPort: { nil },
-                pathSatisfied: { true },
+                pathSatisfied: { true }, withheldIntercept: { nil },
                 onMetrics: nil,
                 tuning: DNSForwarderTuning()
             )
