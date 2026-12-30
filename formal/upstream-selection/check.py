@@ -30,7 +30,7 @@ shared.OUT = HERE / ".out"
 
 SAFETY = ["TypeOK", "AskedOnce", "FailoverNamesDial", "NotReplayed", "NothingAfterEnd", "CompanyInSilence",
           "LiveOneServes", "UnsentMovesOn", "SentPostEnds"]
-ACTIONS = ["BlamedForCause", "FrontByAnswer", "ReturnsByOne", "BackIsLast", "PACOrderKept"]
+ACTIONS = ["BlamedForCause", "WorkIsNoted", "FrontByAnswer", "ReturnsByOne", "BackIsLast", "PACOrderKept"]
 PROGRESS = ["RequestEnds", "BackEnds"]
 shared.TEMPORAL.update(PROGRESS)
 
@@ -75,7 +75,7 @@ MUTANTS = [  # (name, what the code would do, edits, property, check whose bound
     ("everyone-at-once", "a request asks the next upstream without waiting for silence",
      [("/\\ Running(req[r]) \\subseteq req[r].quiet\n\n", "\n\n")], "CompanyInSilence", "outcomes-scored"),
     ("loser-runs-on", "the attempts that lost are not closed",
-     [('Over("served", u)]', '[Over("served", u) EXCEPT !.run = [req[r].run EXCEPT ![u] = "off"], !.ep = req[r].ep]]')],
+     [('Heard(r, u, Over("served", u))', 'Heard(r, u, [Over("served", u) EXCEPT !.run = [req[r].run EXCEPT ![u] = "off"], !.ep = req[r].ep])')],
      "NothingAfterEnd", "outcomes-scored"),
     ("silence-waits", "a hung upstream keeps the request until its timeout, which fails it: #310's question 1, option B",
      [("/\\ Running(req[r]) \\subseteq req[r].quiet\n\n", "/\\ Running(req[r]) = {}\n\n"),
@@ -91,8 +91,17 @@ MUTANTS = [  # (name, what the code would do, edits, property, check whose bound
        '    /\\ req\' = Ended(r, u, req[r].kind = "connect")\n    /\\ standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]\n'
        '    /\\ UNCHANGED <<path, endpoint, changes, edits>>')], "action:BlamedForCause", "outcomes-scored"),
     ("winner-blames-all", "every attempt that lost steps back, the one just started included",
-     [("Beaten(r, u) == req[r].quiet \\ {u}", "Beaten(r, u) == Running(req[r]) \\ {u}")],
+     [("Beaten(r, u) == (req[r].quiet \\ req[r].proved) \\ {u}", "Beaten(r, u) == (Running(req[r]) \\ req[r].proved) \\ {u}")],
      "action:BlamedForCause", "outcomes-scored"),
+    ("silent-site-blames", "a silent attempt blames its upstream although others were answered meanwhile (decision 0076)",
+     [("Beaten(r, u) == (req[r].quiet \\ req[r].proved) \\ {u}", "Beaten(r, u) == req[r].quiet \\ {u}")],
+     "action:BlamedForCause", "outcomes-scored"),
+    ("work-unnoticed", "an error reply is not taken as a sign that the upstream works",
+     [("/\\ req' = Heard(r, u, [req[r] EXCEPT", "/\\ req' = [req EXCEPT ![r] = [req[r] EXCEPT"),
+      ("!.errors = @ \\cup {u}])\n", "!.errors = @ \\cup {u}]]\n")], "action:WorkIsNoted", "outcomes-scored"),
+    ("old-address-proves", "an answer from the address before an edit clears an attempt at the new one",
+     [('req[s].run[u] # "off" /\\ req[s].ep[u] = req[r].ep[u] THEN', 'req[s].run[u] # "off" THEN')],
+     "action:WorkIsNoted", "identity"),
     ("error-blames", "an error reply steps the upstream back, so a blocked site moves traffic off it: today's bug",
      [('standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "front"]', 'standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]')],
      "action:BlamedForCause", "outcomes-scored"),

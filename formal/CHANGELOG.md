@@ -30,6 +30,14 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-30: silence counts only against an upstream that answers nobody (#579)
+
+- Intent: a site that a proxy blocks by not replying must not move other requests off that proxy, and a proxy that hangs must still step back.
+- Change: `UpstreamSelection.tla` notes for each attempt whether its address answered another request since it began. `Beaten` leaves those attempts out, `BlamedForCause` requires it, and the new action property `WorkIsNoted` checks the note itself. New mutants `silent-site-blames`, `work-unnoticed` and `old-address-proves`. The other mutants, the bounds and the jobs do not change.
+- Coverage: the seven checks of the design pass at the same depths with more states: `outcomes-scored` and `progress` 1,236,700 at 24, `outcomes-pac` 1,009,327 at 24, `three-upstreams` 3,176,475 at 19 (unchanged, it has one request), `three-upstreams-shared` 14,823,288 at 33, `identity` 11,311,284 at 25, `return` 193,659 at 21. All 23 mutants are caught by the property they should break.
+- Evidence: local runs with tlx 0.2.1 and TLC 1.7.4. They agree on every verdict, and on states and depth for every completed search (`check.py --mutants --engine both`).
+- Limits: as for #574. It describes the design ([decision 0076](../docs/decisions/0076-a-silent-upstream-that-answers-others.md)), not code, and has no durations.
+
 ## 2026-12-30: a model of the upstream selection for #310 (#574)
 
 - Intent: show today's retry that asks the failed upstream again as a counterexample, and check the design that replaces it.
