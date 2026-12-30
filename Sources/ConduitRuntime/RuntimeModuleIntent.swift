@@ -9,8 +9,8 @@ enum RuntimeModuleAction: Equatable, Sendable {
     case start
     case conditionalActivation
     /// The legacy whole-host facade's DNS Start (decision 0036 keeps that facade's behavior). It is a member like `start` and clears DNS's
-    /// fence once authorized, but it stages and grants only DNS's configured intent and is no new DNS configuration intent. It is never on
-    /// a wire.
+    /// fence once authorized, but it stages and grants only DNS's configured intent and is no new DNS configuration intent. A client
+    /// asks for it only as part of `startRuntime` (decision 0080).
     case configuredStart
 }
 

@@ -30,8 +30,11 @@ enum PMCtl {
             case .events:
                 try printEvents(options)
             case .reload:
-                try await options.session().reload()
-                print("Reloaded Conduit's settings.")
+                print(try await options.session().reload()
+                    ? "Reloaded Conduit's settings." : "Read the settings. Conduit is stopped, so they apply when it starts.")
+            case .start:
+                let started = try await options.session().start()
+                print(started.isEmpty ? "The settings turn nothing on." : "Running: \(started.map(\.rawValue).joined(separator: ", ")).")
             case .status:
                 let status = try await options.session().status()
                 if options.json {
@@ -63,6 +66,7 @@ enum PMCtl {
           pmctl diag [--state-dir <path>] [--socket <path>] [--output <path>]
           pmctl events [--state-dir <path>] [--events-file <path>] [--json] [--follow]
           pmctl reload [--state-dir <path>] [--socket <path>]
+          pmctl start [--state-dir <path>] [--socket <path>]
           pmctl status [--state-dir <path>] [--socket <path>] [--json]
           pmctl stop [--state-dir <path>] [--socket <path>]
           pmctl test <upstream> [--state-dir <path>] [--socket <path>] [--json]
@@ -75,6 +79,8 @@ enum PMCtl {
           --socket <path>     Explicit control socket path
           --json              Print the answer as JSON
           --help, -h          Show this help
+
+        stop turns everything off until the next start and changes no setting.
 
         Specify each path option once. For a path starting with a dash, use ./-path.
         An explicit --socket takes precedence over --state-dir.
@@ -396,7 +402,7 @@ enum PMCtl {
 }
 
 private enum Command: String {
-    case diag, events, reload, status, stop, test
+    case diag, events, reload, start, status, stop, test
 }
 
 private struct Options {

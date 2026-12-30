@@ -65,7 +65,7 @@ enum RuntimeServiceFixtures {
             ordinaryLaneCapacity: 2,
             readLaneCapacity: 2,
             streamLaneCapacity: streamLanes,
-            stopLaneCapacityPerModule: 1,
+            stopLaneCapacityPerScope: 1,
             subscriberLimit: subscribers,
             ringCapacity: ringCapacity,
             ringByteCapacity: ringByteCapacity,

@@ -3,30 +3,47 @@ import ConduitShared
 import CryptoKit
 import Foundation
 
-/// A partition of request aliases and of stop slots: ordinary commands, or one control module's stops.
+/// What one Stop stops. Each scope has its own slots, lane and aliases, so neither ordinary work nor another scope's Stop holds it up.
+package enum RuntimeStopScope: Hashable, Sendable, CaseIterable {
+    case module(ControlModule)
+    /// Every module, with no setting changed (decision 0080).
+    case runtime
+
+    package static let allCases: [RuntimeStopScope] = ControlModule.allCases.map { .module($0) } + [.runtime]
+
+    package var modules: Set<ControlModule> {
+        switch self {
+        case .module(let module): [module]
+        case .runtime: Set(ControlModule.allCases)
+        }
+    }
+}
+
+/// A partition of request aliases and of stop slots: ordinary commands, or the stops of one scope.
 enum RuntimePartition: Hashable, Sendable {
     case ordinary
-    case stop(ControlModule)
+    case stop(RuntimeStopScope)
     /// The process quit and its reserved flushes (decision 0015). Neither waits on ordinary capacity: the host's terminal latch admits one
     /// quit per host, and its window each declared flush once, so the partition holds at most three operations.
     case quit
 
-    static let all: [RuntimePartition] = [.ordinary, .quit] + ControlModule.allCases.map { RuntimePartition.stop($0) }
+    static let all: [RuntimePartition] = [.ordinary, .quit] + RuntimeStopScope.allCases.map { .stop($0) }
 
     static func of(_ command: ControlRuntimeCommand) -> RuntimePartition {
         switch command {
-        case .stop(let module): .stop(module)
+        case .stop(let module): .stop(.module(module))
+        case .stopRuntime: .stop(.runtime)
         case .quit: .quit
-        case .start, .restart, .testDNS, .testUpstream, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged, .reload,
+        case .start, .restart, .startRuntime, .testDNS, .testUpstream, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged, .reload,
              .checkSystemDNSRelease: .ordinary
         }
     }
 
-    /// The module of a stop partition, and nil for every other one.
-    var stopModule: ControlModule? {
+    /// The scope of a stop partition, and nil for every other one.
+    var stopScope: RuntimeStopScope? {
         switch self {
         case .ordinary, .quit: nil
-        case .stop(let module): module
+        case .stop(let scope): scope
         }
     }
 }

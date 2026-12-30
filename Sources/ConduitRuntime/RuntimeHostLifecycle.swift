@@ -1117,12 +1117,15 @@ extension RuntimeHost {
     /// owner, preparation and effect path as a module Start. A DNS forwarder that fails beside a started proxy settles DNS alone, as before.
     package func startRuntime() async throws {
         _ = try await runStart(
-            PrivateModuleSlots(proxy: .start, dns: .configuredStart, tunnels: .start),
+            Self.wholeRuntimeStart,
             expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil),
             operation: .runtimeStart,
             restartsProxy: false
         )
     }
+
+    /// Everything the saved settings turn on: DNS starts only as they say, and is not enabled by it.
+    static let wholeRuntimeStart = PrivateModuleSlots<RuntimeModuleAction>(proxy: .start, dns: .configuredStart, tunnels: .start)
 
     /// The legacy whole-runtime facade Stop over the one Stop path: it fences every module and persists no DNS disable. A Stop while an
     /// identical one is out joins it rather than queueing another teardown. A Stop on the way to `exit` is the process quit (`shutdown`).

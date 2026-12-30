@@ -37,8 +37,8 @@ final class RuntimeServiceAliasTableTests: XCTestCase {
         var table = RuntimeAliasTable(limits: limits)
         let now = ContinuousClock.now
         table.record(RuntimeServiceFixtures.requestID(1), origin: .ordinary(fingerprint: fingerprint(1)), partition: .ordinary, admission: stop, now: now)
-        table.record(RuntimeServiceFixtures.requestID(2), origin: .ordinary(fingerprint: fingerprint(2)), partition: .stop(.dns), admission: stop, now: now)
-        table.record(RuntimeServiceFixtures.requestID(3), origin: .ordinary(fingerprint: fingerprint(3)), partition: .stop(.dns), admission: stop, now: now)
+        table.record(RuntimeServiceFixtures.requestID(2), origin: .ordinary(fingerprint: fingerprint(2)), partition: .stop(.module(.dns)), admission: stop, now: now)
+        table.record(RuntimeServiceFixtures.requestID(3), origin: .ordinary(fingerprint: fingerprint(3)), partition: .stop(.module(.dns)), admission: stop, now: now)
         XCTAssertNotNil(table.live(RuntimeServiceFixtures.requestID(1), now: now), "a dns flood never evicts an ordinary alias")
         XCTAssertNil(table.live(RuntimeServiceFixtures.requestID(2), now: now), "the dns partition evicts its own oldest alias")
     }

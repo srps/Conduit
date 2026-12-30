@@ -390,7 +390,7 @@ final class RuntimeServiceLifetimeTests: XCTestCase {
         let client = try makeClient(harness, transport)
         let incarnation = RuntimeServiceFixtures.incarnation(1)
         let deadline = RuntimeDeadline.after(.seconds(5), from: harness.timing.now)
-        XCTAssertEqual(harness.limits.stopLaneCapacityPerModule, 1)
+        XCTAssertEqual(harness.limits.stopLaneCapacityPerScope, 1)
         harness.timing.holdCancelledCompletions()
 
         let answered = Answered()
@@ -405,12 +405,12 @@ final class RuntimeServiceLifetimeTests: XCTestCase {
         let held = await awaitState { harness.timing.heldCancellationCount == 1 }
         XCTAssertTrue(held, "the answered Stop cancelled its timer, whose completion is held")
         XCTAssertFalse(answered.value, "the caller is not answered while the timer still holds the Stop's slot")
-        XCTAssertEqual(transport.lanes.inFlight(.stop(.proxy)), 1)
+        XCTAssertEqual(transport.lanes.inFlight(.stop(.module(.proxy))), 1)
         guard queued, held else { return abandonAfterFailure(harness) { first.cancel() } }
 
         harness.timing.releaseHeldCancellations()
         _ = try await first.value
-        XCTAssertEqual(transport.lanes.inFlight(.stop(.proxy)), 0, "the slot was returned before the caller was answered")
+        XCTAssertEqual(transport.lanes.inFlight(.stop(.module(.proxy))), 0, "the slot was returned before the caller was answered")
 
         let second = Task {
             try await client.submit(.stop(.proxy), requestID: RuntimeServiceFixtures.requestID(12), expectedIncarnation: incarnation, deadline: deadline)

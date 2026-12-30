@@ -294,7 +294,7 @@ struct RuntimeEditorLedger: Sendable {
     static func filesWritten(by command: ControlRuntimeCommand) -> [ControlConfigWorkflowFile] {
         switch command {
         case .stop(.dns): [.runtime]
-        case .start, .restart: [.runtime, .platform]
+        case .start, .restart, .startRuntime: [.runtime, .platform]
         default: []
         }
     }

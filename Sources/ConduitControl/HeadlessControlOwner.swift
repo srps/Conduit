@@ -7,8 +7,8 @@ import RuntimeEvents
 
 /// The command owner of a runtime without machine effects, which `pm-proxy` serves (decision 0078).
 ///
-/// It answers status, Stop, reload and upstream tests, and refuses every other command. A Stop stops its own module. When the last module
-/// is down nothing is left to serve, so the process ends: a client that saw its Stop admitted may read a vanished socket as that end.
+/// It answers status, `stopRuntime`, reload and upstream tests, and refuses every other command. Once everything is down nothing is left to
+/// serve, so the process ends: a client that saw its Stop admitted may read a vanished socket as that end.
 @RuntimeActor
 package final class HeadlessControlOwner: ControlCommandOwner {
     package let incarnation = ControlHostIncarnation(rawValue: UUID())
@@ -112,7 +112,7 @@ package final class HeadlessControlOwner: ControlCommandOwner {
     ) -> ControlOwnerFenceResult {
         guard !isEnding else { return .rejected(.hostStopping) }
         switch command {
-        case .stop:
+        case .stopRuntime:
             // Nothing here starts a module again, so a Stop still pending is always the current one.
             guard candidate == nil else { return .joinedCandidate }
             lifecycleRevision += 1
@@ -127,7 +127,7 @@ package final class HeadlessControlOwner: ControlCommandOwner {
             }
             admittedTests[operation] = upstream
             return .admitted
-        case .start, .restart, .testDNS, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged, .checkSystemDNSRelease, .quit:
+        case .stop, .start, .restart, .startRuntime, .testDNS, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged, .checkSystemDNSRelease, .quit:
             return .rejected(.notImplemented)
         }
     }
@@ -136,9 +136,11 @@ package final class HeadlessControlOwner: ControlCommandOwner {
         Task { [self] in
             let outcome: ControlOperationOutcome
             switch command {
-            case .stop(let module):
-                await stop(module)
-                outcome = completed(.stop, .settled)
+            case .stopRuntime:
+                await orchestrator.stopTunnels()
+                await orchestrator.stopDNS()
+                await orchestrator.stopProxy()
+                outcome = completed(.stopRuntime, .settled)
             case .reload:
                 outcome = completed(.reload, .reload(await reloadResult()))
             case .testUpstream:
@@ -150,7 +152,7 @@ package final class HeadlessControlOwner: ControlCommandOwner {
             report.settled(outcome)
             report.quiesced()
             onChange?()
-            if case .stop = command, nothingRuns { await end() }
+            if command == .stopRuntime { await end() }
         }
     }
 
@@ -161,20 +163,6 @@ package final class HeadlessControlOwner: ControlCommandOwner {
     }
 
     // MARK: - Effects
-
-    private func stop(_ module: ControlModule) async {
-        switch module {
-        case .proxy: await orchestrator.stopProxy()
-        case .dns: await orchestrator.stopDNS()
-        case .tunnels: await orchestrator.stopTunnels()
-        }
-    }
-
-    private var nothingRuns: Bool {
-        let state = orchestrator.snapshot
-        return [.stopped, .failed].contains(state.runtimeStatus.state)
-            && [state.dnsRunState, state.tunnelsRunState].allSatisfy { [.stopped, .failed].contains($0) }
-    }
 
     private func reloadResult() async -> ControlReloadResult {
         do {

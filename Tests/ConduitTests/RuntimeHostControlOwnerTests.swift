@@ -2295,6 +2295,48 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertEqual(composed.composition.service.liveOperationCount, 0, "the operation quiesced")
     }
 
+    /// `pmctl stop` and `pmctl start` (decision 0080). The Stop takes everything down and saves nothing, so the Start brings DNS back. A DNS
+    /// module Stop would have saved DNS as off (decision 0015).
+    @RuntimeActor func testARuntimeStopSavesNothingAndAStartBringsEverythingBack() async throws {
+        let composed = try await compose()
+        try await composed.host.startRuntime()
+        let stream = try await composed.client.subscribe(.live, deadline: deadline())
+        defer { stream.cancel() }
+        _ = try await stream.next(deadline())
+        let beforeStop = try await composed.client.readSnapshot(deadline: deadline()).stamp.lifecycleRevision
+        let saved = try Data(contentsOf: composed.harness.environment.configFile)
+
+        let stop = try accepted(try await submit(composed, .stopRuntime))
+        XCTAssertTrue(composed.host.workflow.dnsIntent.fenced, "the fence holds at admission")
+        let stopped = try await finished(stop, on: stream)
+        XCTAssertEqual(completed(stopped), .stopRuntime)
+        XCTAssertFalse(composed.host.runtimeState().proxyIsUp)
+        XCTAssertEqual(composed.host.orchestrator.snapshot.dnsRunState, .stopped)
+        XCTAssertFalse(composed.harness.machine.dnsRelayRunning, "system DNS is restored")
+        XCTAssertEqual(try Data(contentsOf: composed.harness.environment.configFile), saved, "no setting changed")
+
+        let stale = try await submit(composed, .startRuntime(ifLifecycleRevision: beforeStop))
+        XCTAssertEqual(stale, .rejected(.staleRevision), "a Start chosen before the Stop must not undo it")
+        let current = try await composed.client.readSnapshot(deadline: deadline()).stamp.lifecycleRevision
+        let start = try accepted(try await submit(composed, .startRuntime(ifLifecycleRevision: current)))
+        let started = try receipt(try await finished(start, on: stream))
+        XCTAssertEqual(Set(started.modules.map(\.module)), [.proxy, .dns], "it names what it started")
+        XCTAssertTrue(composed.host.runtimeState().proxyIsUp)
+        XCTAssertEqual(composed.host.orchestrator.snapshot.dnsRunState, .running)
+        XCTAssertTrue(composed.harness.machine.dnsRelayRunning)
+        XCTAssertEqual(composed.composition.service.liveOperationCount, 0)
+        XCTAssertTrue(composed.host.controlAdmissions.isEmpty)
+    }
+
+    /// A Quit ends the process, and launchd restarts only a daemon that crashed. One sent over a socket would leave nothing to start again.
+    @RuntimeActor func testAHostServedOverASocketRefusesAQuit() async throws {
+        let composed = try await compose()
+        composed.host.admitsControlQuit = false
+        let quit = try await submit(composed, .quit(total: try ControlWireBudget(5_000), flush: .none))
+        XCTAssertEqual(quit, .rejected(.notImplemented))
+        XCTAssertFalse(composed.host.workflow.isTerminal, "a refused Quit latches nothing")
+    }
+
     /// A second Stop of the same module while the first is pending joins it: one fence, one teardown and one settlement.
     @RuntimeActor func testARepeatedStopJoinsThePendingStopWhileItsFenceStands() async throws {
         let composed = try await compose()
@@ -2347,7 +2389,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         await composed.harness.hold.waitUntilReached()
         let restart1 = try await restart()
         let stopB = try accepted(try await submit(composed, .stop(.proxy)))
-        XCTAssertEqual(composed.composition.service.stopSlotState(.proxy).queued, true, "B queues behind the active A")
+        XCTAssertEqual(composed.composition.service.stopSlotState(.module(.proxy)).queued, true, "B queues behind the active A")
         let restart2 = try await restart()
         let stopC = try accepted(try await submit(composed, .stop(.proxy)))
         let dropped = try await composed.client.outcome(of: stopB, expectedIncarnation: composed.host.incarnation, deadline: deadline())

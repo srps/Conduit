@@ -450,7 +450,7 @@ enum SplitDNSFollowsVPNScenarios {
             aliasCapacityPerPartition: 8, aliasByteCapacityPerPartition: 1 << 20,
             ordinaryPendingCapacity: 2, outcomeCapacity: 8, outcomeByteCapacity: 1 << 20,
             retentionAge: .seconds(60), janitorBatch: 4,
-            ordinaryLaneCapacity: 2, readLaneCapacity: 2, streamLaneCapacity: 2, stopLaneCapacityPerModule: 1, subscriberLimit: 3,
+            ordinaryLaneCapacity: 2, readLaneCapacity: 2, streamLaneCapacity: 2, stopLaneCapacityPerScope: 1, subscriberLimit: 3,
             ringCapacity: 256, ringByteCapacity: 1 << 18, maxEventBytes: 4096,
             ingressCapacity: 256, ingressByteCapacity: 1 << 18, drainItemsPerTurn: 32, drainBytesPerTurn: 1 << 16,
             controlLogCapacity: 8, controlLogByteCapacity: 1 << 14, replayChunkItems: 32, replayChunkBytes: 1 << 14,

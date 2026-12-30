@@ -107,7 +107,7 @@ final class RuntimeClientContractTests: XCTestCase {
     func testTheApprovedCommandSetExcludesConfigApply() throws {
         XCTAssertEqual(
             ControlRuntimeCommandKind.allCases.map(\.rawValue),
-            ["stop", "start", "restart", "test-dns", "test-upstream", "refresh-preflight", "set-launch-at-login", "credentials-changed",
+            ["stop", "start", "restart", "start-runtime", "stop-runtime", "test-dns", "test-upstream", "refresh-preflight", "set-launch-at-login", "credentials-changed",
              "reload", "check-system-dns-release", "quit"]
         )
         // The invalidation names nothing beyond itself: no secret, identity or digest.
@@ -129,6 +129,13 @@ final class RuntimeClientContractTests: XCTestCase {
             try decoder.decode(ControlRuntimeCommand.self, from: Data(#"{"type":"start","module":"proxy"}"#.utf8)), "a Start names its revision"
         )
         XCTAssertThrowsError(try decoder.decode(ControlRuntimeCommand.self, from: Data(#"{"type":"apply-config"}"#.utf8)))
+        XCTAssertThrowsError(
+            try decoder.decode(ControlRuntimeCommand.self, from: Data(#"{"type":"start-runtime"}"#.utf8)), "so does the whole runtime's"
+        )
+        XCTAssertThrowsError(
+            try decoder.decode(ControlRuntimeCommand.self, from: Data(#"{"type":"stop-runtime","module":"dns"}"#.utf8)),
+            "a client that names a module means that module, so it must not stop everything"
+        )
     }
 
     func testAdmissionAndLookupStatesStayDistinctFromSettlement() throws {

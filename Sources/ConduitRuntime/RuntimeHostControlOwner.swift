@@ -19,8 +19,8 @@ extension RuntimeConfigurationWorkflow.EditorCapture {
 
 /// A control operation the host admitted at the service's fence and has not launched. It holds no configuration value.
 enum RuntimeControlAdmission {
-    case stop(RuntimeAdmittedStop, ControlModule)
-    /// A saved Start or Restart, settled with its causal receipt for `request`.
+    case stop(RuntimeAdmittedStop, RuntimeStopScope)
+    /// A saved Start or Restart, or the whole runtime's Start, settled with its causal receipt for `request`.
     case start(RuntimeAdmittedStart, request: ControlRequestID)
     case launchAtLogin(Bool, PrivateBaseline, ControlRequestID)
     /// The quit latched at the fence; its work already runs, and its window holds the one total deadline.
@@ -37,7 +37,7 @@ enum RuntimeControlAdmission {
     case systemDNSRelease
 }
 
-/// The latest control Stop of one module: the service operation and the revision its fence took.
+/// The latest control Stop of one scope: the service operation and the revision its fence took.
 struct RuntimeControlStop {
     let operation: ControlOperationID
     let revision: Int
@@ -119,11 +119,15 @@ extension RuntimeHost: ControlCommandOwner {
     ) -> ControlOwnerFenceResult {
         switch command {
         case .stop(let module):
-            return fenceStop(module, request: request, operation: operation, candidate: candidate)
+            return fenceStop(.module(module), request: request, operation: operation, candidate: candidate)
+        case .stopRuntime:
+            return fenceStop(.runtime, request: request, operation: operation, candidate: candidate)
         case .start(let module, let expected, let companion):
             return fenceSavedStart(
                 module, expected: expected.rawValue, conditionalDNS: companion, restartsProxy: false, request: request, operation: operation
             )
+        case .startRuntime(let expected):
+            return fenceRuntimeStart(expected, request: request, operation: operation)
         case .restart(.proxy, let expected, let companion):
             return fenceProxyRestart(expected, conditionalDNS: companion, request: request, operation: operation)
         case .setLaunchAtLogin(let enabled, let baseline):
@@ -132,6 +136,7 @@ extension RuntimeHost: ControlCommandOwner {
             controlAdmissions[operation] = .launchAtLogin(enabled, baseline, request)
             return .admitted
         case .quit(let total, let flush):
+            guard admitsControlQuit else { return .rejected(.notImplemented) }
             // A quit already latched, by this command or the host's own, admits no second one. A final save under the Quit's own ID could
             // never be told apart from it, so that Quit is refused as conflicting before anything latches.
             guard !workflow.isTerminal, quit == nil else { return .rejected(.hostStopping) }
@@ -187,10 +192,10 @@ extension RuntimeHost: ControlCommandOwner {
             return
         }
         switch admission {
-        case .stop(let stop, let module):
+        case .stop(let stop, let scope):
             Task { [self] in
                 let outcome = await runAdmittedStop(stop)
-                report.settled(controlOutcome(of: outcome, module: module, dnsWrite: stop.facts.dnsWrite))
+                report.settled(controlOutcome(of: outcome, scope: scope, dnsWrite: stop.facts.dnsWrite))
                 report.quiesced()
                 onControlStateChange?()
             }
@@ -277,24 +282,26 @@ extension RuntimeHost: ControlCommandOwner {
 
     // MARK: Fences
 
-    /// A session Stop of one module. A repeated Stop joins the pending one while that Stop's fence is still the module's latest admission;
-    /// otherwise this Stop fences the module again, and a replaced Stop that never launched is released here, as the service drops it.
+    /// A Stop of one module for the session, or of the whole runtime with no setting changed (decision 0080). A repeated Stop joins the
+    /// pending one while that Stop's fence is still the latest admission of every module it stops; otherwise this Stop fences them again,
+    /// and a replaced Stop that never launched is released here, as the service drops it.
     private func fenceStop(
-        _ module: ControlModule,
+        _ scope: RuntimeStopScope,
         request: ControlRequestID,
         operation: ControlOperationID,
         candidate: ControlOperationID?
     ) -> ControlOwnerFenceResult {
-        if let candidate, let latest = controlStops[module], latest.operation == candidate,
-           workflow.revisions[module] == latest.revision {
+        let revisions = workflow.revisions
+        if let candidate, let latest = controlStops[scope], latest.operation == candidate,
+           scope.modules.allSatisfy({ revisions[$0] == latest.revision }) {
             return .joinedCandidate
         }
         if let candidate, case .stop(let replaced, _)? = controlAdmissions.removeValue(forKey: candidate) {
             dropAdmittedStop(replaced)
         }
-        let admitted = admitModuleStop([module], reason: .session, requestID: request)
-        controlAdmissions[operation] = .stop(admitted, module)
-        controlStops[module] = RuntimeControlStop(operation: operation, revision: admitted.revision)
+        let admitted = admitModuleStop(scope.modules, reason: scope == .runtime ? .facade : .session, requestID: request)
+        controlAdmissions[operation] = .stop(admitted, scope)
+        controlStops[scope] = RuntimeControlStop(operation: operation, revision: admitted.revision)
         return .admitted
     }
 
@@ -309,6 +316,28 @@ extension RuntimeHost: ControlCommandOwner {
         request: ControlRequestID,
         operation: ControlOperationID
     ) -> ControlOwnerFenceResult {
+        if let refusal = refusal(unlessAt: expected) { return refusal }
+        return fenceSavedStart(
+            .proxy, expected: workflow.revisions.proxy, conditionalDNS: conditionalDNS, restartsProxy: true, request: request,
+            operation: operation
+        )
+    }
+
+    /// The whole runtime's Start (decision 0080): the host's own `startRuntime`, admitted at the lifecycle revision the client read. A Stop
+    /// or Start admitted since then refuses it, so it never undoes a Stop its client has not seen (decision 0035).
+    private func fenceRuntimeStart(
+        _ expected: ControlLifecycleRevision, request: ControlRequestID, operation: ControlOperationID
+    ) -> ControlOwnerFenceResult {
+        if let refusal = refusal(unlessAt: expected) { return refusal }
+        // The whole-host counter matched in this turn, so no module has moved and each needs no precondition of its own.
+        return admitted(admitModuleStart(
+            Self.wholeRuntimeStart, expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .runtimeStart,
+            restartsProxy: false, requestID: request
+        ), request: request, operation: operation)
+    }
+
+    /// Refuses a request on the whole-host lifecycle counter: the host is ending, or the counter moved since the client read it.
+    private func refusal(unlessAt expected: ControlLifecycleRevision) -> ControlOwnerFenceResult? {
         guard !workflow.isTerminal else {
             emitConfigurationEvents(workflow.terminalRefusal())
             return .rejected(.hostStopping)
@@ -317,10 +346,7 @@ extension RuntimeHost: ControlCommandOwner {
             emitConfigurationEvents(workflow.admissionEvents(.stale(.proxy)))
             return .rejected(.staleRevision)
         }
-        return fenceSavedStart(
-            .proxy, expected: workflow.revisions.proxy, conditionalDNS: conditionalDNS, restartsProxy: true, request: request,
-            operation: operation
-        )
+        return nil
     }
 
     /// A saved Start of one module, the app's menu, Overview and shortcut controls (decision 0037), and the Restart's own admission: the
@@ -350,7 +376,17 @@ extension RuntimeHost: ControlCommandOwner {
         case .dns: .dnsStart
         case .tunnels: .tunnelsStart
         }
-        switch admitModuleStart(actions, expecting: revisions, operation: name, restartsProxy: restartsProxy, requestID: request) {
+        return admitted(
+            admitModuleStart(actions, expecting: revisions, operation: name, restartsProxy: restartsProxy, requestID: request),
+            request: request, operation: operation
+        )
+    }
+
+    /// Keeps an admitted Start for its launch, or answers with the wire's reason for its refusal.
+    private func admitted(
+        _ admission: Result<RuntimeAdmittedStart, RuntimeStartRefusal>, request: ControlRequestID, operation: ControlOperationID
+    ) -> ControlOwnerFenceResult {
+        switch admission {
         case .success(let admitted):
             controlAdmissions[operation] = .start(admitted, request: request)
             return .admitted
@@ -358,25 +394,27 @@ extension RuntimeHost: ControlCommandOwner {
             return .rejected(.staleRevision)
         case .failure(.terminated):
             return .rejected(.hostStopping)
-        case .failure(.intentExhausted), .failure(.stopSaveOwed), .failure(.held), .failure(.notRunning), .failure(.superseded):
+        case .failure(.stopSaveOwed):
+            return .rejected(.stopSaveOwed)
+        case .failure(.intentExhausted), .failure(.held), .failure(.notRunning), .failure(.superseded):
             return .rejected(.internalFailure)
         }
     }
 
     // MARK: Outcomes
 
-    /// A Stop completed when its module is down, by its own teardown or one it joined. A module a newer Start took is not this Stop's.
-    /// Its fence was established at admission either way. A session DNS Stop that attempted its disable save completes with that save's
+    /// A Stop completed when every module of its scope is down, by its own teardown or one it joined. A module a newer Start took is not this
+    /// Stop's. Its fence was established at admission either way. A session DNS Stop that attempted its disable save completes with that save's
     /// causal runtime write, so the client that holds the baseline it was conditional on can recognize the write as its own Stop's. A module
     /// its teardown left serving, because a service still used it after a failed restore, fails as `cleanup_incomplete`.
     private func controlOutcome(
         of stop: RuntimeModuleStopOutcome,
-        module: ControlModule,
+        scope: RuntimeStopScope,
         dnsWrite: RuntimeConfigurationWorkflow.DNSStopWrite?
     ) -> ControlOperationOutcome {
-        if stop.keptServing.contains(module) { return .failed(.cleanupIncomplete) }
-        guard stop.stopped.contains(module) || modulesDown().contains(module) else { return .failed(.staleRevision) }
-        guard let dnsWrite else { return completed(.stop) }
+        if !stop.keptServing.isDisjoint(with: scope.modules) { return .failed(.cleanupIncomplete) }
+        guard scope.modules.isSubset(of: stop.stopped.union(modulesDown())) else { return .failed(.staleRevision) }
+        guard let dnsWrite else { return completed(scope == .runtime ? .stopRuntime : .stop) }
         do {
             let write = try ControlDNSDisableWrite(prior: dnsWrite.prior, runtime: try Self.componentWrite(dnsWrite.write))
             return completed(.stop, result: .dnsDisable(write))

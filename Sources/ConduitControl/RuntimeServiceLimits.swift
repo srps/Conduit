@@ -63,13 +63,13 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
     /// its control-log entry. They are measured here, so a replacement is never retained at a guessed size.
     let internalFailureOutcomeBytes: Int
     let internalFailureFinishedBytes: Int
-    /// Request aliases per partition (`RuntimePartition.all`: ordinary, the quit's, and one per stop module), by count and encoded
+    /// Request aliases per partition (`RuntimePartition.all`: ordinary, the quit's, and one per stop scope), by count and encoded
     /// bytes. Aliases are evictable and never pin an operation, and admission never waits for alias room.
     let aliasCapacityPerPartition: Int
     let aliasByteCapacityPerPartition: Int
-    /// Ordinary operations admitted and not yet quiesced. A stop module has its own two slots, one active and one queued.
+    /// Ordinary operations admitted and not yet quiesced. A stop scope has its own two slots, one active and one queued.
     let ordinaryPendingCapacity: Int
-    /// The operation table's bound, derived: the ordinary capacity, two slots per stop module, and the quit's partition, which holds the
+    /// The operation table's bound, derived: the ordinary capacity, two slots per stop scope, and the quit's partition, which holds the
     /// one quit and each final save it reserved (`quitPartitionOperations`).
     let operationCapacity: Int
     /// One operation record holds an identifier and small enums. A queued operation also holds its command, at most
@@ -81,13 +81,13 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
     let retentionAge: Duration
     /// Retained records one janitor turn may remove.
     let janitorBatch: Int
-    /// Transport reservations in flight per lane: ordinary commands, reads, parked stream pulls, and each module's stop. Each lane is
+    /// Transport reservations in flight per lane: ordinary commands, reads, parked stream pulls, and each stop scope. Each lane is
     /// explicit and separate, so a full lane of one kind never refuses another kind. The quit's lane and the private transfer are
     /// structural bounds of one (`quitLaneCapacity`, `privateTransferCapacity`).
     let ordinaryLaneCapacity: Int
     let readLaneCapacity: Int
     let streamLaneCapacity: Int
-    let stopLaneCapacityPerModule: Int
+    let stopLaneCapacityPerScope: Int
     /// Concurrently open subscriptions.
     let subscriberLimit: Int
     /// The total in-flight ordinary-frame reservations across every lane, the quit's included, derived and checked. The private
@@ -157,8 +157,8 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
     let privateTransferRetainedBytes: Int
     let privateInputRetainedBytes: Int
 
-    /// One active and one queued operation per stop module.
-    static let stopSlotsPerModule = 2
+    /// One active and one queued operation per stop scope.
+    static let stopSlotsPerScope = 2
     /// The quit's partition: the one quit the host's latch admits, and each final save it may reserve, admitted once.
     static let quitPartitionOperations = 1 + ControlQuitFlush.Part.allCases.count
     /// The quit's own lane: the host admits one quit.
@@ -182,7 +182,7 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
         ordinaryLaneCapacity: Int,
         readLaneCapacity: Int,
         streamLaneCapacity: Int,
-        stopLaneCapacityPerModule: Int,
+        stopLaneCapacityPerScope: Int,
         subscriberLimit: Int,
         ringCapacity: Int,
         ringByteCapacity: Int,
@@ -208,7 +208,7 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
         let counts = [
             aliasCapacityPerPartition, aliasByteCapacityPerPartition, ordinaryPendingCapacity,
             outcomeCapacity, outcomeByteCapacity, janitorBatch, ordinaryLaneCapacity, readLaneCapacity, streamLaneCapacity,
-            stopLaneCapacityPerModule, subscriberLimit, ringCapacity, ringByteCapacity, maxEventBytes,
+            stopLaneCapacityPerScope, subscriberLimit, ringCapacity, ringByteCapacity, maxEventBytes,
             ingressCapacity, ingressByteCapacity, drainItemsPerTurn, drainBytesPerTurn, controlLogCapacity,
             controlLogByteCapacity, replayChunkItems, replayChunkBytes, collectionRowCapacity, collectionByteCapacity,
             collectionProofCapacityPerKind, collectionRowRevisionsPerKind, collectionRetainedByteCapacity,
@@ -259,12 +259,12 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
         else {
             throw ControlRuntimeWireError.invalidValue
         }
-        let modules = ControlModule.allCases.count
+        let stopScopes = RuntimeStopScope.allCases.count
         // The alias table's own partitions, so the budget counts exactly the partitions it keeps.
         let partitions = RuntimePartition.all.count
         let collectionKinds = ControlCollectionKind.allCases.count
         guard let operations = Self.checkedSum([
-                  ordinaryPendingCapacity, Self.stopSlotsPerModule * modules, Self.quitPartitionOperations,
+                  ordinaryPendingCapacity, Self.stopSlotsPerScope * stopScopes, Self.quitPartitionOperations,
               ]),
               let aliasTotal = Self.checkedProduct(partitions, aliasByteCapacityPerPartition),
               let perOperation = Self.checkedSum([operationRecord, maxRequestBytes]),
@@ -277,7 +277,7 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
               let proofSlots = Self.checkedProduct(collectionKinds, collectionProofCapacityPerKind),
               let proofTotal = Self.checkedProduct(proofSlots, proofBytes),
               let collectionTotal = Self.checkedSum([collectionRetainedByteCapacity, proofTotal, collectionByteCapacity]),
-              let stopLaneTotal = Self.checkedProduct(stopLaneCapacityPerModule, modules),
+              let stopLaneTotal = Self.checkedProduct(stopLaneCapacityPerScope, stopScopes),
               let laneCount = Self.checkedSum([
                   ordinaryLaneCapacity, readLaneCapacity, streamLaneCapacity, stopLaneTotal, Self.quitLaneCapacity,
               ]),
@@ -325,7 +325,7 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
         self.ordinaryLaneCapacity = ordinaryLaneCapacity
         self.readLaneCapacity = readLaneCapacity
         self.streamLaneCapacity = streamLaneCapacity
-        self.stopLaneCapacityPerModule = stopLaneCapacityPerModule
+        self.stopLaneCapacityPerScope = stopLaneCapacityPerScope
         self.subscriberLimit = subscriberLimit
         self.laneCount = laneCount
         self.ringCapacity = ringCapacity
