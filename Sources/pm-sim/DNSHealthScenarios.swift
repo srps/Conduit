@@ -663,7 +663,7 @@ private final class ScriptedInternalServer: ChannelInboundHandler, @unchecked Se
 
 /// One client socket that sends a burst of queries and collects up to 256
 /// replies, so a scenario can count them.
-private final class DNSBurstClient: ChannelInboundHandler, @unchecked Sendable {
+final class DNSBurstClient: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
 
     private let received = NIOLockedValueBox<[[UInt8]]>([])

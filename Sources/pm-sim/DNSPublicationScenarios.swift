@@ -8,8 +8,8 @@ import PlatformMac
 import ProxyAuth
 import ProxyKernel
 
-/// `pm-sim dns-port-follows-forwarder` and `dns-port-taken` (#451), and `pm-sim dns-resolver-owners` (#450): what the host publishes about its DNS, through
-/// the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
+/// `pm-sim dns-port-follows-forwarder`, `dns-port-taken` and `dns-intercept-withdrawn` (#451), and `dns-resolver-owners` (#450): what the
+/// host publishes about its DNS, through the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
 /// target, the resolver files and the services' DNS servers.
 enum DNSPublicationScenarios {
     private static let entryDomain = "corp.example"
@@ -87,6 +87,49 @@ enum DNSPublicationScenarios {
             let cleared = try await stage.shownDNSError() == nil
             check("the next edit takes effect and clears the notice",
                   cleared && stage.host.status().dnsRunState == ModuleRunState.running.rawValue && stage.relayTarget == stage.boundPort)
+        }
+    }
+
+    /// Only resolver files bring an intercepted name to Conduit here, and nothing can listen at the intercept address. The file must stay:
+    /// without it the system's own servers would send the client direct, which strict mode forbids.
+    @RuntimeActor
+    static func withdrawnInterceptFile() async throws -> ScenarioResult {
+        // Loopback, but no interface has it, so the listener cannot bind.
+        let address = "127.99.99.99"
+        return try await run(
+            name: "dns-intercept-withdrawn", platform: PlatformIntegrationConfig(manageDNSResolvers: true), probe: HeldDNSProbe(),
+            configure: {
+                $0.strictMode = true
+                $0.transparentProxyIP = address
+                $0.dnsInterceptRules = [DNSInterceptRule(pattern: "*.\(interceptDomain)", interceptIP: address, enabled: true)]
+            }
+        ) { stage, check in
+            @RuntimeActor func answer() async throws -> [UInt8]? {
+                guard let port = stage.boundPort else { return nil }
+                let query = DNSWireFormat.buildQuery(domain: "api.\(interceptDomain)", txID: 0x4511, qtype: 1)
+                return try await DNSBurstClient.ask([query], port: port, group: MultiThreadedEventLoopGroup.singleton).first
+            }
+            try await stage.host.startRuntime()
+            check("the withdrawal is reported",
+                  try await stage.recorded("transparent_proxy.unavailable", "host=\(address) reason=bind_failed"))
+            check("the intercept file still names the forwarder", stage.file(interceptDomain) != nil && stage.file(interceptDomain) == stage.forwarderFile)
+            let refused: [UInt8] = [127, 99, 99, 99]
+            // Off the VPN strict mode lets traffic go direct, so the rule applies once the VPN is up.
+            stage.vpn.emit(.connected)
+            let limit = ContinuousClock.now.advanced(by: .seconds(5))
+            var strict = try await answer()
+            while strict?.suffix(4) != refused[...], ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+                strict = try await answer()
+            }
+            check("in strict mode the name stays at the address that refuses it", strict?.suffix(4) == refused[...])
+
+            try await stage.reload { $0.strictMode = false }
+            check("out of strict mode the file stays", stage.file(interceptDomain) == stage.forwarderFile)
+            let open = try await answer()
+            check("and the name resolves as if no rule matched", open != nil && open?.suffix(4) != refused[...])
+            _ = await stage.host.stopDNS()
+            check("a DNS Stop removes the file", stage.file(interceptDomain) == nil)
         }
     }
 
