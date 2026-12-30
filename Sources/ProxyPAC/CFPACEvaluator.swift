@@ -24,7 +24,7 @@
 //     mode keeps unrelated CFRunLoop sources from firing on the dispatch
 //     queue PACRoutingEngine routes us through.
 //
-// `insecureFetcher` keeps the app-target curl fallback out of ProxyPAC so the
+// `insecureFetcher` keeps the curl fallback (PlatformMac) out of ProxyPAC so the
 // evaluator target never shells out or links PlatformMac.
 
 import CoreFoundation
@@ -308,9 +308,9 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     private let insecureFetcher: @Sendable (URL) async throws -> String
     private let downloadWillResume: (@Sendable (URLSession) throws -> Void)?
 
-    /// The SwiftUI app injects a curl-backed fetcher for legacy plaintext PAC
-    /// URLs. Headless daemons get the throwing default (the PAC target
-    /// cannot shell out to curl).
+    /// The app and ConduitDaemon inject `CurlPACFetcher` for plaintext PAC
+    /// URLs. pm-proxy gets the throwing default (the PAC target cannot shell
+    /// out to curl).
     ///
     /// `downloadWillResume` gets each HTTPS download's own session after it is
     /// built and before its request is sent; a throw ends the fetch with that
@@ -343,8 +343,7 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     private static func defaultInsecureFetcher(_ url: URL) async throws -> String {
         throw PACResolverError.fetchFailed(
             "Plaintext PAC URL \(redactedURL(url)) requires an explicit " +
-            "`insecureFetcher` — the app target injects one backed by curl; " +
-            "headless daemons should use an ATS exception or an https PAC URL."
+            "`insecureFetcher`, which this program does not supply. Use an https PAC URL."
         )
     }
 

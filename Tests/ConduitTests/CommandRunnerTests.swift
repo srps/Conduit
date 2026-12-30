@@ -7,7 +7,7 @@ import XCTest
 /// A child that writes past the 64 KiB Darwin pipe buffer blocks in `write`
 /// waiting for a reader that never arrives, while the parent blocks waiting for
 /// a child that can never exit — an unrecoverable hang with no timeout to break
-/// it. Latent only because every caller at the time was terse; `curlPACFetcher`
+/// it. Latent only because every caller at the time was terse; `CurlPACFetcher`
 /// runs the same helper against an arbitrary PAC URL, and corporate PAC files
 /// with large host lists reach 64 KiB without being remarkable.
 ///
@@ -82,7 +82,7 @@ final class CommandRunnerTests: XCTestCase {
     func testOutputBeyondTheCapFailsRatherThanTruncating() {
         runOffThread {
             // ~1.23 MB, past `maxOutputBytes`. Truncating here would hand
-            // `curlPACFetcher` half a PAC script, which routes traffic wrongly
+            // `CurlPACFetcher` half a PAC script, which routes traffic wrongly
             // rather than visibly failing.
             XCTAssertThrowsError(
                 try CommandRunner.run(

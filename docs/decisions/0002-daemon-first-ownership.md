@@ -43,8 +43,10 @@ The proxy runtime runs inside the SwiftUI app. An AppKit termination, force-quit
 
 Remaining (2026-12-14 audit, #369): the app and `ConduitDaemon` now compose the same [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift), and the app reaches it only through the framed clients ([`AppComposition`](../../Sources/Conduit/App/AppComposition.swift), PR #258). That host still runs in the app process. The daemon as the production runtime, its control socket, LaunchAgent lifecycle, exclusive ownership and owner-death recovery, and the app as a client of that daemon (ROADMAP Next 1 to 3) are owned by [#48](https://github.com/srps/Conduit/issues/48).
 
-Does not prove: that the daemon serves a real machine. The production control socket, LaunchAgent install and upgrade, and crash restart are not built, and logged-in-user Keychain, Kerberos and CFNetwork behaviour in the daemon is unvalidated (ROADMAP Next 2).
+Does not prove: that the daemon serves a real machine. The production control socket, LaunchAgent install and upgrade, and crash restart are not built (ROADMAP Next 2).
+
+Sign-in from a LaunchAgent (2026-12-30, macOS 27.3, debug build, ad-hoc signed), against a Samba domain and a Squid proxy in Docker: [`signin-lab`](../../scripts/signin-lab/lab.py) starts `ConduitDaemon` as a launchd job in the login session. It signs in with Kerberos, also with a ticket taken after it started and after launchd restarts it from a kill. It follows a PAC file at a `file:` and an `http:` address. NTLMv2 with a password from the login Keychain also worked, once, with a test build that saved the password itself. Not covered: a real corporate domain, the Apple Kerberos SSO extension, a release-signed build, a locked Keychain, and a start at login.
 
 ## Open questions
 
-None beyond the ROADMAP Next 1 to 3 items.
+- Who saves the NTLM password. See [Credential and Auth Model](../design-daemon-first-control-plane.md#credential-and-auth-model). It is decided before the app becomes a client.

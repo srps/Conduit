@@ -167,6 +167,18 @@ The daemon runs as the logged-in user, so it can use:
 
 The privileged helper never receives credentials and never performs auth.
 
+macOS lets only the exact build that saved a login Keychain entry read it without asking the user (measured 2026-12-30, ad-hoc and self-signed
+certificate). The certificate and the identifier do not help: another build of the same app is asked about too. This has two effects:
+
+- A password the app saves raises an access prompt when the daemon first reads it. Today the app saves the password and sends
+  `credentialsChanged`; once the daemon is a separate process, its read that follows asks the user. Whether **Always Allow** then lasts
+  through later saves is not tested.
+- An update of the daemon raises the prompt once, as an update of the app does today. The daemon starts without a window, so until the
+  user answers, NTLM sign-in fails and Kerberos goes on working.
+
+**Open:** either the daemon saves the password, which the app then has to send it over a private channel, or the app goes on saving it and
+the user approves each read. Signing with an Apple Developer ID may remove the prompt after an update; that is not tested.
+
 ## Migration Sequence
 
 ### Step 1: Lock the Contract
