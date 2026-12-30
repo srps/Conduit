@@ -147,6 +147,11 @@ def check_start_and_stop(work, origin):
 
     daemon.pmctl('stop')
     config = json.loads((daemon.state / 'config.json').read_text())
+    # A start that is admitted and not launched yet shows as stopped too, so a stop that is not sent would let it go ahead.
+    revision = daemon.status()['stamp']['lifecycleRevision']
+    again = daemon.pmctl('stop')
+    report('stop reaches a daemon that shows everything as stopped',
+           again.returncode == 0 and daemon.status()['stamp']['lifecycleRevision'] > revision, again.stderr)
     (daemon.state / 'config.json').write_text(json.dumps({**config, 'profileName': 'Edited'}))
     reloaded = daemon.pmctl('reload')
     report('reload works while it is stopped, and starts nothing',

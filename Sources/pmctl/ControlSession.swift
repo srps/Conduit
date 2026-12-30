@@ -40,28 +40,25 @@ struct ControlSession {
         return receipt.modules.filter { $0.result == .started }.map(\.module)
     }
 
-    /// Stops everything that runs and changes no setting. False when nothing does.
+    /// Stops everything and changes no setting. It is sent whatever the status shows: a Start that is admitted and not launched yet still
+    /// shows as stopped, and only a Stop keeps it from going ahead.
     ///
     /// `pm-proxy` ends with its Stop, so a host that is gone once a Stop may have arrived can have stopped. A host removes its socket only
     /// when everything is down. One that was killed leaves it there, and launchd may be starting another.
-    func stop() async throws -> Bool {
+    func stop() async throws {
         let snapshot = try await status()
-        guard [snapshot.tunnelsRunState, snapshot.dnsRunState].contains(where: { $0 != .stopped }) || snapshot.proxyState != .stopped else {
-            return false
-        }
         var sent = false
         do {
             let operation = try await submit(.stopRuntime, at: snapshot) { sent = true }
             // A newer Stop that took this one's place stops the same modules.
             switch try await outcome(of: operation, at: snapshot) {
-            case .completed, .superseded: return true
+            case .completed, .superseded: return
             case let other: throw ControlSessionError("Conduit did not stop everything: \(Self.describe(other))")
             }
         } catch let error as RuntimeClientError where sent && error.meansHostIsGone {
             guard try await socketIsRemoved() else {
                 throw ControlSessionError("Conduit ended before it confirmed the stop. Run pmctl status to see whether it runs again.")
             }
-            return true
         } catch {
             throw explain(error)
         }

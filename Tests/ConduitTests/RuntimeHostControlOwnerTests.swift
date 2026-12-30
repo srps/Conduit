@@ -2320,7 +2320,10 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let current = try await composed.client.readSnapshot(deadline: deadline()).stamp.lifecycleRevision
         let start = try accepted(try await submit(composed, .startRuntime(ifLifecycleRevision: current)))
         let started = try receipt(try await finished(start, on: stream))
-        XCTAssertEqual(Set(started.modules.map(\.module)), [.proxy, .dns], "it names what it started")
+        XCTAssertEqual(started.modules, [
+            ControlModuleReceipt(module: .proxy, result: .started), ControlModuleReceipt(module: .dns, result: .started),
+            ControlModuleReceipt(module: .tunnels, result: .notConfigured),
+        ], "it names each module and what became of it")
         XCTAssertTrue(composed.host.runtimeState().proxyIsUp)
         XCTAssertEqual(composed.host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertTrue(composed.harness.machine.dnsRelayRunning)

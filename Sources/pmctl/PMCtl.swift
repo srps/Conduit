@@ -43,7 +43,8 @@ enum PMCtl {
                     printHuman(status)
                 }
             case .stop:
-                print(try await options.session().stop() ? "Stopped Conduit." : "Nothing was running.")
+                try await options.session().stop()
+                print("Stopped Conduit.")
             case .test:
                 let result = try await options.session().testUpstream(options.name)
                 if options.json {
