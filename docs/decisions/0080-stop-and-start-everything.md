@@ -56,7 +56,7 @@ The design is disproved if a client can need the whole Stop and be refused it fo
 - [`RuntimeAliasTable`](../../Sources/ConduitControl/RuntimeAliasTable.swift) gives the Stop its place, and [`RuntimeServiceAdmissionTests`](../../Tests/ConduitTests/RuntimeServiceAdmissionTests.swift) fill every other one first (item 6).
 - [`RuntimeControlSocket`](../../Sources/ConduitRuntime/RuntimeControlSocket.swift) opens the daemon's socket (item 8).
 - [`pm-sim daemon-control`](../../Sources/pm-sim/DaemonControlScenario.swift) runs a host that manages the system DNS and proxy of a fake Mac, controlled through its actual socket. It covers each invariant above but the last.
-- [`test-daemon-control.py`](../../scripts/test-daemon-control.py) runs the two built programs. It kills the daemon at random points during commands and starts it again, cuts the connection right after a Stop, sends 32 commands at once, and compares the settings files and the Mac's settings before and after.
+- [`test-daemon-control.py`](../../scripts/test-daemon-control.py) runs the two built programs. It kills the daemon at random points during commands and starts it again, cuts the connection right after a Stop, fills the queue of waiting clients, sends 32 commands at once, and compares the settings files and the Mac's settings before and after.
 - [`signin-lab`](../../scripts/signin-lab/lab.py) stops and starts a daemon that launchd runs, also after a crash.
 
 Does not prove: that a real Mac gets its own DNS servers back after a Stop. Every run above uses a fake Mac or has the macOS settings off.

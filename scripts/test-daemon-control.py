@@ -272,6 +272,31 @@ def check_blocked_socket(work, origin):
     report('SIGTERM still ends it cleanly', daemon.end() == 0)
 
 
+def check_full_queue(work, origin):
+    """macOS refuses a connection to a full queue with the error of a dead socket, so pmctl must not take the first refusal as the end."""
+    print('More clients than the daemon has let in')
+    daemon = Daemon(work, 'f')
+    daemon.run()
+    path, waiting = str(daemon.state / 'control.sock'), []
+    daemon.process.send_signal(signal.SIGSTOP)
+    try:
+        while len(waiting) < 1000:
+            client = socket.socket(socket.AF_UNIX)
+            waiting.append(client)
+            client.settimeout(1)
+            client.connect(path)
+    except OSError:
+        pass
+    asked = subprocess.Popen([PMCTL, 'status', '--state-dir', daemon.state], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.3)
+    daemon.process.send_signal(signal.SIGCONT)
+    for client in waiting:
+        client.close()
+    error = asked.communicate(timeout=30)[1]
+    report('pmctl waits for a place', asked.returncode == 0, f'{len(waiting) - 1} were waiting: {error.strip()}')
+    daemon.end()
+
+
 def check_many_at_once(work, origin):
     print('Many commands at once')
     daemon = Daemon(work, 'd')
@@ -315,7 +340,7 @@ def main():
 
     Daemon.__init__ = tracked
     try:
-        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_blocked_socket, check_many_at_once):
+        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_blocked_socket, check_full_queue, check_many_at_once):
             check(work, origin)
     finally:
         for daemon in running:

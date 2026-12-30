@@ -57,7 +57,7 @@ struct ControlSession {
             }
         } catch let error as RuntimeClientError where sent && error.meansHostIsGone {
             guard try await socketIsRemoved() else {
-                throw ControlSessionError("Conduit ended before it confirmed the stop. Run pmctl status to see whether it runs again.")
+                throw ControlSessionError("Conduit no longer answers and did not confirm the stop. Run pmctl status to see whether it runs.")
             }
         } catch {
             throw explain(error)
