@@ -1,7 +1,7 @@
 # 0073: The DNS relay follows the forwarder to a new port
 
 - Date: 2026-12-30
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-30, #572)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none

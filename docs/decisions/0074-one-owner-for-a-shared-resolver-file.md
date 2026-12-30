@@ -1,7 +1,7 @@
 # 0074: A shared resolver file is the intercept's while DNS serves it
 
 - Date: 2026-12-30
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-30, #572)
 - Implementation: implemented
 - Validation: none
 - Supersedes: none
