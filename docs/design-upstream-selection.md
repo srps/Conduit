@@ -158,7 +158,7 @@ Each of the 19 mutants makes one mistake in the design, several of them today's 
 
 ```sh
 python3 formal/upstream-selection/check.py --mutants                 # tlx, about a minute
-python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it
+python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it, about 10 minutes
 ```
 
 What it does not show:
