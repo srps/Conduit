@@ -80,11 +80,14 @@ The design is disproved if `pm-proxy` needs a machine effect to answer its comma
 
 - [`ConduitControl`](../../Sources/ConduitControl/RuntimeServiceCore.swift) holds the service, its limits and its [in-memory transport](../../Sources/ConduitControl/RuntimeInMemoryTransport.swift), moved out of `ConduitRuntime` with no change in behaviour. [`Package.swift`](../../Package.swift) gives it no `PlatformMac` dependency.
 - The private channel is its own transport, [`RuntimePrivateTransport`](../../Sources/ConduitRuntime/RuntimePrivateEditor.swift), so the service can run without one.
-- [`RuntimeSocketServer`](../../Sources/ConduitControl/RuntimeSocketServer.swift) serves the protocol on a Unix socket, and [`ControlSocketTransport`](../../Sources/ConduitShared/ControlSocketTransport.swift) is its client. Both use one [connection type](../../Sources/ConduitShared/ControlSocketConnection.swift). No shipped program opens the socket yet.
+- [`RuntimeSocketServer`](../../Sources/ConduitControl/RuntimeSocketServer.swift) serves the protocol on a Unix socket, and [`ControlSocketTransport`](../../Sources/ConduitShared/ControlSocketTransport.swift) is its client. Both use one [connection type](../../Sources/ConduitShared/ControlSocketConnection.swift).
 - [`RuntimeSocketFile`](../../Sources/ConduitControl/RuntimeSocketFile.swift) owns the path through a lock file, which also records the socket it made. The next start removes only that one, so it replaces a socket a crash left behind and leaves every other file alone (#483).
 - [`ControlSocketTests`](../../Tests/ConduitTests/ControlSocketTests.swift) cover what a client may claim after each way a request can end. [`pm-sim control-socket`](../../Sources/pm-sim/ControlSocketScenarios.swift) runs the actual service, server and client together, and kills a second process that serves the socket: items 5 and 6 above, except that no process of another user is available to try.
 
-Remaining: `pm-proxy` and `pmctl` on this protocol, deleting the first one, the daemon's socket, and the private connection with the hash.
+- `pm-proxy` serves this protocol through [`HeadlessControlOwner`](../../Sources/ConduitControl/HeadlessControlOwner.swift), and [`pmctl`](../../Sources/pmctl/ControlSession.swift) is its client. The first protocol is deleted (items 1 to 5). A Stop names one module, so `pmctl stop` stops each module that runs, and `pm-proxy` ends with the last one. [`pm-sim headless-control`](../../Sources/pm-sim/HeadlessControlScenario.swift) runs those requests against a real orchestrator, and [`test-security-boundaries.py`](../../scripts/test-security-boundaries.py) runs the two programs together.
+- `pmctl start` and `pmctl set-profile` are removed. No runtime ever accepted them. Start returns with the daemon's socket.
+
+Remaining: the daemon's socket, and the private connection with the hash.
 
 Does not prove: that a process of another user is refused, or anything about the private connection or the Keychain.
 

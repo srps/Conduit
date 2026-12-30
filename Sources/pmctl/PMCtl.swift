@@ -5,7 +5,7 @@ import ConduitShared
 
 @main
 enum PMCtl {
-    static func main() {
+    static func main() async {
         signal(SIGPIPE, SIG_IGN)
 
         let options: Options
@@ -25,31 +25,24 @@ enum PMCtl {
         do {
             switch options.command {
             case .diag:
-                let bundleURL = try createDiagnosticsBundle(options)
+                let bundleURL = try await createDiagnosticsBundle(options)
                 print("Wrote diagnostics bundle: \(bundleURL.path)")
             case .events:
                 try printEvents(options)
             case .reload:
-                try options.client.reload()
-                print("Reloaded Conduit daemon.")
-            case .setProfile:
-                try options.client.setProfile(options.name)
-                print("Switched Conduit daemon profile to \(options.name).")
-            case .start:
-                try options.client.start()
-                print("Started Conduit daemon.")
+                try await options.session().reload()
+                print("Reloaded Conduit's settings.")
             case .status:
-                let status = try options.client.status()
+                let status = try await options.session().status()
                 if options.json {
                     try printJSON(status)
                 } else {
                     printHuman(status)
                 }
             case .stop:
-                try options.client.stop()
-                print("Stopping Conduit daemon.")
-            case .testUpstream:
-                let result = try options.client.testUpstream(named: options.name)
+                print(try await options.session().stop() ? "Stopped Conduit." : "Nothing was running.")
+            case .test:
+                let result = try await options.session().testUpstream(options.name)
                 if options.json {
                     try printJSON(result)
                 } else {
@@ -64,14 +57,12 @@ enum PMCtl {
 
     private static func printHelp() {
         print("""
-        pmctl - Conduit daemon control CLI
+        pmctl - control a running Conduit
 
         USAGE:
           pmctl diag [--state-dir <path>] [--socket <path>] [--output <path>]
           pmctl events [--state-dir <path>] [--events-file <path>] [--json] [--follow]
           pmctl reload [--state-dir <path>] [--socket <path>]
-          pmctl set-profile <name> [--state-dir <path>] [--socket <path>]
-          pmctl start [--state-dir <path>] [--socket <path>]
           pmctl status [--state-dir <path>] [--socket <path>] [--json]
           pmctl stop [--state-dir <path>] [--socket <path>]
           pmctl test <upstream> [--state-dir <path>] [--socket <path>] [--json]
@@ -82,7 +73,7 @@ enum PMCtl {
           --output <path>      Diagnostics bundle directory
           --state-dir <path>  Directory containing control.sock
           --socket <path>     Explicit control socket path
-          --json              Print the status payload as JSON
+          --json              Print the answer as JSON
           --help, -h          Show this help
 
         Specify each path option once. For a path starting with a dash, use ./-path.
@@ -93,13 +84,14 @@ enum PMCtl {
         """)
     }
 
-    private static func createDiagnosticsBundle(_ options: Options) throws -> URL {
+    private static func createDiagnosticsBundle(_ options: Options) async throws -> URL {
         let stateDirectory = options.stateDirectory
         let bundleURL = diagnosticsBundleURL(output: options.paths["--output"])
         try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
 
         var includedFiles: [String] = []
-        if let status = try? options.client.status() {
+        do {
+            let status = try await options.session().status()
             let destinationName = redactedDiagnosticFileName(for: "status.json")
             try writeSanitizedJSON(
                 status,
@@ -107,8 +99,10 @@ enum PMCtl {
                 fileKind: .status
             )
             includedFiles.append(destinationName)
-        } else {
-            let message = "Daemon status unavailable; control socket may not be running.\n"
+        } catch let error as ControlSessionError {
+            // The message names the socket's path, which can name the user, so the bundle gets only the fact.
+            FileHandle.standardError.write(Data("pmctl diag: the bundle has no live status. \(error.localizedDescription)\n".utf8))
+            let message = "Status unavailable; nothing may be serving the control socket.\n"
             try Data(message.utf8).write(to: bundleURL.appendingPathComponent("status-error.txt"), options: .atomic)
             includedFiles.append("status-error.txt")
         }
@@ -206,32 +200,29 @@ enum PMCtl {
         try sanitized.write(to: destination, options: .atomic)
     }
 
-    private static func printHuman(_ status: ControlDaemonStatus) {
-        let proxy = endpoint(host: status.bindings.proxyHost, port: status.bindings.proxyPort)
-        let socks = endpoint(host: status.bindings.socksHost, port: status.bindings.socksPort)
-        let dns = endpoint(host: status.bindings.dnsHost, port: status.bindings.dnsPort)
-
-        print("Conduit daemon")
+    private static func printHuman(_ status: ControlRuntimeSnapshot) {
+        let metrics = status.metrics
+        print("Conduit")
         print("  profile       : \(status.profileName)")
-        print("  generation    : \(status.configGeneration)")
-        if let daemon = status.daemon {
-            print("  daemon        : \(daemon.executableName) pid=\(daemon.processID)")
-        }
-        print("  state         : \(status.state)")
+        print("  settings      : revision \(status.stamp.configRevision.rawValue)")
+        print("  state         : \(status.proxyState.rawValue)")
         print("  health        : \(status.healthSummary)")
         print("  upstream      : \(status.activeUpstream ?? "-")")
-        print("  direct mode   : \(status.isDirectMode ? "yes" : "no") (\(status.directModeCause))")
-        print("  proxy         : \(proxy)")
-        print("  socks         : \(socks)")
-        print("  dns           : \(status.dnsRunState) \(dns)")
-        print("  tunnels       : \(status.tunnelsRunState) active=\(status.tunnelActiveCount) sessions=\(status.tunnelSessionCount)")
-        print("  connections   : open=\(status.metrics.openConnections) inbound=\(status.metrics.inboundConnections)")
-        print("  requests      : handled=\(status.metrics.requestsHandled) failed=\(status.metrics.failedRequests)")
+        print("  direct mode   : \(status.isDirectMode ? "yes" : "no") (\(status.directModeCause.rawValue))")
+        print("  proxy         : \(endpoint(status.bindings.proxy))")
+        print("  socks         : \(endpoint(status.bindings.socks))")
+        print("  dns           : \(status.dnsRunState.rawValue) \(endpoint(status.bindings.dns))")
+        print("  tunnels       : \(status.tunnelsRunState.rawValue) active=\(status.tunnelActiveCount.rawValue) sessions=\(status.tunnelSessionCount.rawValue)")
+        print("  connections   : open=\(metrics.openConnections.rawValue) inbound=\(metrics.inboundConnections.rawValue)")
+        print("  requests      : handled=\(metrics.requestsHandled.rawValue) failed=\(metrics.failedRequests.rawValue)")
+        for (name, error) in [("proxy", status.proxyError), ("dns", status.dnsError), ("tunnels", status.tunnelsError)] {
+            if let error { print("  \(name) error".padding(toLength: 16, withPad: " ", startingAt: 0) + ": \(error)") }
+        }
     }
 
-    private static func printUpstreamTest(_ result: ControlUpstreamTestResult) {
+    private static func printUpstreamTest(_ result: ControlUpstreamProbe) {
         let status = result.reachable ? "reachable" : "unreachable"
-        print("\(result.name) (\(result.endpoint)): \(status), latency=\(result.latencyMS)ms")
+        print("\(result.name) (\(result.endpoint)): \(status), latency=\(result.latencyMilliseconds.rawValue)ms")
     }
 
     private static func printAvailableEvents(
@@ -297,9 +288,9 @@ enum PMCtl {
         return decoder
     }()
 
-    private static func endpoint(host: String?, port: Int?) -> String {
-        guard let host, let port else { return "-" }
-        return "\(host):\(port)"
+    private static func endpoint(_ bound: ControlEndpoint?) -> String {
+        guard let host = bound?.host, let port = bound?.port else { return "-" }
+        return "\(host):\(port.rawValue)"
     }
 
     private static func diagnosticsBundleURL(output: String?) -> URL {
@@ -404,8 +395,12 @@ enum PMCtl {
 
 }
 
+private enum Command: String {
+    case diag, events, reload, status, stop, test
+}
+
 private struct Options {
-    let command: ControlCommand
+    let command: Command
     let name: String
     private(set) var paths: [String: String] = [:]
     private(set) var json = false
@@ -433,22 +428,21 @@ private struct Options {
             }
         }
         let verb = positionals.first ?? "status"
-        guard let command = ControlCommand(rawValue: verb == "test" ? ControlCommand.testUpstream.rawValue : verb) else {
+        guard let command = Command(rawValue: verb) else {
             throw UsageError("Unknown command: \(verb)")
         }
         self.command = command
         name = positionals.dropFirst().joined(separator: " ")
         guard !help else { return }
-        switch command {
-        case .setProfile, .testUpstream:
-            guard !name.isEmpty else { throw UsageError("Missing \(command == .setProfile ? "profile" : "upstream") name.") }
-        default:
+        if command == .test {
+            guard !name.isEmpty else { throw UsageError("Missing upstream name.") }
+        } else {
             guard positionals.count <= 1 else { throw UsageError("Unexpected argument after \(verb).") }
         }
     }
 
-    var client: DaemonClient {
-        DaemonClient(socketPath: paths["--socket"] ?? ControlSocket.path(in: stateDirectory))
+    func session() throws -> ControlSession {
+        try ControlSession(socketPath: paths["--socket"] ?? ControlSocket.path(in: stateDirectory))
     }
 
     var stateDirectory: URL {

@@ -52,14 +52,3 @@ extension ControlMetrics {
         )
     }
 }
-
-extension ControlUpstreamTestResult {
-    package init(_ result: ProbeResult) {
-        self.init(
-            name: result.proxy.name,
-            endpoint: result.proxy.endpoint,
-            reachable: result.reachable,
-            latencyMS: result.latencyMS
-        )
-    }
-}

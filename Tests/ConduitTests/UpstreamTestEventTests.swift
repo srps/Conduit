@@ -3,32 +3,19 @@ import XCTest
 @testable import ProxyKernel
 
 final class UpstreamTestEventTests: XCTestCase {
-
+    /// A user tests an upstream before turning it on, so the probe must not skip one that is off.
     @RuntimeActor
-    func testEmptyUpstreamTestNameEmitsInvalidEvent() async {
+    func testAnUpstreamThatIsOffIsProbedAndReported() async throws {
         let orchestrator = ProxyOrchestrator(config: GenericDefaults.shared.makeConfig(), logger: DiscardingLogSink())
+        let upstream = UpstreamProxy(name: "Spare", host: "127.0.0.1", port: 9, enabled: false, priority: 0)
 
-        let result = await orchestrator.testUpstream(named: "   ")
+        let answer = await orchestrator.testUpstream(upstream)
+        let result = try XCTUnwrap(answer)
 
-        XCTAssertNil(result)
+        XCTAssertEqual(result.proxy.id, upstream.id)
+        XCTAssertFalse(result.reachable, "nothing listens on the discard port")
         XCTAssertTrue(orchestrator.eventLog.events.contains {
-            $0.kind == .health &&
-            $0.event == "upstream.test.invalid" &&
-            $0.detail == "reason=empty_name"
-        })
-    }
-
-    @RuntimeActor
-    func testMissingUpstreamTestTargetEmitsNotFoundEvent() async {
-        let orchestrator = ProxyOrchestrator(config: GenericDefaults.shared.makeConfig(), logger: DiscardingLogSink())
-
-        let result = await orchestrator.testUpstream(named: "missing")
-
-        XCTAssertNil(result)
-        XCTAssertTrue(orchestrator.eventLog.events.contains {
-            $0.kind == .health &&
-            $0.event == "upstream.test.not_found" &&
-            $0.detail == "name=missing"
+            $0.kind == .health && $0.event == "upstream.test" && $0.detail?.hasPrefix("name=Spare reachable=false") == true
         })
     }
 }

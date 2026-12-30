@@ -23,7 +23,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as tmp, ExitStack() as stack:
         listener.listen()
         listeners[listener] = path
 
-    def run(*args, error=None, request=None):
+    def run(*args, error=None, contacts=None):
+        # The listener reads one request and leaves, so a command that reaches it fails with 1. A usage error is 2.
         with subprocess.Popen([binary, *args], cwd=root, env=dict(os.environ, PM_CONFIG_DIR=tmp),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
             try:
@@ -35,16 +36,15 @@ with tempfile.TemporaryDirectory(dir='/tmp') as tmp, ExitStack() as stack:
                         with connection:
                             connection.settimeout(5)
                             with connection.makefile('rb') as stream:
-                                frame = json.loads(stream.readline())
-                            received = (listeners[listener], frame['command'], frame['arguments'])
-                            connection.sendall(b'{"protocolVersion":1,"success":true}\n')
+                                json.loads(stream.readline())
+                            received = listeners[listener]
                 output, _ = process.communicate(timeout=5)
             finally:
                 if process.poll() is None:
                     process.kill()
-        assert received == request, (
-            f'pmctl {args} sent {received}, expected {request}. Validate paths before choosing a socket or sending Stop (#482).')
-        assert process.returncode == (2 if error else 0) and (not error or error in output), (
+        assert received == contacts, (
+            f'pmctl {args} contacted {received}, expected {contacts}. Validate paths before choosing a socket or sending Stop (#482).')
+        assert process.returncode == (2 if error else 1 if contacts else 0) and (not error or error in output), (
             f'pmctl {args} exited {process.returncode} with {output!r}. Report {error!r} as a usage error before I/O (#482).')
         return output
 
@@ -59,10 +59,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as tmp, ExitStack() as stack:
     assert not list(root.glob('proxymanager-diag-*')), 'Validate --output before creating the default diagnostic bundle (#482).'
 
     assert './-path' in run('--help'), 'Document how to pass a path starting with a dash (#482).'
-    run('stop', request=('control.sock', 'stop', []))
-    run('--state-dir', 'other', 'stop', request=('other/control.sock', 'stop', []))
-    run('--socket', './--json', 'stop', '--state-dir', 'other', request=('--json', 'stop', []))
-    run('set-profile', 'Work', '--socket', 'control.sock', 'VPN', request=('control.sock', 'set-profile', ['Work VPN']))
+    run('stop', contacts='control.sock')
+    run('--state-dir', 'other', 'stop', contacts='other/control.sock')
+    run('--socket', './--json', 'stop', '--state-dir', 'other', contacts='--json')
+    run('test', 'Work', '--socket', 'control.sock', 'VPN', contacts='control.sock')
     (root / 'custom').write_text('{"event":"fixture"}\n')
     assert run('--events-file', 'custom', 'events', '--json') == (root / 'custom').read_text(), (
         'Read the explicit event file even when the path precedes the command (#482).')

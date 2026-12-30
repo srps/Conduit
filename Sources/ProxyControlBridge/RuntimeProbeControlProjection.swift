@@ -2,9 +2,7 @@
 import ProxyKernel
 import ConduitShared
 
-/// Maps one upstream probe onto the v2 `test-upstream` result (decision 0029). It is the one v2 probe producer, and it applies the same
-/// display policy as the snapshot and the rows. It is not adopted: no owner adapter answers `test-upstream` on the v2 wire yet, so nothing
-/// in the host calls this mapping. The legacy v1 mapping, `ControlUpstreamTestResult(ProbeResult)`, is unchanged.
+/// Maps one upstream probe onto the `test-upstream` result (decision 0029), under the same display policy as the snapshot and the rows.
 package enum RuntimeProbeControlProjection {
     package static func upstreamProbe(_ result: ProbeResult) throws -> ControlUpstreamProbe {
         var notices = ControlDisplayNoticeSink(owner: .upstreamProbe)

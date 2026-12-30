@@ -14,7 +14,7 @@ import ConduitShared
 final class RuntimeConfigSizingTests: XCTestCase {
     /// Measurement only: large enough that the value publishes, so the figure is its size.
     private let measureLimits = try! ControlFrameLimits(maxFrameBytes: 1 << 20)
-    private let frameLimits16KiB = try! ControlFrameLimits(maxFrameBytes: ControlSocket.maxFrameBytes)
+    private let frameLimits16KiB = try! ControlFrameLimits(maxFrameBytes: 16 * 1024)
     private let correlation = ControlRequestID(rawValue: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!)
 
     private func uuid(_ value: Int) -> UUID {
@@ -170,7 +170,7 @@ final class RuntimeConfigSizingTests: XCTestCase {
             )
             let frame = try ControlRuntimeCodec.encodeFrame(message, limits: frameLimits16KiB)
             largest = max(largest, frame.count)
-            XCTAssertLessThanOrEqual(frame.count, ControlSocket.maxFrameBytes)
+            XCTAssertLessThanOrEqual(frame.count, frameLimits16KiB.maxFrameBytes)
             guard case .response(.page(.upstreamHealth(let page))) = message.body else {
                 return XCTFail("the page is a different collection")
             }

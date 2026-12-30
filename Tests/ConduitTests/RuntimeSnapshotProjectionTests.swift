@@ -23,8 +23,8 @@ final class RuntimeSnapshotProjectionTests: XCTestCase {
     }
 
     private var limits16KiB: ControlFrameLimits {
-        // The v1 bound, used here as the caller's chosen limit. It is not a v2 default.
-        try! ControlFrameLimits(maxFrameBytes: ControlSocket.maxFrameBytes)
+        // The caller's chosen limit, tighter than the shipping one.
+        try! ControlFrameLimits(maxFrameBytes: 16 * 1024)
     }
 
     private let correlation = ControlRequestID(rawValue: UUID(uuidString: "00000000-0000-0000-0000-00000000000A")!)
@@ -433,7 +433,7 @@ final class RuntimeSnapshotProjectionTests: XCTestCase {
         while true {
             let message = try packPage(projected, offset: offset, revision: revision, limits: limits16KiB)
             let frame = try ControlRuntimeCodec.encodeFrame(message, limits: limits16KiB)
-            XCTAssertLessThanOrEqual(frame.count, ControlSocket.maxFrameBytes)
+            XCTAssertLessThanOrEqual(frame.count, limits16KiB.maxFrameBytes)
             guard case .response(.page(.activeConnections(let page))) = message.body else {
                 return XCTFail("the page is a different collection")
             }

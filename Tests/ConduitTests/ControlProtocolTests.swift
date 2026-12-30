@@ -5,145 +5,7 @@ import XCTest
 import ConduitShared
 
 final class ControlProtocolTests: XCTestCase {
-    func testControlRequestRoundTrips() throws {
-        let request = ControlRequest(command: .status)
-
-        let data = try JSONEncoder().encode(request)
-        let decoded = try JSONDecoder().decode(ControlRequest.self, from: data)
-
-        XCTAssertEqual(decoded, request)
-        XCTAssertEqual(decoded.protocolVersion, ControlProtocolVersion.current)
-    }
-
-    func testUnknownCommandFailsClosedAtDecodeBoundary() {
-        let data = #"{"protocolVersion":1,"command":"unknown-command","arguments":[]}"#.data(using: .utf8)!
-
-        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: data))
-    }
-
-    func testStopRequestAndOkResponseRoundTrip() throws {
-        let request = ControlRequest(command: .stop)
-        let requestData = try JSONEncoder().encode(request)
-        XCTAssertEqual(try JSONDecoder().decode(ControlRequest.self, from: requestData).command, .stop)
-
-        let response = ControlResponse.ok()
-        let responseData = try JSONEncoder().encode(response)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: responseData)
-
-        XCTAssertEqual(decoded, response)
-        XCTAssertTrue(decoded.success)
-        XCTAssertNil(decoded.status)
-        XCTAssertNil(decoded.errorMessage)
-    }
-
-    func testReloadRequestRoundTrips() throws {
-        let request = ControlRequest(command: .reload)
-        let requestData = try JSONEncoder().encode(request)
-        XCTAssertEqual(try JSONDecoder().decode(ControlRequest.self, from: requestData).command, .reload)
-    }
-
-    func testStartAndProfileCommandsRoundTrip() throws {
-        let start = ControlRequest(command: .start)
-        let startData = try JSONEncoder().encode(start)
-        XCTAssertEqual(try JSONDecoder().decode(ControlRequest.self, from: startData).command, .start)
-
-        let profile = ControlRequest(command: .setProfile, arguments: ["Work"])
-        let profileData = try JSONEncoder().encode(profile)
-        let decodedProfile = try JSONDecoder().decode(ControlRequest.self, from: profileData)
-
-        XCTAssertEqual(decodedProfile.command, .setProfile)
-        XCTAssertEqual(decodedProfile.arguments, ["Work"])
-    }
-
-    func testStableControlErrorCodeRoundTrips() throws {
-        let response = ControlResponse.error(.unsupportedVersion, "Unsupported protocol version.")
-        let data = try JSONEncoder().encode(response)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: data)
-
-        XCTAssertFalse(decoded.success)
-        XCTAssertEqual(decoded.errorCode, .unsupportedVersion)
-        XCTAssertEqual(decoded.errorMessage, "Unsupported protocol version.")
-    }
-
-    func testDaemonMetadataRoundTripsOnStatus() throws {
-        let metadata = ControlDaemonMetadata(
-            processID: 12345,
-            executableName: "ConduitDaemon",
-            startedAt: Date(timeIntervalSince1970: 1_700_000_000)
-        )
-        let status = ControlDaemonStatus(
-            daemon: metadata,
-            configGeneration: 1,
-            profileName: "Default",
-            state: "stopped",
-            healthSummary: "Not started",
-            directModeCause: "none",
-            isDirectMode: false,
-            bindings: ControlBindings(),
-            metrics: ControlMetrics(
-                requestsHandled: 0,
-                failedRequests: 0,
-                openConnections: 0,
-                inboundConnections: 0,
-                successfulRecoveries: 0
-            ),
-            dnsRunState: "stopped",
-            dnsQueryCount: 0,
-            dnsCacheHitCount: 0,
-            tunnelsRunState: "stopped",
-            tunnelActiveCount: 0,
-            tunnelSessionCount: 0
-        )
-        let response = ControlResponse.status(status)
-
-        let data = try JSONEncoder().encode(response)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: data)
-
-        XCTAssertEqual(decoded.status?.daemon, metadata)
-        XCTAssertEqual(decoded.status?.configGeneration, 1)
-        XCTAssertEqual(decoded.status?.state, "stopped")
-    }
-
-    func testDaemonClientRejectsOversizedRequestFrame() throws {
-        let request = ControlRequest(command: .setProfile, arguments: [String(repeating: "x", count: 64)])
-
-        XCTAssertThrowsError(try DaemonClient.encodeRequestFrame(request, maxFrameBytes: 16)) { error in
-            XCTAssertEqual(error as? DaemonClientError, .requestTooLarge(16))
-        }
-    }
-
-    func testDiagRequestRoundTrips() throws {
-        let request = ControlRequest(command: .diag)
-        let requestData = try JSONEncoder().encode(request)
-        XCTAssertEqual(try JSONDecoder().decode(ControlRequest.self, from: requestData).command, .diag)
-    }
-
-    func testUpstreamTestRequestAndResponseRoundTrip() throws {
-        let request = ControlRequest(command: .testUpstream, arguments: ["corp"])
-        let requestData = try JSONEncoder().encode(request)
-        let decodedRequest = try JSONDecoder().decode(ControlRequest.self, from: requestData)
-        XCTAssertEqual(decodedRequest.command, .testUpstream)
-        XCTAssertEqual(decodedRequest.arguments, ["corp"])
-
-        let result = ControlUpstreamTestResult(
-            name: "corp",
-            endpoint: "127.0.0.1:8080",
-            reachable: true,
-            latencyMS: 3
-        )
-        let response = ControlResponse.upstreamTest(result)
-        let responseData = try JSONEncoder().encode(response)
-        let decodedResponse = try JSONDecoder().decode(ControlResponse.self, from: responseData)
-
-        XCTAssertEqual(decodedResponse, response)
-        XCTAssertEqual(decodedResponse.upstreamTest, result)
-    }
-
-    func testEventsCommandAndRuntimeEventRoundTrip() throws {
-        let request = ControlRequest(command: .events)
-        let requestData = try JSONEncoder().encode(request)
-        XCTAssertEqual(try JSONDecoder().decode(ControlRequest.self, from: requestData).command, .events)
-
+    func testARuntimeEventRoundTrips() throws {
         let event = ControlRuntimeEvent(
             timestamp: Date(timeIntervalSince1970: 1_700_000_000),
             kind: "lifecycle",
@@ -189,6 +51,28 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertFalse(sanitized.contains("abcdefghijklmnop"))
         XCTAssertTrue(sanitized.contains("https://%3Credacted%3E:%3Credacted%3E@example.com/proxy.pac"))
         XCTAssertTrue(sanitized.contains("Bearer <redacted>"))
+    }
+
+    /// The status in a diagnostics bundle comes from the control snapshot, whose text can name the user's networks. Redaction keeps the
+    /// fields it knows, so text in a field nobody listed is hidden too.
+    func testStatusDiagnosticsKeepsOnlyTextThatNamesNothing() throws {
+        let json = """
+        {
+          "profileName": "SENSITIVE", "healthSummary": "SENSITIVE", "dnsError": "SENSITIVE", "vpnInterfaceName": "SENSITIVE",
+          "fieldAddedLater": "SENSITIVE",
+          "bindings": {"proxy": {"host": "SENSITIVE", "port": 3128}},
+          "detectedSplitDNS": {"state": "in_use", "rows": [{"interface": "SENSITIVE", "domains": ["SENSITIVE"], "servers": ["SENSITIVE"]}]},
+          "networkTrust": {"servers": ["SENSITIVE"], "domains": ["SENSITIVE"], "matchedID": "SENSITIVE", "matchedSource": "user"},
+          "proxyState": "running", "directModeCause": "none", "vpnState": {"type": "disconnected", "reason": "networkLost"}
+        }
+        """
+
+        let text = String(decoding: try ControlDiagnostics.sanitizedJSONData(from: Data(json.utf8), fileKind: .status), as: UTF8.self)
+
+        XCTAssertFalse(text.contains("SENSITIVE"))
+        for kept in ["in_use", "user", "running", "none", "disconnected", "networkLost", "3128"] {
+            XCTAssertTrue(text.contains(kept), "\(kept) names nothing of the user's and helps a diagnosis")
+        }
     }
 
     func testSnapshotDiagnosticsRedactsConnectionsErrorsAndHostnames() throws {
@@ -326,7 +210,7 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertTrue(text.contains("\"tool\" : \"pmctl diag\""))
     }
 
-    func testControlResponseRoundTripsStatusPayload() throws {
+    func testADaemonStatusRoundTrips() throws {
         let status = ControlDaemonStatus(
             daemon: ControlDaemonMetadata(
                 processID: 123,
@@ -356,15 +240,7 @@ final class ControlProtocolTests: XCTestCase {
             tunnelSessionCount: 0
         )
 
-        let response = ControlResponse.status(status)
-        let data = try JSONEncoder().encode(response)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: data)
-
-        XCTAssertEqual(decoded, response)
-        XCTAssertTrue(decoded.success)
-        XCTAssertEqual(decoded.status?.daemon?.executableName, "ConduitDaemon")
-        XCTAssertEqual(decoded.status?.configGeneration, 7)
-        XCTAssertEqual(decoded.status?.bindings.proxyPort, 3128)
+        XCTAssertEqual(try JSONDecoder().decode(ControlDaemonStatus.self, from: JSONEncoder().encode(status)), status)
     }
 
     func testStatusDecodingDefaultsMissingDaemonMetadata() throws {

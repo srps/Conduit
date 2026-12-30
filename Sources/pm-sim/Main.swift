@@ -196,6 +196,7 @@ enum PMSim {
               dns-relay-witness       The DNS relay reports its target refused, silent, answered or not running, on the real OS (#201)
               runtime-host-effects    The actual shared RuntimeHost over explicit fakes and a scratch root: failed start on a held port, restart, stop, bounded shutdown (0033)
               control-socket          The control service over real Unix sockets: a killed server's socket is replaced and no other file is, a Stop passes open subscriptions, unreadable requests get their code (0078)
+              headless-control        What pmctl asks of pm-proxy, over its socket: status, a refused and an applied reload, an upstream test, and a Stop per module that ends the process with the last one (0078)
 
             OPTIONS:
               --verbose               Stream per-handler debug logs to stderr
@@ -464,6 +465,7 @@ enum PMSim {
         "dns-relay-witness",
         "runtime-host-effects",
         "control-socket",
+        "headless-control",
     ]
 
     @RuntimeActor private static var setupCleanupCompleted = false
@@ -829,6 +831,8 @@ enum PMSim {
             return [try await RuntimeHostEffectsScenario.run()]
         case "control-socket":
             return [try await ControlSocketScenario.run()]
+        case "headless-control":
+            return [try await HeadlessControlScenario.run()]
         case "fixture-pass", "fixture-fail", "fixture-missing":
             return [.reportingFixture(name: name)]
         case "fixture-throw":

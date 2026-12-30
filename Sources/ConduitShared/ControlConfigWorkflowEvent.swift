@@ -86,7 +86,7 @@ extension ControlConfigWorkflowRefusal {
     }
 
     /// The wire `reason` spelling, which the workflow event and the reload result share.
-    var wireReason: String {
+    package var wireReason: String {
         switch self {
         case .unreadable: "unreadable"
         case .versionExhausted: "version_exhausted"

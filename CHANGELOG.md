@@ -72,6 +72,19 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - `pmctl` rejects incomplete or ambiguous paths before contacting the daemon.
   A missing `--socket` or `--state-dir` value can no longer send Stop to
   the default socket (#482).
+- **`pmctl` and `pm-proxy` have a new control protocol.** Use both from the
+  same release. The fields of `pmctl status --json` and `pmctl test --json`
+  changed, so update any script that reads them. For example,
+  `configGeneration` is now `stamp.configRevision`, and `state` is now
+  `proxyState`. The process ID is no longer in the status (#483).
+- `pmctl stop` and `pmctl reload` now wait and report the result. Before,
+  `stop` returned as soon as `pm-proxy` had received it.
+- `pmctl start` and `pmctl set-profile` are removed. They never worked.
+- `pm-proxy` no longer takes over or removes a control socket that another
+  process made. If an older `pm-proxy` crashed, it may have left a
+  `control.sock` in its state directory. Remove that file once (#483).
+- `pm-proxy` stops even when nothing reads its output. Before, a full pipe
+  blocked it (#483).
 - The [trusted-network check](scripts/validate-trusted-network.sh) requires
   current DNS evidence and completed transfers. On an untrusted network,
   the script sends credential lookups only to Conduit and skips the direct

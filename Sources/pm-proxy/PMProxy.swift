@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitControl
 import Darwin
 import Foundation
 import NIOConcurrencyHelpers
@@ -12,9 +13,6 @@ import ProxyPAC
 enum PMProxy {
     @RuntimeActor
     private static var retainedSources: [AnyObject] = []
-    /// Counts the reloads that applied, from the control socket and from SIGHUP alike.
-    @RuntimeActor
-    private static var configGeneration = 0
 
     static func main() {
         signal(SIGPIPE, SIG_IGN)
@@ -137,8 +135,34 @@ enum PMProxy {
             writerStatistics = {
                 ["events": eventFileWriter.statistics, "audit": auditSink.statistics, "console": logger.statistics]
             }
-            orchestrator.eventLog.setSink { event in
+            // Its one owner of reloads and of the process's end, for the control socket and the signals alike.
+            let owner = HeadlessControlOwner(orchestrator: orchestrator) {
+                logger.log(.notice, "Reloading config...", category: .general)
+                try await reloadConfig(
+                    args: args, environment: environment, orchestrator: orchestrator, logger: logger, snapshotWriter: snapshotWriter
+                )
+            } end: {
+                await stopProcess?(0)
+            }
+            let control: (service: RuntimeServiceCore, server: RuntimeSocketServer)
+            do {
+                control = try makeControlServer(owner: owner, environment: environment, eventLog: eventLog)
+            } catch {
+                logger.log(.error, "Failed to compose the control service: \(error.displayDescription)", category: .general)
+                logger.flush()
+                exit(1)
+            }
+            orchestrator.eventLog.setSink { [weak service = control.service] event in
                 eventFileWriter.record(event)
+                service?.ingest(ControlRuntimeEvent(event))
+            }
+            orchestrator.onSnapshotChange = { [weak owner] _ in owner?.onChange?() }
+            stopProcess = { exitCode in
+                guard owner.beginEnding() else { return }
+                await stopRuntime(
+                    orchestrator: orchestrator, controlServer: control.server, eventFileWriter: eventFileWriter,
+                    snapshotWriter: snapshotWriter, exitCode: exitCode
+                )
             }
             let authenticatorProvider = credentialBasedAuthenticatorProvider(
                 configProvider: orchestrator.configSnapshotProvider,
@@ -152,43 +176,6 @@ enum PMProxy {
             let statusInterval = parseDoubleArg("--status-interval", from: args)
             let readyBudgetMS = parseIntArg("--assert-ready-under-ms", from: args)
             let exitAfterReady = args.contains("--exit-after-ready")
-            let daemonMetadata = ControlDaemonMetadata(
-                processID: Int(ProcessInfo.processInfo.processIdentifier),
-                executableName: URL(fileURLWithPath: CommandLine.arguments.first ?? "pm-proxy").lastPathComponent,
-                startedAt: processStartedAt
-            )
-            // The one reload, for the control socket and SIGHUP alike. A rejected reload throws after `reloadConfig` reported it, keeps
-            // the previous config serving and leaves the generation unchanged; only an applied one counts.
-            let reload: @RuntimeActor @Sendable () async throws -> Void = {
-                try await reloadConfig(
-                    args: args,
-                    environment: environment,
-                    orchestrator: orchestrator,
-                    logger: logger,
-                    snapshotWriter: snapshotWriter
-                )
-                configGeneration += 1
-            }
-            let controlServer = ControlSocketServer(
-                socketPath: ControlSocket.path(in: environment.configDirectory),
-                logger: logger
-            ) { @RuntimeActor in
-                var status = ControlDaemonStatus(
-                    snapshot: orchestrator.snapshot,
-                    config: orchestrator.configSnapshotProvider()
-                )
-                status.daemon = daemonMetadata
-                status.configGeneration = configGeneration
-                return status
-            } reloadHandler: {
-                logger.log(.notice, "Received control reload, reloading config...", category: .general)
-                try await reload()
-            } stopHandler: {
-                logger.log(.notice, "Received control stop, stopping...", category: .general)
-                await stopRuntime(orchestrator: orchestrator, eventFileWriter: eventFileWriter, snapshotWriter: snapshotWriter)
-            } upstreamTestHandler: { upstreamName in
-                await orchestrator.testUpstream(named: upstreamName)
-            }
 
             // The handlers are made in an owner turn, so they are written `@Sendable`: an inferred owner isolation would trap when the
             // signal queue runs them. Each only logs and starts its owner task.
@@ -197,10 +184,7 @@ enum PMProxy {
                 let source = DispatchSource.makeSignalSource(signal: sig, queue: .global(qos: .utility))
                 source.setEventHandler { @Sendable in
                     logger.log(.notice, "Received \(name), stopping...", category: .general)
-                    Task { @RuntimeActor in
-                        controlServer.stop()
-                        await stopRuntime(orchestrator: orchestrator, eventFileWriter: eventFileWriter, snapshotWriter: snapshotWriter)
-                    }
+                    Task { @RuntimeActor in await stopProcess?(0) }
                 }
                 source.resume()
                 retainedSources.append(source)
@@ -209,10 +193,10 @@ enum PMProxy {
             signal(SIGHUP, SIG_IGN)
             let hupSource = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .global(qos: .utility))
             hupSource.setEventHandler { @Sendable in
-                logger.log(.notice, "Received SIGHUP, reloading config...", category: .general)
+                logger.log(.notice, "Received SIGHUP.", category: .general)
                 Task { @RuntimeActor in
                     do {
-                        try await reload()
+                        try await owner.reload()
                     } catch {
                         // reloadConfig already emitted the rejection; keep serving
                         // the previous config and leave its generation unchanged.
@@ -243,8 +227,8 @@ enum PMProxy {
                     }
                 }
 
-                try controlServer.start()
-                retainedSources.append(controlServer)
+                try control.server.start()
+                retainedSources.append(control.server)
                 let startupMilliseconds = Int(Date().timeIntervalSince(processStartedAt) * 1_000)
                 try emitStatusEvent(
                     kind: .ready,
@@ -260,12 +244,10 @@ enum PMProxy {
                         "pm-proxy ready took \(startupMilliseconds) ms, exceeding \(readyBudgetMS) ms budget.",
                         category: .general
                     )
-                    controlServer.stop()
-                    await stopRuntime(orchestrator: orchestrator, eventFileWriter: eventFileWriter, snapshotWriter: snapshotWriter, exitCode: 1)
+                    await stopProcess?(1)
                 }
                 if exitAfterReady {
-                    controlServer.stop()
-                    await stopRuntime(orchestrator: orchestrator, eventFileWriter: eventFileWriter, snapshotWriter: snapshotWriter)
+                    await stopProcess?(0)
                 }
                 if let statusInterval, statusInterval > 0 {
                     startStatusStream(
@@ -284,6 +266,31 @@ enum PMProxy {
         }
 
         dispatchMain()
+    }
+
+    /// Stops the runtime and ends the process with the given code. Set once the runtime is composed.
+    @RuntimeActor
+    private static var stopProcess: (@RuntimeActor (Int32) async -> Void)?
+
+    /// The control service over `owner`, served on the state directory's socket once the server starts (decision 0078).
+    @RuntimeActor
+    private static func makeControlServer(
+        owner: HeadlessControlOwner,
+        environment: RuntimeEnvironment,
+        eventLog: RuntimeEventLog
+    ) throws -> (service: RuntimeServiceCore, server: RuntimeSocketServer) {
+        let profile = try RuntimeServiceProfile.inProcessApp()
+        let service = RuntimeServiceCore(
+            owner: owner, limits: profile.limits, timing: .system, scheduling: TaskOwnerScheduling(),
+            makeOperationID: { ControlOperationID(rawValue: UUID()) }
+        )
+        owner.onChange = { [weak service] in service?.ownerDidChange() }
+        let server = RuntimeSocketServer(
+            path: ControlSocket.path(in: environment.configDirectory),
+            transport: RuntimeInMemoryTransport(core: service, limits: profile.limits, timing: .system, scheduling: TaskOwnerScheduling()),
+            limits: try RuntimeSocketLimits(profile: profile)
+        ) { eventLog.append($0) }
+        return (service, server)
     }
 
     @RuntimeActor
@@ -321,18 +328,22 @@ enum PMProxy {
         logger.log(.notice, "Config reload complete.", category: .general)
     }
 
-    /// The final stopped state is submitted before the shared diagnostic phase flushes it. The phase's report
-    /// does not gate the exit: the process exits with `exitCode` whatever the writers confirmed.
+    /// The control socket goes only after every module is down, so a client may read a vanished socket as a finished Stop. The final
+    /// stopped state is submitted before the shared diagnostic phase flushes it. The phase's report does not gate the exit: the process
+    /// exits with `exitCode` whatever the writers confirmed.
     @RuntimeActor
     private static func stopRuntime(
         orchestrator: ProxyOrchestrator,
+        controlServer: RuntimeSocketServer,
         eventFileWriter: RuntimeEventFileWriter,
         snapshotWriter: any SnapshotArtifactWriting,
-        exitCode: Int32 = 0
+        exitCode: Int32
     ) async {
         await orchestrator.stopTunnels()
         await orchestrator.stopDNS()
-        await orchestrator.stopProxy()
+        // A Stop of the last module has already done this, and a second one would record a second `proxy.stopping`.
+        if orchestrator.snapshot.runtimeStatus.state != .stopped { await orchestrator.stopProxy() }
+        await controlServer.stop()
         snapshotWriter.submit(orchestrator.snapshot)
         _ = await DiagnosticFlush.run(
             phase: DiagnosticFlushPhase(),

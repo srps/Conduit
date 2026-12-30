@@ -1,105 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-public enum ControlProtocolVersion {
-    public static let current = 1
-}
-
-public enum ControlCommand: String, Codable, Sendable, Equatable, CaseIterable {
-    case diag
-    case events
-    case reload
-    case setProfile = "set-profile"
-    case start
-    case status
-    case stop
-    case testUpstream = "test-upstream"
-}
-
-public enum ControlErrorCode: String, Codable, Sendable, Equatable {
-    case daemonUnavailable = "daemon_unavailable"
-    case internalError = "internal_error"
-    case invalidRequest = "invalid_request"
-    case missingArgument = "missing_argument"
-    case notImplemented = "not_implemented"
-    case unknownUpstream = "unknown_upstream"
-    case unsupportedVersion = "unsupported_version"
-}
-
-public struct ControlRequest: Codable, Sendable, Equatable {
-    public var protocolVersion: Int
-    public var command: ControlCommand
-    public var arguments: [String]
-
-    public init(
-        protocolVersion: Int = ControlProtocolVersion.current,
-        command: ControlCommand,
-        arguments: [String] = []
-    ) {
-        self.protocolVersion = protocolVersion
-        self.command = command
-        self.arguments = arguments
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case protocolVersion
-        case command
-        case arguments
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        protocolVersion = try container.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 0
-        command = try container.decode(ControlCommand.self, forKey: .command)
-        arguments = try container.decodeIfPresent([String].self, forKey: .arguments) ?? []
-    }
-}
-
-public struct ControlResponse: Codable, Sendable, Equatable {
-    public var protocolVersion: Int
-    public var success: Bool
-    public var status: ControlDaemonStatus?
-    public var upstreamTest: ControlUpstreamTestResult?
-    public var errorCode: ControlErrorCode?
-    public var errorMessage: String?
-
-    public static func status(_ status: ControlDaemonStatus) -> ControlResponse {
-        ControlResponse(success: true, status: status)
-    }
-
-    public static func ok() -> ControlResponse {
-        ControlResponse(success: true)
-    }
-
-    public static func upstreamTest(_ result: ControlUpstreamTestResult) -> ControlResponse {
-        ControlResponse(success: true, upstreamTest: result)
-    }
-
-    public static func error(_ code: ControlErrorCode, _ message: String) -> ControlResponse {
-        ControlResponse(success: false, errorCode: code, errorMessage: message)
-    }
-
-    public static func error(_ message: String) -> ControlResponse {
-        ControlResponse(success: false, errorCode: .internalError, errorMessage: message)
-    }
-
-    public init(
-        protocolVersion: Int = ControlProtocolVersion.current,
-        success: Bool,
-        status: ControlDaemonStatus? = nil,
-        upstreamTest: ControlUpstreamTestResult? = nil,
-        errorCode: ControlErrorCode? = nil,
-        errorMessage: String? = nil
-    ) {
-        self.protocolVersion = protocolVersion
-        self.success = success
-        self.status = status
-        self.upstreamTest = upstreamTest
-        self.errorCode = errorCode
-        self.errorMessage = errorMessage
-    }
-}
-
 public struct ControlDaemonMetadata: Codable, Sendable, Equatable {
     public var processID: Int
     public var executableName: String
@@ -275,28 +176,10 @@ public struct ControlMetrics: Codable, Sendable, Equatable {
     }
 }
 
-public struct ControlUpstreamTestResult: Codable, Sendable, Equatable {
-    public var name: String
-    public var endpoint: String
-    public var reachable: Bool
-    public var latencyMS: Int
-
-    public init(
-        name: String,
-        endpoint: String,
-        reachable: Bool,
-        latencyMS: Int
-    ) {
-        self.name = name
-        self.endpoint = endpoint
-        self.reachable = reachable
-        self.latencyMS = latencyMS
-    }
-}
-
 public enum ControlSocket {
     public static let fileName = "control.sock"
-    public static let maxFrameBytes = 16 * 1024
+    /// The largest reply or stream frame a control client accepts, and the largest a server sends (decision 0030).
+    package static let maxReplyBytes = 65_536
 
     public static func path(in stateDirectory: URL) -> String {
         stateDirectory.appendingPathComponent(fileName).path

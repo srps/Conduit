@@ -102,7 +102,7 @@ The current sources establish several constraints:
   [RuntimeReconciler](../Sources/PlatformMac/RuntimeReconciler.swift) and
   [ConfigReapplyRetry](../Sources/PlatformMac/ConfigReapplyRetry.swift) also depend
   on main-actor isolation. Moving the host alone cannot complete isolation.
-- [DaemonClient](../Sources/ConduitShared/DaemonClient.swift) is synchronous and
+- `DaemonClient` (since deleted, [0078](decisions/0078-one-control-protocol.md)) is synchronous and
   reads a response until EOF; it is not the proposed subscription-capable client.
   That v1 control frame bound is 16 KiB. The separate v2 ordinary reply/stream
   ceiling is 64 KiB under0030; its remaining production profile is unselected.
@@ -417,6 +417,8 @@ method shortcut. Codec/transport conformance tests run independently of host
 composition. Measure its cost before proposing a fast path.
 
 ### Compatibility
+
+[Decision 0078](decisions/0078-one-control-protocol.md) later replaced the rule for v1 below: every program moved to v2, and v1 is deleted.
 
 Preserve existing v1 commands, response behavior, codes and the 16 KiB frame
 limit. Use an explicit v2 for the new command and streaming shapes, including
