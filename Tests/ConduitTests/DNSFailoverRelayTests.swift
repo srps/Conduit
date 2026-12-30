@@ -720,10 +720,19 @@ final class DNSFailoverRelayTests: XCTestCase {
     }
 
     /// The forwarder never caches a split-DNS answer, so a slow one is as slow at every recheck.
-    func testARecheckWaitsOutTheForwardersAttemptForAnInternalName() throws {
+    func testTheRecheckBoundCoversTheForwardersAttemptForAnInternalName() {
+        XCTAssertGreaterThan(
+            DNSFailoverTiming.standard.recheckBound, .nanoseconds(DNSForwarderTuning().internalDomainTimeout.nanoseconds)
+        )
+    }
+
+    /// The bound is far above the delay: on a loaded runner a reply due just inside the standard bound arrives after it.
+    func testARecheckWaitsItsOwnBoundNotTheProbes() throws {
         let conduit = try standIn(conduitIP, tcp: true)
         conduit.dropsRealQueries = true
-        let relay = try relay(conduitPort: conduit.port, servers: [:])
+        var timing = DNSFailoverTiming.fast
+        timing.recheckBound = .seconds(30)
+        let relay = try relay(conduitPort: conduit.port, servers: [:], timing: timing)
         XCTAssertNil(ask(relay, timeout: 0.5).ip)
         XCTAssertNil(try askTCP(relay))
         Thread.sleep(forTimeInterval: 2.2)
@@ -731,8 +740,8 @@ final class DNSFailoverRelayTests: XCTestCase {
         XCTAssertTrue(relay.conduitProgress(.tcp).lastUnanswered)
 
         conduit.dropsRealQueries = false
-        conduit.delay = Double(DNSForwarderTuning().internalDomainTimeout.nanoseconds) / 1e9 - 0.2
-        XCTAssertEqual(relay.recheck(.udp), .answered, "a healthy internal server just inside the forwarder's timeout")
+        conduit.delay = Double(timing.probeBound.components.attoseconds) / 1e18 * 5
+        XCTAssertEqual(relay.recheck(.udp), .answered, "a healthy internal server slower than the probe's bound")
         XCTAssertEqual(relay.recheck(.tcp), .answered)
     }
 

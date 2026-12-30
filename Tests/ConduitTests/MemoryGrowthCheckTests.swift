@@ -37,13 +37,19 @@ final class MemoryGrowthCheckTests: XCTestCase {
         XCTAssertEqual(check.record(failed, uptime: 0)?.event, "observability.memory_unreadable")
     }
 
+    /// The block is far larger than the growth asked for, because work left by earlier tests can free tens of megabytes in between.
     func testTheRealReadingSeesAnAllocation() throws {
+        let size = 256 * 1_048_576
         let before = try ProcessMemory.current()
-        let block = UnsafeMutableRawPointer.allocate(byteCount: 64 * 1_048_576, alignment: 16)
-        memset(block, 1, 64 * 1_048_576)
+        let block = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+        memset(block, 1, size)
         let during = try ProcessMemory.current()
         block.deallocate()
         XCTAssertGreaterThan(during.footprintBytes, before.footprintBytes + 32 * 1_048_576)
+        // A sanitizer's allocator replaces the malloc zones the heap counts are read from, so they stay 0.
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)
+        let sanitized = dlsym(anyImage, "__tsan_init") != nil || dlsym(anyImage, "__asan_init") != nil
+        try XCTSkipIf(sanitized, "a sanitizer owns the heap")
         XCTAssertGreaterThan(during.heapBytes, before.heapBytes + 32 * 1_048_576)
     }
 }

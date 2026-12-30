@@ -291,7 +291,7 @@ enum OrchestratorScenarios {
             group: group,
             target: "\(unreachableHost):\(unreachablePort)"
         )
-        let expectedPass = expected.requestFailed && expected.loudProxyLevels.isEmpty && expected.failureEvents.isEmpty
+        let expectedPass = expected.requestFailed && expected.loudProxyLines.isEmpty && expected.failureEvents.isEmpty
         notes.append("expected(VPN off): \(expected.summary) → \(expectedPass ? "quiet" : "LOUD")")
 
         // Run #2: cause = .upstreamsUnreachable (unexpected) + one configured
@@ -316,7 +316,7 @@ enum OrchestratorScenarios {
             target: "example.invalid:443"
         )
         let unexpectedPass = unexpected.requestFailed
-            && unexpected.loudProxyLevels.contains(.error)
+            && unexpected.loudProxyLines.contains { $0.level == .error }
             && unexpected.failureEvents.contains("upstream.tunnel_failed")
         notes.append("unexpected(upstreams unreachable): \(unexpected.summary) → \(unexpectedPass ? "loud" : "QUIET")")
 
@@ -401,18 +401,18 @@ enum OrchestratorScenarios {
 
         return FailureProbeResult(
             requestFailed: failedRequests.withLockedValue { $0 } > 0,
-            loudProxyLevels: logger.entries().filter { $0.category == .proxy && $0.level >= .warning }.map(\.level),
+            loudProxyLines: logger.entries().filter { $0.category == .proxy && $0.level >= .warning }.map { ($0.level, $0.message) },
             failureEvents: events.events.map(\.event).filter { $0.hasSuffix("_failed") }
         )
     }
 
     private struct FailureProbeResult {
         let requestFailed: Bool
-        let loudProxyLevels: [LogLevel]
+        let loudProxyLines: [(level: LogLevel, message: String)]
         let failureEvents: [String]
 
         var summary: String {
-            "requestFailed=\(requestFailed) loudProxyLines=\(loudProxyLevels.map(\.rawValue)) failureEvents=\(failureEvents)"
+            "requestFailed=\(requestFailed) loudProxyLines=\(loudProxyLines.map { "\($0.level.rawValue): \($0.message)" }) failureEvents=\(failureEvents)"
         }
     }
 
