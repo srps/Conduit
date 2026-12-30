@@ -34,6 +34,7 @@ This replaces the "Point the relay at the forwarder's new port after a reload" a
 ## Consequences
 
 - A port edit interrupts lookups only for the rebind and one helper call.
+- An edit that moves the relay returns once the move is done. The move waits behind any helper call already on `platformWork`, such as an arm of the VPN resolver override, as an edit's resolver-file writes already do.
 - The helper restarts its `:53` relay on a new target, so lookups in flight at that moment are lost and retried by the client.
 
 Known limits:

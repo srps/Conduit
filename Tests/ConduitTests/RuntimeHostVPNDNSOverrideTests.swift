@@ -278,9 +278,13 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
             _ = await reload.value
         } else {
             await rebind.open()
-            _ = await reload.value
+            for _ in 0..<500 where running.host.orchestrator.snapshot.dnsRunState != .running {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+            // The reload ends by moving the relay, which waits its turn on the queue the arm holds (decision 0073).
             proceed.signal()
+            _ = await reload.value
         }
         await running.host.deliveries.drain()
 
