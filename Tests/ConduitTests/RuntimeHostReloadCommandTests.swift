@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel
@@ -36,7 +37,7 @@ final class RuntimeHostReloadCommandTests: XCTestCase {
         let client: any RuntimeClient
 
         var environment: RuntimeEnvironment { harness.environment }
-        var editor: PrivateEditorClient { PrivateEditorClient(transport: composition.transport) }
+        var editor: PrivateEditorClient { PrivateEditorClient(transport: composition.privateTransport) }
     }
 
     @RuntimeActor private func compose(stateFiles: (any StateFileAccessing)? = nil) async throws -> Composed {

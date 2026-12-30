@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel
@@ -118,7 +119,7 @@ final class RuntimePrivateEditorAuthorityModelTests: XCTestCase {
                 transport: composition.transport, limits: ControlFrameLimits(maxFrameBytes: 64 * 1024),
                 wireBudgetCap: .seconds(30)
             )
-            let editor = PrivateEditorClient(transport: composition.transport)
+            let editor = PrivateEditorClient(transport: composition.privateTransport)
             let stream = try await control.subscribe(.live, deadline: deadline())
             defer { stream.cancel() }
             _ = try await stream.next(deadline())
@@ -227,8 +228,8 @@ final class RuntimePrivateEditorAuthorityModelTests: XCTestCase {
                 XCTAssertEqual(observed.runtime.profileName, reference.name, trace)
                 XCTAssertEqual(observed.components.runtime.baseline?.version, initialVersion + UInt64(reference.version), trace)
                 XCTAssertEqual(harness.savedDNSEnabled, reference.dnsOn, trace)
-                XCTAssertEqual(composition.privateCustody.held.transfer, false, trace)
-                XCTAssertEqual(composition.privateCustody.held.input, false, trace)
+                XCTAssertEqual(composition.privateTransport.custody.held.transfer, false, trace)
+                XCTAssertEqual(composition.privateTransport.custody.held.input, false, trace)
                 XCTAssertEqual(composition.service.liveOperationCount, 0, trace)
                 XCTAssertEqual(host.pendingAdmissions, 0, trace)
                 XCTAssertFalse(host.runtimeState().proxyIsUp, "neither a save nor a DNS Start starts the proxy: \(trace)")

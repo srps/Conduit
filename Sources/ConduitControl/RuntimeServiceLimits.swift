@@ -160,7 +160,7 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
     /// One active and one queued operation per stop module.
     static let stopSlotsPerModule = 2
     /// The quit's partition: the one quit the host's latch admits, and each final save it may reserve, admitted once.
-    static let quitPartitionOperations = 1 + RuntimeQuitFlush.Part.allCases.count
+    static let quitPartitionOperations = 1 + ControlQuitFlush.Part.allCases.count
     /// The quit's own lane: the host admits one quit.
     static let quitLaneCapacity = 1
     /// The composition's one private transfer and one admitted frozen input (`RuntimePrivateCustody`).
@@ -464,13 +464,13 @@ package struct RuntimeServiceLimits: Sendable, Equatable {
 
 /// The clock and the timer the service and its transport read. Both members are injected, so tests drive time without
 /// sleeping. Owner hops are a separate seam, `RuntimeOwnerScheduling`.
-struct RuntimeServiceTiming: Sendable {
+package struct RuntimeServiceTiming: Sendable {
     /// The current monotonic instant. A deadline is compared against it at claim time as well as by the timer.
-    let now: @Sendable () -> ContinuousClock.Instant
+    package let now: @Sendable () -> ContinuousClock.Instant
     /// Suspends until `instant`. It throws `CancellationError` when the task is cancelled.
-    let sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
+    package let sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
 
-    static let system = RuntimeServiceTiming(
+    package static let system = RuntimeServiceTiming(
         now: { ContinuousClock.now },
         sleep: { instant in try await Task.sleep(until: instant, clock: .continuous) }
     )

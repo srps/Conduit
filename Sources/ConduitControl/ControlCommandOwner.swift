@@ -5,7 +5,7 @@ import ProxyKernel
 /// The owner's synchronous answer to one command. The owner records its own fence here, and it starts no
 /// effect. Every newly received Stop reaches the owner, including one that would coalesce, because the owner
 /// alone decides whether the candidate stop is still the current session fence.
-enum ControlOwnerFenceResult: Sendable, Equatable {
+package enum ControlOwnerFenceResult: Sendable, Equatable {
     /// The owner fenced the offered operation as the current one. The pending candidate of the same module, if any,
     /// is settled as superseded by it. A queued candidate is dropped unstarted, and a running one keeps its slot
     /// until it quiesces, so the new operation launches only after that.
@@ -20,14 +20,14 @@ enum ControlOwnerFenceResult: Sendable, Equatable {
 /// counts. `quiesced` may arrive without `settled`, and the service then closes the operation as an internal failure.
 /// A report may only be used after its effect was launched, and it changes nothing once the operation has closed.
 @RuntimeActor
-struct ControlEffectReport {
-    let settled: @RuntimeActor (ControlOperationOutcome) -> Void
-    let quiesced: @RuntimeActor () -> Void
+package struct ControlEffectReport {
+    package let settled: @RuntimeActor (ControlOperationOutcome) -> Void
+    package let quiesced: @RuntimeActor () -> Void
 }
 
 /// A closed fault the service reports to the owner, which is the canonical producer of diagnostics. Each case names the site
 /// that failed. A fault carries no command body, no payload and no error text, so it cannot leak what the service held.
-enum ControlServiceFault: Sendable, Equatable {
+package enum ControlServiceFault: Sendable, Equatable {
     /// A command that the service was given could not be encoded. Nothing was recorded, and nothing reached the fence.
     case submitCommandNotEncodable
     /// An operation outcome could not be encoded. The measured internal failure stands in for it in the lookup and the control log.
@@ -63,7 +63,7 @@ enum ControlServiceFault: Sendable, Equatable {
 /// the host's own synchronous admission, which precedes launch recovery and any I/O. A fake owner in tests proves the service's contract,
 /// not the host's fence.
 @RuntimeActor
-protocol ControlCommandOwner: AnyObject {
+package protocol ControlCommandOwner: AnyObject {
     var incarnation: ControlHostIncarnation { get }
 
     /// The current safe projected state. It is captured in the same owner turn as the caller's registration. Nil when the owner cannot

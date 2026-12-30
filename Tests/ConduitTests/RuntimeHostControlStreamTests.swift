@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel
@@ -43,7 +44,7 @@ final class RuntimeHostControlStreamTests: XCTestCase {
         let control = try makeFramedRuntimeClient(
             transport: composition.transport, limits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
         )
-        return Composed(host: host, composition: composition, control: control, editor: PrivateEditorClient(transport: composition.transport))
+        return Composed(host: host, composition: composition, control: control, editor: PrivateEditorClient(transport: composition.privateTransport))
     }
 
     /// Frames from a stream until `stop` holds, or until the stream ends or one wait passes `quiet` with no frame; each read is one plain

@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import XCTest
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ConduitShared
 @testable import ProxyKernel

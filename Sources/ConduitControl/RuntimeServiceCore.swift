@@ -127,7 +127,7 @@ enum RuntimePageSource {
 /// single authority over intent and lifecycle, and it decides every Stop, including a coalescing one. The service never
 /// decides what a command does.
 @RuntimeActor
-final class RuntimeServiceCore {
+package final class RuntimeServiceCore {
     private let owner: any ControlCommandOwner
     private let limits: RuntimeServiceLimits
     private let timing: RuntimeServiceTiming
@@ -138,7 +138,7 @@ final class RuntimeServiceCore {
     /// The measure of an outcome and its control-log entry. It is the codec in production. A test substitutes a refusal to
     /// exercise the outcome fault, which is the only way that fault can be reached, because the current codec encodes every outcome.
     private let measureOutcome: @Sendable (ControlOperationOutcome, ControlOperationID) throws -> RuntimeOutcomeSizes
-    let incarnation: ControlHostIncarnation
+    package nonisolated let incarnation: ControlHostIncarnation
     /// The leaf ingress. Producers on any thread reach it through `ingest`, which is nonisolated.
     nonisolated let ingress: RuntimeIngress
 
@@ -163,6 +163,20 @@ final class RuntimeServiceCore {
     private var captureFlight: RuntimeCaptureFlight?
     /// Set in the shutdown turn: no capture flight starts after it, and the one in progress, if any, never commits.
     private var captureClosed = false
+
+    /// The production service over `owner`: the shared codec, and every counter from its start.
+    package convenience init(
+        owner: any ControlCommandOwner,
+        limits: RuntimeServiceLimits,
+        timing: RuntimeServiceTiming,
+        scheduling: any RuntimeOwnerScheduling,
+        makeOperationID: @escaping @Sendable () -> ControlOperationID
+    ) {
+        self.init(
+            owner: owner, limits: limits, timing: timing, scheduling: scheduling, makeOperationID: makeOperationID,
+            encodeCommand: { try RuntimeWireSize.encode($0) }
+        )
+    }
 
     /// `positionSeed` starts the observation position counter, and `snapshotGenerationSeed` starts the snapshot generation counter.
     /// Both exist for tests of exhaustion.
@@ -286,7 +300,7 @@ final class RuntimeServiceCore {
     /// it as reused, and its alias keeps nothing derived from the body. It takes ordinary capacity, which orders it with the other ordinary
     /// work; its frozen values are bounded by the composition's one admitted-input slot, not by this capacity. `fence` is the owner's
     /// synchronous admission for the operation, in this turn, before any I/O.
-    func submitPrivate(
+    package func submitPrivate(
         requestID: ControlRequestID,
         expectedIncarnation: ControlHostIncarnation,
         fence: (ControlOperationID) -> ControlOwnerFenceResult
@@ -349,7 +363,7 @@ final class RuntimeServiceCore {
 
     /// The owner reports that its safe state changed. It runs in the owner's turn. The state is captured once and offered to the slot,
     /// and each parked wait is woken after the slot is complete, when the slot replaced its snapshot or can no longer advance.
-    func ownerDidChange() {
+    package func ownerDidChange() {
         captureOwnerState()
     }
 
@@ -461,7 +475,7 @@ final class RuntimeServiceCore {
     /// close and every settlement of an operation still pending when it reaches its end, the quit's own included, and only then the
     /// `hostShutdown` end. An operation admitted after a subscriber has ended (a Stop is still admitted after the quit) is not streamed to
     /// it; its outcome is answered by lookup. A subscription opened later receives its baseline and the same end. Sticky: nothing reopens.
-    func hostDidShutDown() {
+    package func hostDidShutDown() {
         ingress.close()
         // Capture closes in the same turn: the flight in progress, if any, is dropped, so its late completion commits nothing, and its
         // waits read again at once, where retained rows still serve and a capture is refused.
@@ -707,7 +721,7 @@ final class RuntimeServiceCore {
 
     /// Accepts one event from any thread. It is a bounded leaf enqueue, so it neither waits for the owner nor allocates
     /// per event. An event that cannot be encoded or is too large becomes a loss marker.
-    nonisolated func ingest(_ event: ControlRuntimeEvent) {
+    package nonisolated func ingest(_ event: ControlRuntimeEvent) {
         let record = ControlRuntimeEventRecord.known(event)
         // A JSON string encodes to at least its UTF-8 bytes, so the event's own text is a lower bound on its encoded size. An event whose
         // text already exceeds the event bound is a loss, and it is refused before any encoding, so its text is never encoded in full.

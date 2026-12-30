@@ -3,6 +3,7 @@ import Foundation
 import XCTest
 import ConduitShared
 @testable import Conduit
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 import ProxyControlBridge
@@ -813,7 +814,7 @@ final class RuntimeEditorSessionChainTests: XCTestCase {
     /// The harness's host composed in one owner turn: its framed client, and the transport a held private editor wraps. The transport
     /// keeps the service alive.
     @RuntimeActor
-    private static func compose(_ harness: InteractiveHostHarness) async throws -> (control: any RuntimeClient, transport: RuntimeInMemoryTransport) {
+    private static func compose(_ harness: InteractiveHostHarness) async throws -> (control: any RuntimeClient, transport: RuntimePrivateTransport) {
         let host = try await harness.makeHost()
         let composition = RuntimeControlComposition(
             host: host, limits: try RuntimeServiceFixtures.hostLimits(subscribers: 2), timing: .system, scheduling: TaskOwnerScheduling()
@@ -821,7 +822,7 @@ final class RuntimeEditorSessionChainTests: XCTestCase {
         let control = try makeFramedRuntimeClient(
             transport: composition.transport, limits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
         )
-        return (control, composition.transport)
+        return (control, composition.privateTransport)
     }
 
     /// The refused draft is sent again exactly once and verified when nothing was edited since; an edit made after it was refused is

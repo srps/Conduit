@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitControl
 import ConduitShared
 import Foundation
 import ProxyControlBridge
@@ -142,7 +143,7 @@ extension RuntimeHost: ControlCommandOwner {
     /// (`configGeneration`) as the config revision and the whole-host lifecycle counter as the lifecycle revision. Each collection names the
     /// revision of the kernel value it was taken from in this turn (`RuntimeHostCollections`), so a page captured in the same turn is
     /// exactly that revision's rows; one whose revisions are exhausted names none. Nil, with its event, when the projection fails.
-    func snapshot() -> ControlRuntimeSnapshot? {
+    package func snapshot() -> ControlRuntimeSnapshot? {
         let revisions = workflow.revisions
         guard let lifecycle = ControlLifecycleRevision(rawValue: workflow.generation),
               let configRevision = ControlConfigRevision(rawValue: configGeneration),
@@ -193,16 +194,16 @@ extension RuntimeHost: ControlCommandOwner {
 
     /// The whole kernel value of this turn, a copy-on-write retain, projected later off the owner. The job holds that value and the kind,
     /// never the host or the orchestrator.
-    func rowSource(for kind: ControlCollectionKind) -> RuntimeRowSource {
+    package func rowSource(for kind: ControlCollectionKind) -> RuntimeRowSource {
         let frozen = orchestrator.snapshot
         return { budget in RuntimeSnapshotControlProjection.projectRows(kind, from: frozen, within: budget) }
     }
 
-    func serviceFault(_ fault: ControlServiceFault) {
+    package func serviceFault(_ fault: ControlServiceFault) {
         recordLifecycle(RuntimeEvent(payload: .runtimeService(.fault(Self.recordedFault(fault)))), level: .warning)
     }
 
-    func fence(
+    package func fence(
         _ command: ControlRuntimeCommand,
         request: ControlRequestID,
         operation: ControlOperationID,
@@ -265,11 +266,11 @@ extension RuntimeHost: ControlCommandOwner {
         }
     }
 
-    func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool {
+    package func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool {
         workflow.isTerminal && quitFlush?.reserves(requestID) == true
     }
 
-    func startEffect(_ command: ControlRuntimeCommand, operation: ControlOperationID, report: ControlEffectReport) {
+    package func startEffect(_ command: ControlRuntimeCommand, operation: ControlOperationID, report: ControlEffectReport) {
         guard let admission = controlAdmissions.removeValue(forKey: operation) else {
             // The service launches only what this fence admitted, once.
             assertionFailure("a launch names an operation the fence did not admit: \(command.kind.rawValue)")
@@ -571,7 +572,7 @@ extension RuntimeHost {
         do {
             clients = RuntimeInMemoryClients(
                 control: try makeFramedRuntimeClient(transport: composition.transport, limits: clientFrameLimits, wireBudgetCap: wireBudgetCap),
-                editor: PrivateEditorClient(transport: composition.transport)
+                editor: PrivateEditorClient(transport: composition.privateTransport)
             )
         } catch {
             // No client holds the composition, so the host is left with none: every connection the composition made is undone.
@@ -600,6 +601,16 @@ extension RuntimeHost {
     }
 }
 
+extension RuntimeHost {
+    /// The app's one framed client and private editor client over this host, under `profile` (decision 0031). The same production
+    /// composition `makeInMemoryControlClient` builds; nothing concrete crosses it.
+    package func makeInMemoryControlClient(profile: RuntimeServiceProfile) throws -> RuntimeInMemoryClients {
+        try makeInMemoryControlClient(
+            limits: profile.limits, clientFrameLimits: profile.clientFrameLimits, wireBudgetCap: profile.wireBudgetCap
+        )
+    }
+}
+
 /// The two clients of one in-memory composition: the ordinary framed client and the private editor client, over the same service, transport
 /// and private custody.
 package struct RuntimeInMemoryClients: Sendable {
@@ -613,8 +624,8 @@ package struct RuntimeInMemoryClients: Sendable {
 struct RuntimeControlComposition {
     let service: RuntimeServiceCore
     let transport: RuntimeInMemoryTransport
-    /// The composition's one private custody, shared by every transport it builds (decisions 0021 and 0034).
-    let privateCustody: RuntimePrivateCustody
+    /// The composition's one private channel, with its one private custody (decisions 0021 and 0034).
+    let privateTransport: RuntimePrivateTransport
 
     init(
         host: RuntimeHost,
@@ -631,12 +642,8 @@ struct RuntimeControlComposition {
             makeOperationID: { ControlOperationID(rawValue: UUID()) }
         )
         self.service = service
-        let custody = RuntimePrivateCustody(limits: limits)
-        privateCustody = custody
-        transport = RuntimeInMemoryTransport(
-            core: service, limits: limits, timing: timing, scheduling: scheduling,
-            privateChannel: RuntimePrivateChannel(custody: custody, owner: host)
-        )
+        transport = RuntimeInMemoryTransport(core: service, limits: limits, timing: timing, scheduling: scheduling)
+        privateTransport = RuntimePrivateTransport(ordinary: transport, custody: RuntimePrivateCustody(limits: limits), owner: host)
         // The host's whole observation is bound here, together, for every composition (decision 0014): its safe state, every event it
         // records, beside its file writer, and the quit's end, which ends every stream after what was published. Weak throughout: the
         // service holds the host as its owner, so the host must not keep the service alive.

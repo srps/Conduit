@@ -3,6 +3,7 @@ import Darwin
 import XCTest
 import ConduitShared
 @testable import Conduit
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel
@@ -312,7 +313,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
     // MARK: - Private editor channel
 
     @RuntimeActor private func editor(_ composed: Composed) -> PrivateEditorClient {
-        PrivateEditorClient(transport: composed.composition.transport)
+        PrivateEditorClient(transport: composed.composition.privateTransport)
     }
 
     @RuntimeActor private func observation(_ composed: Composed) async throws -> PrivateEditorObservation {
@@ -364,7 +365,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let capture = composed.host.workflow.editorCapture()
         XCTAssertEqual(observed.components, capture.components)
         XCTAssertEqual(observed.modules, capture.modules)
-        XCTAssertEqual(composed.composition.privateCustody.held.transfer, false, "the transfer ends with the exchange")
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.transfer, false, "the transfer ends with the exchange")
 
         let other = try await editor(composed).read(
             requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: ControlHostIncarnation(rawValue: UUID()),
@@ -396,7 +397,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertEqual(settled.modules, [])
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName, "Edited")
         XCTAssertEqual(composed.host.workflow.revisions, revisions, "a save changes no lifecycle revision")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false, "the frozen input is released at quiescence")
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false, "the frozen input is released at quiescence")
         XCTAssertEqual(composed.composition.service.liveOperationCount, 0)
 
         let resent = try await editor(composed).submit(request, deadline: deadline())
@@ -443,7 +444,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let refusedWhole = try await editor(composed).submit(stale, deadline: deadline())
         XCTAssertEqual(refusedWhole, .rejected(.staleRevision))
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName, "Started")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false, "a refused update releases its slot with its exchange")
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false, "a refused update releases its slot with its exchange")
     }
 
     /// An update whose wait ended before its frame was handed over, by an expired deadline or a cancelled task, is not sent: nothing is
@@ -479,15 +480,15 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertEqual(lookup, .unknown(.notRecorded), "nothing was admitted or recorded")
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName,
                        observed.runtime.profileName)
-        XCTAssertEqual(composed.composition.privateCustody.held.transfer, false)
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.transfer, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false)
     }
 
     /// A busy channel refuses an update before its producer maps anything, so a peer never builds a second full request. A frozen input
     /// still held by an admitted operation refuses another update, but not a read, which takes only the transfer.
     @RuntimeActor func testABusyUpdateRefusesBeforeItsRequestIsMappedAndAHeldInputLeavesReadsOpen() async throws {
         let composed = try await compose()
-        let custody = composed.composition.privateCustody
+        let custody = composed.composition.privateTransport.custody
         let transfer = try XCTUnwrap(custody.reserve(.update))
         // Set to 1 by a producer call; it stays at its initial -1 while no producer runs.
         let mapped = LockedCount()
@@ -617,7 +618,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
             of: request.requestID, expectedIncarnation: composed.host.incarnation, deadline: deadline()
         )
         XCTAssertEqual(lookup, .unknown(.notRecorded), "a lapsed budget records no alias")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false)
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName,
                        observed.runtime.profileName)
 
@@ -743,7 +744,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let autosave = try update(composed, from: observed) { $0.profileName = "Old autosave" }
         let autosaved = try await editor(composed).submit(autosave, deadline: deadline())
         XCTAssertEqual(autosaved, .rejected(.hostStopping), "an unrelated save after the latch cannot spend the reserved final save")
-        let otherClient = PrivateEditorClient(transport: composed.composition.transport)
+        let otherClient = PrivateEditorClient(transport: composed.composition.privateTransport)
         let foreign = try update(composed, from: observed) { $0.profileName = "Another client" }
         let foreignAnswer = try await otherClient.submit(foreign, deadline: deadline())
         XCTAssertEqual(foreignAnswer, .rejected(.hostStopping))
@@ -834,7 +835,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertEqual(composed.host.workflow.generation, generation, "no lifecycle admission")
         let reread = try await observation(composed)
         XCTAssertEqual(reread.components.preferences, .verified(newer), "the store holds the receipt's baseline")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false)
 
         let lookup = try await composed.client.lookupAdmission(of: requestID, expectedIncarnation: composed.host.incarnation, deadline: deadline())
         XCTAssertEqual(lookup, .admission(.accepted(operation)), "the alias recovers the admission")
@@ -898,7 +899,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let composition = RuntimeControlComposition(
             host: host, limits: try RuntimeServiceFixtures.limits(), timing: ManualRuntimeTiming().timing, scheduling: scheduling
         )
-        let editor = PrivateEditorClient(transport: composition.transport)
+        let editor = PrivateEditorClient(transport: composition.privateTransport)
         let observed = try host.workflow.editorCapture().observation()
         let before = try Data(contentsOf: harness.environment.configFile)
         var values = try PrivateConfigurationBridge.makeValues(from: observed)
@@ -927,7 +928,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: harness.environment.configFile), before, "the revoked flush wrote nothing")
         XCTAssertEqual(composition.service.operationLookup(ControlOperationQuery(expectedIncarnation: host.incarnation, operationID: operation)),
                        .finished(.failed(.staleRevision)))
-        XCTAssertEqual(composition.privateCustody.held.input, false)
+        XCTAssertEqual(composition.privateTransport.custody.held.input, false)
     }
 
     /// With ordinary capacity exhausted by held work, a Quit through the actual framed client is still admitted and latches at once, and its
@@ -944,7 +945,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let client = try makeFramedRuntimeClient(
             transport: composition.transport, limits: ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
         )
-        let editor = PrivateEditorClient(transport: composition.transport)
+        let editor = PrivateEditorClient(transport: composition.privateTransport)
         let stream = try await client.subscribe(.live, deadline: deadline())
         defer { stream.cancel() }
         _ = try await stream.next(deadline())
@@ -1001,7 +1002,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let quiet = try await eventually { host.pendingAdmissions == 0 && host.workflow.isIdle }
         XCTAssertTrue(quiet)
         XCTAssertFalse(host.runtimeState().proxyIsUp)
-        XCTAssertEqual(composition.privateCustody.held.input, false)
+        XCTAssertEqual(composition.privateTransport.custody.held.input, false)
     }
 
     /// The private round waits in the transport's own gate: with its owner hop held in the seam, the request's budget ends the caller's wait
@@ -1016,8 +1017,8 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let composition = RuntimeControlComposition(
             host: host, limits: try RuntimeServiceFixtures.limits(), timing: clock.timing, scheduling: scheduling
         )
-        let editor = PrivateEditorClient(transport: composition.transport)
-        let custody = composition.privateCustody
+        let editor = PrivateEditorClient(transport: composition.privateTransport)
+        let custody = composition.privateTransport.custody
         let observed = try host.workflow.editorCapture().observation()
         let before = try Data(contentsOf: harness.environment.configFile)
         func lookup(_ request: PrivateConfigurationRequest) -> ControlRequestLookup {
@@ -1134,7 +1135,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let composition = RuntimeControlComposition(
             host: host, limits: try RuntimeServiceFixtures.limits(), timing: ManualRuntimeTiming().timing, scheduling: scheduling
         )
-        let editor = PrivateEditorClient(transport: composition.transport)
+        let editor = PrivateEditorClient(transport: composition.privateTransport)
         let capture = host.workflow.editorCapture()
         let observed = try capture.observation()
         let before = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false).profileName
@@ -1160,7 +1161,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
                        "the revoked save wrote nothing")
         XCTAssertEqual(composition.service.operationLookup(ControlOperationQuery(expectedIncarnation: host.incarnation, operationID: operation)),
                        .finished(.failed(.staleRevision)))
-        XCTAssertEqual(composition.privateCustody.held.input, false)
+        XCTAssertEqual(composition.privateTransport.custody.held.input, false)
     }
 
     /// A Stop of the module an apply names, admitted while that apply's store commit is parked on its platform verification read, revokes
@@ -1199,7 +1200,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertNil(settled.runtime.baseline, "no new runtime baseline without a verified write")
         XCTAssertEqual(settled.applied, false)
         XCTAssertEqual(try Data(contentsOf: composed.harness.environment.configFile), saved, "the revoked save wrote nothing")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false)
     }
 
     /// The client quit over the actual framed and private clients while an earlier update still holds the one frozen input in a parked
@@ -1241,7 +1242,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         }
         let fenced = try await eventually { composed.host.workflow.isTerminal }
         XCTAssertTrue(fenced, "the Quit fences while the earlier update is still in the store")
-        XCTAssertEqual(composed.composition.privateCustody.held.input, true, "the earlier update still holds the one frozen input")
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, true, "the earlier update still holds the one frozen input")
         XCTAssertNil(handedPrior.value, "no final save is mapped while that input is held")
         files.hold.release()
         let result = await quitting.value
@@ -1268,7 +1269,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertNil(result.observationFailure)
         XCTAssertEqual(try ProxyConfigPersistence.load(in: composed.harness.environment, allowMissing: false).profileName, "Final")
         XCTAssertFalse(composed.host.runtimeState().proxyIsUp)
-        XCTAssertEqual(composed.composition.privateCustody.held.input, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.input, false)
     }
 
     /// A final configuration producer for the client quit: `values` renamed "Final", at the baselines the draft was submitted at, rebased
@@ -1308,7 +1309,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         defer { stream.cancel() }
         _ = try await stream.next(deadline())
         let observed = try await observation(composed)
-        let held = HeldPrivateTransport(inner: composed.composition.transport)
+        let held = HeldPrivateTransport(inner: composed.composition.privateTransport)
         defer { held.release() }
         let prior = try update(composed, from: observed) { $0.profileName = "Prior" }
         held.arm(.afterReply)
@@ -1323,7 +1324,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
             }
         }
         XCTAssertTrue(priorSettled, "the earlier update settled")
-        let custody = composed.composition.privateCustody
+        let custody = composed.composition.privateTransport.custody
         XCTAssertEqual(custody.held.transfer, true, "its caller still holds the transfer")
         XCTAssertEqual(custody.held.input, false, "its frozen input was released before its settlement")
 
@@ -1371,13 +1372,13 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let composed = try await compose(dnsForwarderEnabled: false)
         try await composed.host.startRuntime()
         let observed = try await observation(composed)
-        let held = HeldPrivateTransport(inner: composed.composition.transport)
+        let held = HeldPrivateTransport(inner: composed.composition.privateTransport)
         defer { held.release() }
         let prior = try update(composed, from: observed) { $0.profileName = "Prior" }
         held.arm(.beforeSend)
         let priorCaller = Task { try await PrivateEditorClient(transport: held).submit(prior, deadline: deadline()) }
         await held.waitUntilHeld()
-        let custody = composed.composition.privateCustody
+        let custody = composed.composition.privateTransport.custody
         XCTAssertEqual(custody.held.transfer, true)
         XCTAssertEqual(custody.held.input, true)
 
@@ -1477,7 +1478,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
             quitting.cancel()
             _ = await quitting.value
         }
-        let custody = composed.composition.privateCustody
+        let custody = composed.composition.privateTransport.custody
         let waiting = try await eventually { custody.isAwaitingCapacity }
         XCTAssertTrue(waiting, "the final save waits for the held input though the quit has no stream")
         XCTAssertTrue(composed.host.workflow.isTerminal, "the Quit fenced first")
@@ -1555,7 +1556,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
             quitting.cancel()
             _ = await quitting.value
         }
-        let custody = composed.composition.privateCustody
+        let custody = composed.composition.privateTransport.custody
         let waiting = try await eventually { custody.isAwaitingCapacity }
         XCTAssertTrue(waiting, "the final save waits for the held input after the stream ended")
         XCTAssertNil(handedPrior.value)
@@ -2065,7 +2066,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
     /// status still answers.
     @RuntimeActor func testABusyPrivateTransferRefusesBeforeEncodingAndStatusStillAnswers() async throws {
         let composed = try await compose()
-        let held = try XCTUnwrap(composed.composition.privateCustody.reserve(.read))
+        let held = try XCTUnwrap(composed.composition.privateTransport.custody.reserve(.read))
         do {
             _ = try await editor(composed).read(
                 requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: composed.host.incarnation,
@@ -2077,7 +2078,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         }
         _ = try await composed.client.readSnapshot(deadline: deadline())
         held.end()
-        XCTAssertEqual(composed.composition.privateCustody.held.transfer, false)
+        XCTAssertEqual(composed.composition.privateTransport.custody.held.transfer, false)
     }
 
     // MARK: - Presentation revision
@@ -2689,7 +2690,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let observed = try await observation(composed)
         let draftRuntime = try XCTUnwrap(observed.components.runtime.baseline)
 
-        let other = PrivateEditorClient(transport: composed.composition.transport)
+        let other = PrivateEditorClient(transport: composed.composition.privateTransport)
         let otherOperation = try accepted(try await other.submit(
             try update(composed, from: observed) { $0.profileName = "Other" }, deadline: deadline()
         ))

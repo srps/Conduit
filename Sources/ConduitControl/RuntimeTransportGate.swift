@@ -6,7 +6,7 @@ import ProxyKernel
 /// One lane of the in-memory transport. Ordinary commands, reads, parked stream pulls and each module's stop have separate
 /// finite capacity, so a full ordinary lane never consumes a stop's slot, and parked stream pulls never refuse a status read.
 /// A stalled owner fills only the lanes that carry its traffic.
-enum RuntimeLane: Hashable, Sendable {
+package enum RuntimeLane: Hashable, Sendable {
     case ordinary
     /// Lookups, pages, status reads and subscription opens.
     case read
@@ -22,31 +22,33 @@ enum RuntimeLane: Hashable, Sendable {
 
 /// The named parts of one lane reservation. A reservation returns its slot only when every part it holds has ended.
 /// So a caller that stopped waiting frees nothing while owner work, a timer or a waiter registration is still live.
-struct RuntimeTicketParts: OptionSet, Sendable {
-    let rawValue: UInt8
+package struct RuntimeTicketParts: OptionSet, Sendable {
+    package let rawValue: UInt8
+
+    package init(rawValue: UInt8) { self.rawValue = rawValue }
 
     /// An owner hop for this wait is queued or running.
     static let hop = RuntimeTicketParts(rawValue: 1 << 0)
     /// The deadline timer task has not yet ended.
-    static let timer = RuntimeTicketParts(rawValue: 1 << 1)
+    package static let timer = RuntimeTicketParts(rawValue: 1 << 1)
     /// A parked wait's registration may still be held by the service until its cleanup hop has run.
     static let waiterCleanup = RuntimeTicketParts(rawValue: 1 << 2)
     /// A private exchange's client scope: its request mapping and encoding, and its reply decoding and buffer release.
-    static let clientScope = RuntimeTicketParts(rawValue: 1 << 3)
+    package static let clientScope = RuntimeTicketParts(rawValue: 1 << 3)
 }
 
 /// Counts reserved slots per lane. Its lock is a leaf: nothing runs under it.
-final class RuntimeLaneCounter: @unchecked Sendable {
+package final class RuntimeLaneCounter: @unchecked Sendable {
     private let lock = NSLock()
     private let limits: RuntimeServiceLimits
     private var inUse: [RuntimeLane: Int] = [:]
 
-    init(limits: RuntimeServiceLimits) {
+    package init(limits: RuntimeServiceLimits) {
         self.limits = limits
     }
 
     /// Reserves one slot on a lane, or returns nil when the lane is full. The ticket starts with its timer part.
-    func reserve(_ lane: RuntimeLane, onQuiesced: (@Sendable () -> Void)?) -> RuntimeLaneTicket? {
+    package func reserve(_ lane: RuntimeLane, onQuiesced: (@Sendable () -> Void)?) -> RuntimeLaneTicket? {
         lock.withLock {
             let used = inUse[lane, default: 0]
             guard used < capacity(of: lane) else { return nil }
@@ -56,7 +58,7 @@ final class RuntimeLaneCounter: @unchecked Sendable {
     }
 
     /// The slots in use on a lane right now.
-    func inFlight(_ lane: RuntimeLane) -> Int {
+    package func inFlight(_ lane: RuntimeLane) -> Int {
         lock.withLock { inUse[lane, default: 0] }
     }
 
@@ -84,7 +86,7 @@ final class RuntimeLaneCounter: @unchecked Sendable {
 ///
 /// Hop parts are counted, not held as a set: a round that queues the next round begins the next hop before the current
 /// one ends, so two hops can be live at once, and the slot must survive until both have ended.
-final class RuntimeLaneTicket: @unchecked Sendable {
+package final class RuntimeLaneTicket: @unchecked Sendable {
     private let lock = NSLock()
     private let lane: RuntimeLane
     private let counter: RuntimeLaneCounter
@@ -114,7 +116,7 @@ final class RuntimeLaneTicket: @unchecked Sendable {
 
     /// Adds parts to the reservation. It returns false once the reservation has released, so no caller queues work
     /// it cannot hold.
-    func begin(_ parts: RuntimeTicketParts) -> Bool {
+    package func begin(_ parts: RuntimeTicketParts) -> Bool {
         lock.withLock {
             guard !released else { return false }
             if parts.contains(.hop) {
@@ -128,7 +130,7 @@ final class RuntimeLaneTicket: @unchecked Sendable {
 
     /// Ends the parts it holds. The last one marks the reservation released, then returns the slot and runs the release callback outside
     /// the lock, and only then marks the release complete and wakes a waiter that named no part to keep.
-    func end(_ parts: RuntimeTicketParts) {
+    package func end(_ parts: RuntimeTicketParts) {
         var settled: CheckedContinuation<Void, Never>?
         let releasing = lock.withLock { () -> Bool in
             guard !released else { return false }
@@ -170,7 +172,7 @@ final class RuntimeLaneTicket: @unchecked Sendable {
     /// completed: the lane slot is returned and the release callback has run. A caller whose wait was detached, or answered by a budget
     /// refusal made before any claim, does not wait here: its slot stays held until the work it left behind physically ends. One waiter
     /// at a time.
-    func settled(leaving remaining: RuntimeTicketParts) async {
+    package func settled(leaving remaining: RuntimeTicketParts) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let ready = lock.withLock { () -> Bool in
                 if releaseComplete { return true }
@@ -192,9 +194,9 @@ enum RuntimeWaitOutcome: Sendable {
     /// A subscription opened. A nil subscriber means the open was refused, and `first` is the refusal frame.
     case opened(subscriber: Int?, first: Data)
     case failed(ControlRuntimeTransportFailure)
-    /// A private exchange's owner turn: copy-on-write values or an admission. The caller maps and encodes it off the owner, so no
-    /// private reply bytes exist inside the round.
-    case privateTurn(RuntimePrivateTurn)
+    /// A private exchange's owner turn ran, or its budget ended first. The exchange holds the turn's value itself, so no private value
+    /// or reply byte passes through the wait.
+    case privateTurn
 }
 
 /// The phase of one wait. It is read and changed only under the gate's lock.

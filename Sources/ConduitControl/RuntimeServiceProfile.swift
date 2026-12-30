@@ -112,13 +112,3 @@ package struct RuntimeServiceProfile: Sendable {
         )
     }
 }
-
-extension RuntimeHost {
-    /// The app's one framed client and private editor client over this host, under `profile` (decision 0031). The same production
-    /// composition `makeInMemoryControlClient` builds; nothing concrete crosses it.
-    package func makeInMemoryControlClient(profile: RuntimeServiceProfile) throws -> RuntimeInMemoryClients {
-        try makeInMemoryControlClient(
-            limits: profile.limits, clientFrameLimits: profile.clientFrameLimits, wireBudgetCap: profile.wireBudgetCap
-        )
-    }
-}

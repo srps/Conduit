@@ -13,17 +13,11 @@ import ProxyKernel
 /// as such while its work still runs and still owns the root, until it ends.
 @RuntimeActor
 final class RuntimeQuitFlush {
-    /// The final saves one quit may declare, each admitted once: with the quit itself, the operations its partition can hold.
-    enum Part: CaseIterable {
-        case configuration
-        case preferences
-    }
-
     private let workflow: RuntimeConfigurationWorkflow
     /// The declared parts not yet ended, each with the one request ID it admits. The window is open while this is not empty and the
     /// deadline has not passed.
-    private var awaiting: [Part: ControlRequestID]
-    private var admitted: Set<Part> = []
+    private var awaiting: [ControlQuitFlush.Part: ControlRequestID]
+    private var admitted: Set<ControlQuitFlush.Part> = []
     private let deadline: ContinuousClock.Instant
     private var inTime: Bool { workflow.timing.now() < deadline }
     private var open: Bool { !awaiting.isEmpty && inTime }
@@ -37,7 +31,7 @@ final class RuntimeQuitFlush {
     init(until deadline: ContinuousClock.Instant, admitting flush: ControlQuitFlush, workflow: RuntimeConfigurationWorkflow) {
         self.workflow = workflow
         self.deadline = deadline
-        var parts: [Part: ControlRequestID] = [:]
+        var parts: [ControlQuitFlush.Part: ControlRequestID] = [:]
         parts[.configuration] = flush.configuration
         parts[.preferences] = flush.preferences
         awaiting = parts
@@ -60,14 +54,14 @@ final class RuntimeQuitFlush {
     }
 
     /// Admits the declared `part` once, while the window is open, and only under the request ID the Quit named for it.
-    func admit(_ part: Part, requestID: ControlRequestID) -> Bool {
+    func admit(_ part: ControlQuitFlush.Part, requestID: ControlRequestID) -> Bool {
         guard open, awaiting[part] == requestID, !admitted.contains(part) else { return false }
         admitted.insert(part)
         return true
     }
 
     /// An admitted flush ended, whatever it wrote. The window closes once every declared part has.
-    func finish(_ part: Part) {
+    func finish(_ part: ControlQuitFlush.Part) {
         awaiting.removeValue(forKey: part)
         if awaiting.isEmpty { close() }
     }

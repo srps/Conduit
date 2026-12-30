@@ -102,14 +102,20 @@ let package = Package(
         // headless actual-host scenarios with explicitly injected effects and
         // owned scratch state (decision 0033).
         .target(
+            name: "ConduitControl",
+            dependencies: ["ProxyKernel", "ProxyControlBridge", "ConduitShared"],
+            path: "Sources/ConduitControl",
+            exclude: ["AGENTS.md"]
+        ),
+        .target(
             name: "ConduitRuntime",
-            dependencies: ["ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "PlatformMac", "ConduitShared", "RuntimeEvents", .product(name: "NIOConcurrencyHelpers", package: "swift-nio")],
+            dependencies: ["ConduitControl", "ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "PlatformMac", "ConduitShared", "RuntimeEvents", .product(name: "NIOConcurrencyHelpers", package: "swift-nio")],
             path: "Sources/ConduitRuntime",
             exclude: ["AGENTS.md"]
         ),
         .executableTarget(
             name: "Conduit",
-            dependencies: ["ConduitRuntime", "ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "PlatformMac", "ConduitShared", "RuntimeEvents"],
+            dependencies: ["ConduitControl", "ConduitRuntime", "ProxyKernel", "ProxyControlBridge", "ProxyAuth", "ProxyPAC", "PlatformMac", "ConduitShared", "RuntimeEvents"],
             path: "Sources/Conduit",
             exclude: ["AGENTS.md"]
         ),
@@ -140,7 +146,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "pm-sim",
-            dependencies: ["ProxyKernel", "ProxyAuth", "ProxyPAC", "ProxyControlBridge", "ConduitShared", "PlatformMac", "RuntimeEvents", "ConduitRuntime", "HelperSupport"] + nioProducts,
+            dependencies: ["ProxyKernel", "ProxyAuth", "ProxyPAC", "ProxyControlBridge", "ConduitShared", "PlatformMac", "RuntimeEvents", "ConduitControl", "ConduitRuntime", "HelperSupport"] + nioProducts,
             path: "Sources/pm-sim"
         ),
         .executableTarget(
@@ -191,6 +197,7 @@ let package = Package(
                 "HelperSupport",
                 "RuntimeEvents",
                 "ConduitDaemon",
+                "ConduitControl",
                 "ConduitRuntime",
                 "pm-vpn-check",
                 .product(name: "NIOEmbedded", package: "swift-nio"),

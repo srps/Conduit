@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ConduitShared
 import ProxyKernel
@@ -469,7 +470,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
         let limits = try RuntimeServiceFixtures.limits()
         XCTAssertEqual(RuntimePartition.all.count, ControlModule.allCases.count + 2)
         XCTAssertTrue(RuntimePartition.all.contains(.quit))
-        XCTAssertEqual(RuntimeServiceLimits.quitPartitionOperations, 1 + RuntimeQuitFlush.Part.allCases.count)
+        XCTAssertEqual(RuntimeServiceLimits.quitPartitionOperations, 1 + ControlQuitFlush.Part.allCases.count)
         XCTAssertEqual(
             limits.privateTransferRetainedBytes,
             PrivateConfigurationFrame.maxRequestFrameBytes + PrivateConfigurationFrame.maxEditorReplyFrameBytes

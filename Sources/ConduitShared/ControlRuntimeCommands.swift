@@ -29,6 +29,12 @@ package enum ControlRuntimeCommandKind: String, Codable, Sendable, Equatable, Ca
 /// another client's save, is not the reservation's and is refused as ordinary work. The two IDs differ, and the host refuses a Quit that
 /// names its own ID. A nil part reserves nothing; none is reserved when the client has nothing unsaved.
 package struct ControlQuitFlush: Codable, Sendable, Equatable {
+    /// The final saves one quit may declare, each admitted once: with the quit itself, the operations the quit's partition can hold.
+    package enum Part: CaseIterable, Sendable {
+        case configuration
+        case preferences
+    }
+
     package let configuration: ControlRequestID?
     package let preferences: ControlRequestID?
 

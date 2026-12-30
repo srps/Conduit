@@ -83,9 +83,9 @@ The existing measurement is
 This evidence supports the decision and does not claim enforcement of a shipping
 profile or actual RuntimeHost/AppState adoption.
 
-The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) exercises the actual host through [`RuntimeInMemoryTransport`](../../Sources/ConduitRuntime/RuntimeInMemoryTransport.swift) under the selected 64 KiB reply cap. [`RuntimeServiceLimits`](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift) accounts for its structural Quit/Stop lanes and operation partitions. The module-stamp extension raises the measured populated baseline by 96 bytes to 49,472; production profile selection and AppState composition remain open.
+The local [actual-client checkpoint](../archive/verification-runtime-client-owner-2026-10-27.md) exercises the actual host through [`RuntimeInMemoryTransport`](../../Sources/ConduitControl/RuntimeInMemoryTransport.swift) under the selected 64 KiB reply cap. [`RuntimeServiceLimits`](../../Sources/ConduitControl/RuntimeServiceLimits.swift) accounts for its structural Quit/Stop lanes and operation partitions. The module-stamp extension raises the measured populated baseline by 96 bytes to 49,472; production profile selection and AppState composition remain open.
 
-Completed (2026-12-14 audit, #369): [`RuntimeServiceProfile.swift`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift)
+Completed (2026-12-14 audit, #369): [`RuntimeServiceProfile.swift`](../../Sources/ConduitControl/RuntimeServiceProfile.swift)
 is the one shipping profile of the in-process app. It pins `maxReplyBytes` at 65,536,
 hands the same cap to the framed client as `clientFrameLimits`, and is checked by
 `RuntimeServiceLimits.init`; the app composes its clients from it

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitControl
 import ConduitRuntime
 import ConduitShared
 import Foundation

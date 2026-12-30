@@ -21,7 +21,7 @@ See [the adapter checkpoint](runtime-framed-client-2026-10-24.md) for source and
 verification evidence. It is not an in-memory service or production transport.
 
 The bounded admission/lookup/subscription engine is implemented in
-[`RuntimeServiceCore`](../Sources/ConduitRuntime/RuntimeServiceCore.swift), with
+[`RuntimeServiceCore`](../Sources/ConduitControl/RuntimeServiceCore.swift), with
 headless transport coverage. The shared host now consumes the sole configuration
 store/workflow (PR #244). The [actual-client checkpoint](archive/verification-runtime-client-owner-2026-10-27.md)
 connects that host/service and the private editor, preferences, administration and
