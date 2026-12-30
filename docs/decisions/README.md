@@ -98,4 +98,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0072](0072-release-packages-on-tags-and-dispatch.md) | Build release packages on version tags and manual runs | accepted | implemented | none |
 | [0073](0073-the-relay-follows-the-forwarder.md) | The DNS relay follows the forwarder to a new port | accepted | implemented | none |
 | [0074](0074-one-owner-for-a-shared-resolver-file.md) | A shared resolver file is the intercept's while DNS serves it | accepted | implemented | none |
-| [0075](0075-one-route-per-request-one-breaker-per-address.md) | One route per request, one breaker per address | proposed | planned | none |
+| [0075](0075-how-a-request-chooses-its-upstream.md) | How a request chooses its upstream | proposed | planned | none |

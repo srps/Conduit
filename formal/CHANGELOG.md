@@ -33,10 +33,10 @@ repeating it.
 ## 2026-12-30: a model of the upstream selection proposed for #310
 
 - Intent: show today's retry that asks the failed upstream again as a counterexample, and check the design that replaces it before any code changes.
-- Change: new `formal/upstream-selection/`, with `UpstreamSelectionToday.tla` (the chooser at e86b6b87), `UpstreamSelection.tla` (the proposed route, lease and breaker) and a `check.py` that uses the engines and pins of `formal/vpn-detection/check.py`. No existing model, bound or job changes.
-- Coverage: four searches of today's chooser must fail and do. Eight checks of the design pass, the largest with 12,983,646 distinct states at depth 30. 22 mutants are each caught by the property they should break. The bounds and counts of every check are in [the design](../docs/design-upstream-selection.md#what-the-model-checks).
+- Change: new `formal/upstream-selection/`, with `UpstreamSelectionToday.tla` (the chooser at e86b6b87), `UpstreamSelection.tla` (the proposed route and its three rules) and a `check.py` that uses the engines and pins of `formal/vpn-detection/check.py`. No existing model, bound or job changes.
+- Coverage: four searches of today's chooser must fail and do. Eight checks of the design pass, the largest with 14,783,976 distinct states at depth 33. 19 mutants are each caught by the property they should break. The bounds and counts of every check are in [the design](../docs/design-upstream-selection.md#what-the-model-checks).
 - Evidence: local runs with tlx 0.2.1 and TLC 1.7.4. They agree on every verdict, and on states and depth for every completed search (`check.py --mutants --engine both`).
-- Limits: it describes a proposal ([decision 0075](../docs/decisions/0075-one-route-per-request-one-breaker-per-address.md)), not code. No CI job runs it, and no coverage record ties it to Swift. It has no durations, no latency ranking and one pool.
+- Limits: it describes a proposal ([decision 0075](../docs/decisions/0075-how-a-request-chooses-its-upstream.md)), not code. No CI job runs it, and no coverage record ties it to Swift. It has no durations, no latency ranking and one pool.
 
 ## 2026-12-28 — Parallel VPN model checks and a trial of progress proofs
 

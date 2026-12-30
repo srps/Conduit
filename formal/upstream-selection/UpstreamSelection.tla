@@ -1,35 +1,31 @@
 ----------------------- MODULE UpstreamSelection -----------------------
 (***************************************************************************)
-(* The upstream selection, retry and breaker design proposed for #310, in  *)
+(* The upstream selection and retry design proposed for #310, in           *)
 (* docs/design-upstream-selection.md. It describes the design, not code    *)
 (* that exists; UpstreamSelectionToday.tla has the chooser it replaces.    *)
 (*                                                                         *)
-(* One pool, its breakers, and a few concurrent requests. A request owns a *)
-(* route: the upstreams it has not asked yet. Each selection takes one off *)
-(* the route and returns a lease, which is settled exactly once. The       *)
-(* environment changes what each endpoint does, edits an upstream's        *)
-(* endpoint, resets the breakers (a VPN flap) and takes clients away.      *)
+(* One pool, the standing of each upstream address, and a few concurrent   *)
+(* requests. A request owns a route: the upstreams it has not asked yet.   *)
+(* Asking one takes it off the route. An upstream that gives no answer     *)
+(* steps back: it is ranked last until a timer ends or it answers. A       *)
+(* CONNECT that hears nothing for a while also asks the next upstream, and *)
+(* the first tunnel to open wins.                                          *)
 (*                                                                         *)
-(* Latency scores are not modelled: a scored route may take any eligible   *)
-(* upstream, which covers every way of scoring them. "Longest open first"  *)
-(* is likewise any upstream in backoff. Instants are not modelled: a       *)
-(* backoff is either due or not. A generation number is one bit per lease, *)
-(* `fresh`, cleared for every lease on an upstream when its breaker's      *)
-(* generation moves.                                                       *)
+(* Latency scores are not modelled: a scored route may take any upstream   *)
+(* of the best standing, which covers every way of scoring them. Durations *)
+(* are not modelled: a timer has ended or not, and an attempt has been     *)
+(* silent for a while or not.                                              *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS N,               \* upstreams, in configured (and PAC) order
           R,               \* concurrent requests
-          Origins,         \* the destinations they ask for
-          Kinds,           \* "connect": may ask again after sending. "post": may not (#430)
+          Kinds,           \* "connect": may be asked twice. "post": may not be once sent (#430)
           Routes,          \* "scored" (automatic) or "fixed" (PAC order)
-          Modes,           \* what an endpoint can do, see `path`
-          Threshold,       \* counted failures that open a breaker
-          TimeoutRule,     \* the owner's choice for a CONNECT response timeout: "counted", "always", "never"
-          MaxModeChanges, MaxEdits, MaxResets,
-          WithAuth,        \* whether an upstream asks for credentials, whose first step can hang
-          WithLate         \* whether a callback of an exchange that ended may still land
+          Modes,           \* what an address can do, see `path`
+          ErrorRule,       \* what an error reply says: "answer" (nothing against the upstream), or "beaten"
+                           \* (it steps back if another upstream then opens the same tunnel)
+          MaxModeChanges, MaxEdits
 
 Upstreams == 1..N
 Requests == 1..R
@@ -37,332 +33,248 @@ None == 0
 Endpoints == {0, 1}
 
 VARIABLES
-    path,       \* [Upstreams -> [Endpoints -> mode]]: "alive" answers; "refusing" fails the dial;
-                \* "local" is a dial this Mac refuses (no route); "resets" takes the request and
-                \* closes; "error" answers a CONNECT with an error status; "hung" never answers
-    endpoint,   \* the endpoint each upstream's configuration names now
-    breaker,    \* see Closed; `due` and `wide` are the Open state's, kept while it is probed
+    path,       \* [Upstreams -> [Endpoints -> mode]]: "alive" answers, soon or late; "refusing" fails the
+                \* dial, here or there; "resets" takes the request and closes; "error" answers a CONNECT
+                \* with an error status; "hung" never answers
+    endpoint,   \* the address each upstream's configuration names now
+    standing,   \* [Upstreams -> [Endpoints -> "front", "back" (its timer runs) or "due" (it ended)]]
     req,        \* see Idle
-    late,       \* leases whose exchange ended while a callback was still on its way
-    changes, edits, resets
-vars == <<path, endpoint, breaker, req, late, changes, edits, resets>>
+    changes, edits
+vars == <<path, endpoint, standing, req, changes, edits>>
 
-Closed == [st |-> "closed", fails |-> 0, due |-> FALSE, wide |-> FALSE, holder |-> None, silent |-> {}]
-OpenBreaker(due, wide, silent) ==
-    [st |-> "open", fails |-> 0, due |-> due, wide |-> wide, holder |-> None, silent |-> silent]
-
-(* `stale` is a record for the properties, not part of the design: the upstream was edited or the
-   breakers were reset since this lease was taken. The design has only `fresh`. *)
-NoLease == [u |-> None, ep |-> 0, fresh |-> FALSE, probe |-> FALSE, stale |-> FALSE]
-
-(* st: "idle", "choosing", "dialing", "auth", "asked", "streaming", "done".
-   `last` is how its latest attempt ended, `named` the upstream its latest failover event named,
-   `sent` how often a "post" was sent, `up` the upstreams that answered all through this request. *)
-Idle == [st |-> "idle", kind |-> "connect", route |-> "scored", origin |-> None, remaining |-> {}, dialed |-> <<>>,
-         lease |-> NoLease, answered |-> FALSE, named |-> None, last |-> "none", result |-> "none", sent |-> 0, up |-> {}]
+(* st: "idle", "running", "done". `run` is what each of its attempts is doing, `ep` the address each
+   dialed, `quiet` the attempts silent for a while, `errors` the upstreams that replied with an error.
+   For the properties: `named` is the upstream its latest failover event named, `sent` how often a
+   "post" was sent, `up` the upstreams that worked all through it, `by` the one that served it. *)
+Idle == [st |-> "idle", kind |-> "connect", route |-> "scored", remaining |-> {}, dialed |-> <<>>,
+         run |-> [u \in Upstreams |-> "off"], ep |-> [u \in Upstreams |-> 0], quiet |-> {}, errors |-> {},
+         named |-> None, result |-> "none", sent |-> 0, up |-> {}, by |-> None]
 
 Init ==
     /\ path \in [Upstreams -> {[e \in Endpoints |-> IF e = 0 THEN m ELSE "alive"] : m \in Modes}]
     /\ endpoint = [u \in Upstreams |-> 0]
-    /\ breaker \in [Upstreams ->
-           {[Closed EXCEPT !.fails = f] : f \in 0..(Threshold - 1)}
-           \cup {OpenBreaker(due, FALSE, {}) : due \in BOOLEAN}]
+    /\ standing \in [Upstreams -> {[e \in Endpoints |-> IF e = 0 THEN s ELSE "front"] : s \in {"front", "back", "due"}}]
     /\ req = [r \in Requests |-> Idle]
-    /\ late = [r \in Requests |-> NoLease]
-    /\ changes = 0 /\ edits = 0 /\ resets = 0
+    /\ changes = 0 /\ edits = 0
 
-Active(r) == req[r].st \in {"choosing", "dialing", "auth", "asked"}
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
+Running(q) == {u \in Upstreams : q.run[u] # "off"}
 Works(u) == path[u][endpoint[u]] = "alive"
-
-(* Leases on `u` other than `r`'s no longer match its breaker's generation. *)
-Aged(q, u, r, edited) == [s \in Requests |->
-    IF s # r /\ q[s].lease.u = u
-    THEN [q[s] EXCEPT !.lease.fresh = FALSE, !.lease.stale = @ \/ edited] ELSE q[s]]
+Now(u) == standing[u][endpoint[u]]
+Doing(r, u) == path[u][req[r].ep[u]]
 
 (***************************************************************************)
-(* The breaker: a pure function from an outcome to the next state.         *)
+(* Selection. One step under the pool's lock.                              *)
 (***************************************************************************)
-Counted == {"refused", "reset", "error", "silence"}   \* the upstream's failure
-NoVerdict == {"local", "gone", "auth", "quiet"}       \* says nothing about the upstream
-
-(* A silence is the upstream's failure only once two origins met one (#197). *)
-SilenceKind(b, l, origin) ==
-    IF l.fresh /\ Cardinality(b.silent \cup {origin}) > 1 THEN "silence" ELSE "quiet"
-
-Holds(b, r, l) == b.st = "probing" /\ b.holder = r /\ l.fresh
-
-Released(b, r, l) == IF Holds(b, r, l) THEN OpenBreaker(b.due, b.wide, b.silent) ELSE b
-
-Charged(b, r, l) ==
-    CASE b.st = "closed" /\ b.fails + 1 < Threshold -> [b EXCEPT !.fails = @ + 1]
-      [] b.st = "closed" /\ b.fails + 1 >= Threshold -> OpenBreaker(FALSE, FALSE, b.silent)
-      [] b.st = "probing" /\ Holds(b, r, l) -> OpenBreaker(FALSE, TRUE, b.silent)
-      [] OTHER -> b
-
-After(u, r, l, outcome, origin) ==
-    LET b == breaker[u]
-        heard == IF outcome = "error" THEN [b EXCEPT !.silent = {}]
-                 ELSE IF outcome \in {"silence", "quiet"} /\ l.fresh THEN [b EXCEPT !.silent = @ \cup {origin}] ELSE b
-    IN IF outcome = "ok"
-       THEN IF l.ep = endpoint[u] THEN Closed ELSE b
-       ELSE IF outcome \in Counted
-       THEN IF l.fresh THEN Charged(heard, r, l) ELSE b
-       ELSE Released(heard, r, l)
-
-(***************************************************************************)
-(* Selection.                                                              *)
-(***************************************************************************)
-Eligible(u) == breaker[u].st = "closed" \/ (breaker[u].st = "open" /\ breaker[u].due)
-
+(* Once an upstream has replied, the ones that stepped back are left alone: the request has an answer. *)
 Candidates(r) ==
     LET left == req[r].remaining
-        able == {u \in left : Eligible(u)}
-        backoff == {u \in left : breaker[u].st = "open"}
-        probed == {u \in left : breaker[u].st = "probing"}
-    IN IF able # {} THEN (IF req[r].route = "fixed" THEN {Min(able)} ELSE able)
-       ELSE IF req[r].answered THEN {}
-       ELSE IF backoff # {} THEN backoff
-       ELSE probed
+        able == {u \in left : Now(u) # "back"}
+        pick == IF able # {} THEN able ELSE IF req[r].errors # {} THEN {} ELSE left
+    IN IF req[r].route = "fixed" /\ pick # {} THEN {Min(pick)} ELSE pick
 
-(* What the failover event names, given the upstream the lease is for. *)
+(* The request asks the next upstream when no attempt is running, or when all of them are silent. *)
+WantsNext(r) ==
+    /\ req[r].st = "running"
+    /\ Running(req[r]) \subseteq req[r].quiet
+
+(* What the failover event names, given the upstream about to be dialed. *)
 EventNames(r, u) == u
 
-(* Requests differ only in their numbers, and so do origins, so requests start in order and the
-   first one's origin is 1. That drops renamings of the same behaviour and nothing else. *)
+(* The first request to take an upstream whose timer ended puts it back, so the others go elsewhere
+   until it answers. No claim, no owner: the timer ends again by itself. *)
+Taken(s) == IF s = "due" THEN "back" ELSE s
+
+(* Requests differ only in their numbers, so they start in order. *)
 Start(r) ==
     /\ req[r].st = "idle"
     /\ r > 1 => req[r - 1].st # "idle"
-    /\ \E k \in Kinds, t \in Routes, o \in {o \in Origins : o <= r} :
-         req' = [req EXCEPT ![r] = [Idle EXCEPT !.st = "choosing", !.kind = k, !.route = t, !.origin = o,
+    /\ \E k \in Kinds, t \in Routes :
+         req' = [req EXCEPT ![r] = [Idle EXCEPT !.st = "running", !.kind = k, !.route = t,
                                                 !.remaining = Upstreams, !.up = {u \in Upstreams : Works(u)}]]
-    /\ UNCHANGED <<path, endpoint, breaker, late, changes, edits, resets>>
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
-(* One step under the pool's lock: it takes the upstream off the route, takes the claim, makes the lease. *)
 Select(r) ==
-    /\ req[r].st = "choosing" /\ Candidates(r) # {}
+    /\ WantsNext(r)
     /\ \E u \in Candidates(r) :
-         LET claims == breaker[u].st = "open"
-             left == req[r].remaining \ {u}
-             lease == [u |-> u, ep |-> endpoint[u], fresh |-> TRUE, probe |-> claims, stale |-> FALSE]
-             aged == IF claims THEN Aged(req, u, r, FALSE) ELSE req
-         IN /\ breaker' = IF claims THEN [breaker EXCEPT ![u].st = "probing", ![u].holder = r] ELSE breaker
-            /\ req' = [aged EXCEPT ![r].st = "dialing", ![r].remaining = left, ![r].lease = lease,
-                                   ![r].dialed = Append(@, u),
-                                   ![r].named = IF req[r].dialed = <<>> THEN None ELSE EventNames(r, u)]
-    /\ UNCHANGED <<path, endpoint, late, changes, edits, resets>>
+         LET left == req[r].remaining \ {u} IN
+         /\ standing' = [standing EXCEPT ![u][endpoint[u]] = Taken(@)]
+         /\ req' = [req EXCEPT ![r].remaining = left, ![r].dialed = Append(@, u), ![r].run[u] = "dialing",
+                               ![r].ep[u] = endpoint[u],
+                               ![r].named = IF req[r].dialed = <<>> THEN None ELSE EventNames(r, u)]
+    /\ UNCHANGED <<path, endpoint, changes, edits>>
 
 GiveUp(r) ==
-    /\ req[r].st = "choosing" /\ Candidates(r) = {}
+    /\ WantsNext(r) /\ Running(req[r]) = {} /\ Candidates(r) = {}
     /\ req' = [req EXCEPT ![r].st = "done", ![r].result = "exhausted"]
-    /\ UNCHANGED <<path, endpoint, breaker, late, changes, edits, resets>>
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
 (***************************************************************************)
 (* An attempt.                                                             *)
 (***************************************************************************)
-Retries(r, outcome) ==
-    CASE outcome \in {"refused", "local"} -> TRUE          \* nothing was sent
-      [] outcome \in {"reset", "error"} -> req[r].kind = "connect"
-      [] outcome = "silence" -> req[r].kind = "connect" /\ TimeoutRule # "never"
-      [] outcome = "quiet" -> req[r].kind = "connect" /\ TimeoutRule = "always"
-      [] OTHER -> FALSE
+Dials(r, u) ==
+    /\ req[r].run[u] = "dialing" /\ Doing(r, u) # "refusing"
+    /\ req' = [req EXCEPT ![r].run[u] = "asked", ![r].sent = IF req[r].kind = "post" THEN @ + 1 ELSE @]
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
-(* What is left of a request that got its response, or whose client left: no property reads more. *)
-Over(st, outcome, result) == [Idle EXCEPT !.st = st, !.last = outcome, !.result = result]
+(* An attempt ended and left the request without a response. *)
+Ended(r, u, goesOn) ==
+    [req EXCEPT ![r].run[u] = "off", ![r].quiet = @ \ {u}, ![r].ep[u] = 0,
+                ![r].st = IF goesOn THEN "running" ELSE "done", ![r].result = IF goesOn THEN "none" ELSE "failed"]
 
-(* The lease is gone with its settlement, so nothing can settle it twice. *)
-Settle(r, outcome, st, result) ==
-    LET l == req[r].lease
-        b == After(l.u, r, l, outcome, req[r].origin)
-        moved == b.st # breaker[l.u].st
-        aged == IF moved THEN Aged(req, l.u, r, FALSE) ELSE req
-    IN /\ breaker' = [breaker EXCEPT ![l.u] = b]
-       /\ req' = IF result \in {"served", "gone"} THEN [aged EXCEPT ![r] = Over(st, outcome, result)]
-                  ELSE [aged EXCEPT ![r].st = st, ![r].lease = NoLease, ![r].last = outcome, ![r].result = result,
-                                    ![r].answered = @ \/ outcome = "error"]
+(* No answer: the dial failed, here or there, or the connection closed before a reply. *)
+GivesNoAnswer(r, u) ==
+    /\ \/ req[r].run[u] = "dialing" /\ Doing(r, u) = "refusing"
+       \/ req[r].run[u] = "asked" /\ Doing(r, u) \in {"resets", "refusing"}
+    /\ standing' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]
+    /\ req' = Ended(r, u, req[r].kind = "connect" \/ req[r].run[u] = "dialing")
+    /\ UNCHANGED <<path, endpoint, changes, edits>>
 
-Fail(r, outcome) ==
-    IF Retries(r, outcome) THEN Settle(r, outcome, "choosing", "none") ELSE Settle(r, outcome, "done", "failed")
+(* The attempts another upstream beat to it: silent all this while, or refused with an error. *)
+Beaten(r, u) == (req[r].quiet \ {u}) \cup (IF ErrorRule = "beaten" THEN req[r].errors ELSE {})
 
-Doing(r) == path[req[r].lease.u][req[r].lease.ep]
+(* What a request keeps once it is served or its client left: no property reads more. *)
+Over(result, u) == [Idle EXCEPT !.st = "done", !.result = result, !.by = u]
 
-Send(r) == req' = [req EXCEPT ![r].st = "asked", ![r].sent = IF req[r].kind = "post" THEN @ + 1 ELSE @]
+(* The first response wins. The other attempts are closed in the same step. *)
+Serves(r, u) ==
+    /\ req[r].run[u] = "asked"
+    /\ Doing(r, u) = "alive" \/ (Doing(r, u) = "error" /\ req[r].kind = "post")
+    /\ standing' = [v \in Upstreams |-> [e \in Endpoints |->
+                      IF v = u /\ e = req[r].ep[u] THEN "front"
+                      ELSE IF v \in Beaten(r, u) /\ e = req[r].ep[v] THEN "back" ELSE standing[v][e]]]
+    /\ req' = [req EXCEPT ![r] = Over("served", u)]
+    /\ UNCHANGED <<path, endpoint, changes, edits>>
 
-DialEnds(r) ==
-    /\ req[r].st = "dialing"
-    /\ CASE Doing(r) = "refusing" -> Fail(r, "refused")
-         [] Doing(r) = "local" -> Fail(r, "local")
-         [] OTHER -> /\ UNCHANGED breaker
-                     /\ IF WithAuth THEN req' = [req EXCEPT ![r].st = "auth"] ELSE Send(r)
-    /\ UNCHANGED <<path, endpoint, late, changes, edits, resets>>
+(* An error reply to a CONNECT. The upstream is there, and the request moves on. *)
+RepliesError(r, u) ==
+    /\ req[r].run[u] = "asked" /\ Doing(r, u) = "error" /\ req[r].kind = "connect"
+    /\ standing' = [standing EXCEPT ![u][req[r].ep[u]] = "front"]
+    \* `ep` stays, for Beaten.
+    /\ req' = [req EXCEPT ![r].run[u] = "off", ![r].quiet = @ \ {u}, ![r].errors = @ \cup {u}]
+    /\ UNCHANGED <<path, endpoint, changes, edits>>
 
-AuthDone(r) ==
-    /\ req[r].st = "auth" /\ Send(r)
-    /\ UNCHANGED <<path, endpoint, breaker, late, changes, edits, resets>>
+(* Nothing for a few seconds, from the dial on. A slow answer looks the same as none. *)
+FallsSilent(r, u) ==
+    /\ req[r].kind = "connect" /\ req[r].run[u] # "off" /\ u \notin req[r].quiet
+    /\ Doing(r, u) \in {"alive", "hung", "error"}
+    /\ req' = [req EXCEPT ![r].quiet = @ \cup {u}]
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
-(* The deadline on the first authentication step, which has none today (#280). *)
-AuthExpires(r) ==
-    /\ req[r].st = "auth"
-    /\ late' = [late EXCEPT ![r] = IF WithLate THEN req[r].lease ELSE NoLease]
-    /\ Settle(r, "auth", "done", "failed")
-    /\ UNCHANGED <<path, endpoint, changes, edits, resets>>
-
-(* The response head arrived, or did not. The lease ends here, not when the stream does. *)
-Answered(r) ==
-    /\ req[r].st = "asked"
-    /\ CASE Doing(r) = "alive" -> Settle(r, "ok", "streaming", "served")
-         [] Doing(r) = "error" /\ req[r].kind = "post" -> Settle(r, "ok", "streaming", "served")
-         [] Doing(r) = "error" -> Fail(r, "error")
-         [] Doing(r) = "hung" -> Fail(r, SilenceKind(breaker[req[r].lease.u], req[r].lease, req[r].origin))
-         [] OTHER -> Fail(r, "reset")
-    /\ UNCHANGED <<path, endpoint, late, changes, edits, resets>>
-
-StreamEnds(r) ==
-    /\ req[r].st = "streaming"
-    /\ req' = [req EXCEPT ![r].st = "done"]
-    /\ UNCHANGED <<path, endpoint, breaker, late, changes, edits, resets>>
+(* The response timeout. No other upstream did better, so it says nothing about this one. *)
+TimesOut(r, u) ==
+    /\ req[r].run[u] = "asked" /\ Doing(r, u) = "hung"
+    /\ req[r].kind = "connect" => u \in req[r].quiet
+    /\ req' = Ended(r, u, req[r].kind = "connect")
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
 ClientLeaves(r) ==
-    /\ Active(r)
-    /\ IF req[r].lease.u = None
-       THEN /\ req' = [req EXCEPT ![r] = Over("done", "gone", "gone")] /\ UNCHANGED <<breaker, late>>
-       ELSE /\ Settle(r, "gone", "done", "gone") /\ late' = [late EXCEPT ![r] = IF WithLate THEN req[r].lease ELSE NoLease]
-    /\ UNCHANGED <<path, endpoint, changes, edits, resets>>
-
-(* A dial error, a timer or an authentication result that lands after its exchange ended finds
-   the lease settled and does nothing. *)
-LateCallback(r) ==
-    /\ late[r] # NoLease
-    /\ late' = [late EXCEPT ![r] = NoLease]
-    /\ UNCHANGED <<breaker, req>>
-    /\ UNCHANGED <<path, endpoint, changes, edits, resets>>
+    /\ req[r].st = "running"
+    /\ req' = [req EXCEPT ![r] = Over("gone", None)]
+    /\ UNCHANGED <<path, endpoint, standing, changes, edits>>
 
 (***************************************************************************)
 (* The environment.                                                        *)
 (***************************************************************************)
-BackoffElapses(u) ==
-    /\ breaker[u].st = "open" /\ ~breaker[u].due
-    /\ breaker' = [breaker EXCEPT ![u].due = TRUE]
-    /\ UNCHANGED <<path, endpoint, req, late, changes, edits, resets>>
+TimerEnds(u, e) ==
+    /\ standing[u][e] = "back"
+    /\ standing' = [standing EXCEPT ![u][e] = "due"]
+    /\ UNCHANGED <<path, endpoint, req, changes, edits>>
 
 ModeChanges(u, e) ==
     /\ changes < MaxModeChanges
-    /\ e = endpoint[u] \/ \E r \in Requests : req[r].lease.u = u /\ req[r].lease.ep = e
+    /\ e = endpoint[u] \/ \E r \in Requests : req[r].run[u] # "off" /\ req[r].ep[u] = e
     /\ \E m \in Modes \ {path[u][e]} : path' = [path EXCEPT ![u][e] = m]
     /\ changes' = changes + 1
     /\ req' = [r \in Requests |-> [req[r] EXCEPT !.up = @ \ {u}]]
-    /\ UNCHANGED <<endpoint, breaker, late, edits, resets>>
+    /\ UNCHANGED <<endpoint, standing, edits>>
 
-(* The user points an upstream at another host. Toggling between two endpoints covers a change
-   and a change back. The breaker starts afresh, and no lease on the old one matches it. *)
+(* The user points an upstream at another host, or back. *)
 Edit(u) ==
     /\ edits < MaxEdits
     /\ edits' = edits + 1
     /\ endpoint' = [endpoint EXCEPT ![u] = 1 - @]
     /\ \E m \in Modes : path' = [path EXCEPT ![u][1 - endpoint[u]] = m]
-    /\ breaker' = [breaker EXCEPT ![u] = Closed]
-    /\ req' = [r \in Requests |-> [Aged(req, u, None, TRUE)[r] EXCEPT !.up = @ \ {u}]]
-    /\ UNCHANGED <<late, changes, resets>>
+    /\ req' = [r \in Requests |-> [req[r] EXCEPT !.up = @ \ {u}]]
+    /\ UNCHANGED <<standing, changes>>
 
-(* A VPN flap recovered: every breaker of the pool starts afresh. *)
-ResetAll ==
-    /\ resets < MaxResets
-    /\ resets' = resets + 1
-    /\ breaker' = [u \in Upstreams |-> Closed]
-    /\ req' = [r \in Requests |-> IF req[r].lease.u = None THEN req[r]
-                                  ELSE [req[r] EXCEPT !.lease.fresh = FALSE, !.lease.stale = TRUE]]
-    /\ UNCHANGED <<path, endpoint, late, changes, edits>>
+Attempt(r, u) == Dials(r, u) \/ GivesNoAnswer(r, u) \/ Serves(r, u) \/ RepliesError(r, u) \/ TimesOut(r, u)
+Next == \/ \E r \in Requests : \/ Start(r) \/ Select(r) \/ GiveUp(r) \/ ClientLeaves(r)
+                               \/ \E u \in Upstreams : Attempt(r, u) \/ FallsSilent(r, u)
+        \/ \E u \in Upstreams : Edit(u) \/ \E e \in Endpoints : TimerEnds(u, e) \/ ModeChanges(u, e)
 
-Step(r) == Start(r) \/ Select(r) \/ GiveUp(r) \/ DialEnds(r) \/ AuthDone(r) \/ AuthExpires(r) \/ Answered(r)
-           \/ StreamEnds(r) \/ ClientLeaves(r) \/ LateCallback(r)
-Next == \/ \E r \in Requests : Step(r)
-        \/ \E u \in Upstreams : BackoffElapses(u) \/ Edit(u) \/ \E e \in Endpoints : ModeChanges(u, e)
-        \/ ResetAll
-
-(* Nothing obliges a client to leave, a stream to end or an authentication step to finish. *)
+(* Nothing obliges a client to leave or a slow answer to be slow. *)
 Fairness ==
-    /\ \A r \in Requests : WF_vars(Select(r) \/ GiveUp(r)) /\ WF_vars(DialEnds(r)) /\ WF_vars(AuthExpires(r))
-                           /\ WF_vars(Answered(r))
-    /\ \A u \in Upstreams : WF_vars(BackoffElapses(u))
+    /\ \A r \in Requests : /\ WF_vars(Select(r) \/ GiveUp(r))
+                           /\ \A u \in Upstreams : WF_vars(Attempt(r, u)) /\ WF_vars(FallsSilent(r, u))
+    /\ \A u \in Upstreams, e \in Endpoints : WF_vars(TimerEnds(u, e))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 (***************************************************************************)
 (* What must hold.                                                         *)
 (***************************************************************************)
-TypeOK ==
-    /\ \A u \in Upstreams : /\ breaker[u].st \in {"closed", "open", "probing"}
-                            /\ breaker[u].fails < Threshold
-                            /\ (breaker[u].st = "probing") = (breaker[u].holder # None)
-    /\ \A r \in Requests : (req[r].lease.u # None) = (req[r].st \in {"dialing", "auth", "asked"})
-
-(* A probe claim belongs to one running attempt on that upstream, and that attempt knows it. *)
-ClaimHasOwner == \A u \in Upstreams : breaker[u].st = "probing" =>
-    LET r == breaker[u].holder IN req[r].lease.u = u /\ req[r].lease.probe /\ req[r].lease.fresh
+TypeOK == \A r \in Requests :
+    /\ req[r].quiet \subseteq Running(req[r])
+    /\ req[r].st = "idle" => Running(req[r]) = {}
 
 AskedOnce == \A r \in Requests : \A i, j \in 1..Len(req[r].dialed) : i # j => req[r].dialed[i] # req[r].dialed[j]
 
 FailoverNamesDial == \A r \in Requests :
-    req[r].lease.u # None /\ req[r].named # None => req[r].named = req[r].lease.u
+    req[r].named # None => req[r].named = req[r].dialed[Len(req[r].dialed)]
 
 (* A request that may not be repeated is sent at most once. *)
 NotReplayed == \A r \in Requests : req[r].sent <= 1
 
-(* Nothing is sent for a request that has ended (#280). *)
-NothingAfterEnd == \A r \in Requests : req[r].st = "asked" => req[r].result = "none"
+(* No attempt goes on for a request that has ended (#280). *)
+NothingAfterEnd == \A r \in Requests : req[r].st = "done" => Running(req[r]) = {}
 
-(* A request that ran out of upstreams passed over none that worked throughout, unless another had
-   already answered it with an error and this one was in backoff when the request gave up. *)
-ReachesLive == \A r \in Requests : req[r].result = "exhausted" =>
-    (req[r].up \cap req[r].remaining = {} \/ req[r].answered)
-(* A request stops short of its route only for one of these. *)
-StopsForAReason == \A r \in Requests : req[r].result = "failed" =>
-    \/ req[r].last \in {"quiet", "auth"}
-    \/ req[r].last = "silence" /\ (req[r].kind = "post" \/ TimeoutRule = "never")
-    \/ req[r].last = "reset" /\ req[r].kind = "post"
+(* Two attempts run at once only when the earlier ones are silent, and only for a CONNECT. *)
+CompanyInSilence == \A r \in Requests : Cardinality(Running(req[r])) > 1 =>
+    /\ req[r].kind = "connect"
+    /\ Running(req[r]) \ {req[r].dialed[Len(req[r].dialed)]} \subseteq req[r].quiet
 
-(* One origin that never answers does not send its request round every upstream. *)
-SlowOriginStays == \A r \in Requests : TimeoutRule # "always" /\ req[r].last = "quiet" => req[r].st = "done"
+(* A CONNECT fails only when no upstream worked throughout, or when one replied with an error and those
+   that worked had stepped back. A hung upstream is not a reason. *)
+LiveOneServes == \A r \in Requests : req[r].kind = "connect" /\ req[r].result \in {"exhausted", "failed"} =>
+    req[r].up = {} \/ (req[r].errors # {} /\ req[r].up \subseteq req[r].remaining)
 
-(* The step ended `r`'s attempt on `u`. *)
-Ended(r, u) == req[r].lease.u = u /\ req[r].lease # NoLease /\ req'[r].lease = NoLease
-Restarted == edits' # edits \/ resets' # resets
-Took(r, u) == req[r].lease = NoLease /\ req'[r].lease.u = u
+(* A request that may not be repeated moves on until it is sent. *)
+UnsentMovesOn == \A r \in Requests : req[r].result = "exhausted" /\ req[r].errors = {} => req[r].remaining = {}
+SentPostEnds == \A r \in Requests : req[r].kind = "post" /\ req[r].result = "failed" => req[r].sent = 1
 
-(* Only a failure of the upstream itself, seen by an attempt on this endpoint since the last edit and
-   reset, counts against it. *)
-ChargedOnFailure == [][\A u \in Upstreams :
-    (breaker'[u].fails > breaker[u].fails \/ (breaker[u].st = "closed" /\ breaker'[u].st = "open")
-     \/ (breaker'[u].wide /\ ~breaker[u].wide))
-    => \E r \in Requests : Ended(r, u) /\ req'[r].last \in Counted /\ ~req[r].lease.stale]_vars
+Took(r, u) == req'[r].dialed # req[r].dialed /\ req'[r].run[u] = "dialing" /\ req[r].run[u] = "off"
+On(r, u, e) == req[r].run[u] # "off" /\ req[r].ep[u] = e
+StepsBack(u, e) == standing[u][e] # "back" /\ standing'[u][e] = "back"
 
-(* Only an answer from the endpoint the configuration names now clears failures. *)
-ClearedByAnswer == [][\A u \in Upstreams :
-    ((breaker[u].fails > 0 \/ breaker[u].st # "closed") /\ breaker'[u].st = "closed" /\ breaker'[u].fails = 0)
-    => Restarted \/ \E r \in Requests : Ended(r, u) /\ req'[r].last = "ok" /\ req[r].lease.ep = endpoint[u]]_vars
+(* An address steps back only when it gave no answer, when another upstream served a request it was
+   asked first and left waiting (or refused, under "beaten"), or when it is given its one try. *)
+BlamedForCause == [][\A u \in Upstreams, e \in Endpoints : StepsBack(u, e) =>
+    \E r \in Requests :
+       \/ Took(r, u) /\ standing[u][e] = "due" /\ endpoint[u] = e
+       \/ On(r, u, e) /\ req'[r].run[u] = "off" /\ path[u][e] \in {"refusing", "resets"}
+       \/ On(r, u, e) /\ u \in req[r].quiet /\ req'[r].result = "served" /\ req'[r].by # u
+       \/ /\ ErrorRule = "beaten" /\ u \in req[r].errors /\ req[r].ep[u] = e
+          /\ req'[r].result = "served" /\ req'[r].by # u]_vars
 
-(* A probe is decided by the request that holds it. *)
-HolderDecides == [][\A u \in Upstreams :
-    breaker[u].st = "probing" /\ breaker'[u].st = "open" => Ended(breaker[u].holder, u)]_vars
+(* Only an answer from this address puts it in front. *)
+FrontByAnswer == [][\A u \in Upstreams, e \in Endpoints :
+    standing[u][e] # "front" /\ standing'[u][e] = "front" =>
+        \E r \in Requests : On(r, u, e) /\ req'[r].run[u] = "off" /\ path[u][e] \in {"alive", "error"}]_vars
 
-(* An attempt without a verdict leaves the breaker as the claim found it. *)
-NoVerdictNeutral == [][\A r \in Requests, u \in Upstreams :
-    Ended(r, u) /\ req'[r].last \in NoVerdict =>
-        /\ breaker'[u].fails = breaker[u].fails /\ breaker'[u].due = breaker[u].due /\ breaker'[u].wide = breaker[u].wide
-        /\ breaker'[u].st = IF breaker[u].holder = r THEN "open" ELSE breaker[u].st]_vars
+(* An upstream whose timer ended gets one request, not all of them. *)
+ReturnsByOne == [][\A r \in Requests, u \in Upstreams :
+    Took(r, u) => standing'[u][endpoint[u]] # "due"]_vars
 
-(* An upstream in backoff, or being probed by another, is asked only when the route has nothing better
-   and no upstream has answered this request. *)
-BackoffRespected == [][\A r \in Requests, u \in Upstreams :
-    Took(r, u) /\ ~Eligible(u) => ~req[r].answered /\ \A v \in req[r].remaining : ~Eligible(v)]_vars
+(* An upstream that stepped back is asked only when nothing better is left and none has replied. *)
+BackIsLast == [][\A r \in Requests, u \in Upstreams :
+    Took(r, u) /\ Now(u) = "back" => req[r].errors = {} /\ \A v \in req[r].remaining : Now(v) = "back"]_vars
 
-(* A PAC route is asked in its order, passing over only what is in backoff. *)
+(* A PAC route is asked in its order, passing over only what stepped back. *)
 PACOrderKept == [][\A r \in Requests, u \in Upstreams :
-    Took(r, u) /\ req[r].route = "fixed" /\ Eligible(u) => \A v \in req[r].remaining : v < u => ~Eligible(v)]_vars
+    Took(r, u) /\ req[r].route = "fixed" =>
+        \A v \in req[r].remaining : v < u => Now(v) = "back" /\ Now(u) # "back"]_vars
 
-(* Every request ends or gets its response, whatever the upstreams and the credentials do. *)
-RequestEnds == \A r \in Requests : Active(r) ~> ~Active(r)
-(* No claim is held for good, however long the stream that follows it. *)
-ClaimEnds == \A u \in Upstreams : (breaker[u].st = "probing") ~> (breaker[u].st # "probing")
-(* No backoff outlasts its interval. *)
-BackoffEnds == \A u \in Upstreams : (breaker[u].st = "open" /\ ~breaker[u].due) ~> (breaker[u].st # "open" \/ breaker[u].due)
+RequestEnds == \A r \in Requests : (req[r].st = "running") ~> (req[r].st # "running")
+(* No verdict, right or wrong, outlasts the timer. *)
+BackEnds == \A u \in Upstreams, e \in Endpoints : (standing[u][e] = "back") ~> (standing[u][e] # "back")
 =============================================================================

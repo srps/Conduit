@@ -1,39 +1,32 @@
-# Upstream selection, retry and the circuit breaker
+# Choosing an upstream
 
-Status: proposed, for #310. Nothing here is implemented. The owner's choices are in [decision 0075](decisions/0075-one-route-per-request-one-breaker-per-address.md), which is not accepted yet. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: proposed, for #310. #576 has the first step, and nothing else is implemented. [Decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md) is not accepted yet. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
-When an upstream dies, the next request must reach a live one. Today it often does not, because the retry asks the dead upstream again. This document says what is wrong at e86b6b87, what replaces it, and in what order.
+When an upstream dies, the next request must reach a live one. At e86b6b87 it often does not, because the retry asks the dead upstream again. This document says what is wrong, what replaces it, and in what order.
 
-## What is wrong today
+## What is wrong at e86b6b87
 
-Status of every problem listed in #310, and of the related ones in #280, at e86b6b87. "Seen" means a scratch program ran the real `ProxyKernel` against loopback upstreams and showed it. The program is not in the repository; the migration's tests replace it.
+This is the status of every problem listed in #310, and of the related ones in #280. "Seen" means that a scratch program ran the real `ProxyKernel` against loopback upstreams and showed it.
 
-| Problem | Status | Where |
+| Problem | Status | Ended by |
 | --- | --- | --- |
-| A CONNECT retry asks the failed upstream again, after logging a switch to another | Present, seen | `ConnectionPool.selectProxy` (1236) and `chooseProxyLocked` (1647), `CONNECTHandler.swift:121` |
-| A failed tunnel dial counts nothing and keeps the probe slot | Fixed, 48491167 and f81d9eea (#279) | |
-| A long stream or a stalled 407 holds the probe | Fixed, 30221d87 (#279) and da6bfa88 (#343) | |
-| Dials this Mac refuses count against the upstream | Present, seen (`EADDRNOTAVAIL`) | `isLocalNonUpstreamFailure` (ConnectionPool.swift:127), `recordExchangeError` (1463) |
-| The breaker's backoff is wall-clock time | Present, read | `UpstreamCircuitBreaker.recordFailure(now: Date…)`, `selectProxy` |
-| An outcome from an edited endpoint credits or charges the new one | Present for successes and for failures (seen). Fixed for silences, 64576f11 | `recordSuccess` (1442), `recordFailure` (1512) |
-| Failures from before a VPN reset reopen breakers | Fixed, 4832853a and 0ac6413c | |
-| One slow origin reopens a half-open breaker | Fixed, c573a471 | |
-| A PAC retry can replay a request that is not safe to replay | Fixed, 04266c21 (#430) | |
-| Any failure reopens a half-open breaker, not only the probe's | Present, read | `UpstreamCircuitBreaker.recordFailure`, `.halfOpen` |
-| The first authentication step has no deadline (#280) | Present, read | `HTTPExchangeHandler.start` (ConnectionPool.swift:2005), `CONNECTHandler.swift:381` |
-| An authentication result that lands after an HTTP exchange ended still sends the request (#280) | Present, read | The `eventLoop.execute` blocks in `HTTPExchangeHandler.start` |
-| Every CONNECT response timeout moves to the next upstream (#280) | Present, read | `CONNECTHandler.swift:95` |
-| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy, 38dac31e (#436). Present for HTTP CONNECT, SOCKS and tunnels | `SOCKS5Server.swift:566`, `TunnelForwarder.swift:700` pass no `whileNeeded` |
-
-Three more turned up while reading:
-
-- **Plain HTTP without PAC never fails over.** `forwardHTTP` retries along the PAC chain, and without PAC there is no chain. With one dead upstream of two, a GET got a 502 (seen).
-- **The latency that ranks upstreams includes the download.** `streamingExchange` records it when the stream ends, so an upstream that served one large file looks slow.
-- **The displayed active upstream can be one that no request used.** The orchestrator writes it from the prober's summary in several places.
+| A CONNECT retry asks the failed upstream again, after logging a switch to another | Present, seen | The route |
+| Plain HTTP without PAC never fails over: with one dead upstream of two, a GET got a 502 | Present, seen | The route |
+| Dials that this Mac refuses count against the upstream | Present, seen (`EADDRNOTAVAIL`) | Rule 1: stepping back stops nothing |
+| An outcome from an edited endpoint credits or charges the new one | Present, seen. Fixed for silences, 64576f11 | Entries are keyed by address |
+| The breaker's backoff is wall-clock time | Present, read | A monotonic clock |
+| Any failure reopens a half-open breaker, not only the probe's | Present, read | There is no half-open state |
+| The first authentication step has no deadline (#280) | Present, read | One deadline from the dial on |
+| An authentication result that lands after an HTTP exchange ended still sends the request (#280) | Present, read | Migration step 6 |
+| Every CONNECT response timeout moves to the next upstream, 45 s later (#280) | Present, read | Rule 3 |
+| A CONNECT whose client left keeps trying upstreams | Fixed for the transparent proxy, 38dac31e (#436). Present for HTTP CONNECT, SOCKS and tunnels | Migration step 2 |
+| The latency that ranks upstreams includes the download | Present, read | Latency is the time to an answer |
+| The displayed active upstream can be one that no request used | Present, read | The pool is its only writer |
+| Probe slots kept by a failed dial, a long stream or a stalled 407. Failures from before a VPN reset. A replay that is not safe | Fixed: #279, #343, #430 | |
 
 ### How one request asks U1 twice
 
-The scratch program, two upstreams, U1 answered once and then died. All three following requests failed the same way:
+There were two upstreams. U1 answered once and then died. The next three requests all failed this way:
 
 ```
 asked U1: CONNECT after0.test:443 -> connection closed
@@ -42,231 +35,144 @@ asked U1: CONNECT after0.test:443 -> connection closed
 tunnel after0.test:443: FAILED
 ```
 
-`switchToNextUpstream()` moves an index and logs. The next `selectProxy` advances its own counter, compares two candidates by latency, and picks U1 again, because U1 has a latency and U0 has none. The breaker does not help: it opens after five failures that span ten seconds, so a dead upstream stays a candidate for at least that long.
+`switchToNextUpstream()` moves an index and logs. The next `selectProxy` advances its own counter, compares two candidates by latency, and picks U1 again, because U1 has a latency and U0 has none. The breaker does not help. It opens after five failures that span ten seconds, so a dead upstream stays a candidate for at least that long.
 
-[`UpstreamSelectionToday.tla`](../formal/upstream-selection/UpstreamSelectionToday.tla) has the chooser's arithmetic. The checker finds the same trace in two steps: dialed `<<1, 1>>`, announced `<<0>>`, U0 live, request failed. With three upstreams and no history it finds the order in the owner's report.
+[`UpstreamSelectionToday.tla`](../formal/upstream-selection/UpstreamSelectionToday.tla) has the chooser's arithmetic. The checker finds the same trace in two steps.
 
 ## The design
 
-Two values replace seven fields and an index.
+Two values hold everything.
 
-- A **route** belongs to one request. It lists the upstreams the request has not asked yet.
-- A **selector** belongs to one pool. It holds one breaker for each address.
-
-Selecting takes an upstream off the route and returns a **lease**. The attempt settles the lease once, with an **outcome**. No upstream can be asked twice, because asking removes it. No event can name the wrong upstream, because the event is made from the lease.
+- A **route** belongs to one request: the upstreams it has asked. No upstream can be asked twice, and the failover event is made from the choice that is about to be dialed.
+- The **standings** belong to one pool: for each address, when it may come back to the front, and how fast it answers.
 
 ```swift
-/// The address a breaker is about, its host lowercased. An edited upstream is another address.
+/// One address: the host lowercased, and the port. An edited upstream is another address.
 package struct UpstreamEndpoint: Hashable, Sendable { let host: String; let port: Int }
 
-/// The upstreams one request may still ask. A value the retry loop owns.
-package struct UpstreamRoute: Sendable {
-    package enum Order: Sendable { case scored, pac }
-    let order: Order
-    private(set) var remaining: [UpstreamProxy]    // the enabled upstreams, or the PAC chain without repeats
-    private(set) var asked: [UpstreamEndpoint]
-    var answered: Bool                             // an upstream refused this request with a status
-}
+/// No lock, no NIO, and the clock is passed in. ConnectionPool keeps it under its lock.
+package struct UpstreamStandings: Sendable {
+    private var steppedBack: [UpstreamEndpoint: ContinuousClock.Instant]   // until when
+    private var latency: [UpstreamEndpoint: Double]                        // average time to an answer
 
-/// Every breaker of one pool. No lock, no clock, no NIO: ConnectionPool keeps it under its lock.
-package struct UpstreamSelector: Sendable {
-    mutating func next(on route: inout UpstreamRoute, policy: BreakerPolicy, now: ContinuousClock.Instant) -> Selection?
-    mutating func settle(_ lease: UpstreamLease, _ outcome: AttemptOutcome, policy: BreakerPolicy, now: ContinuousClock.Instant) -> Settlement
-    mutating func reset(_ reason: ResetReason) -> [Transition]
-    mutating func retain(configured: Set<UpstreamEndpoint>)
-    func statuses(now: ContinuousClock.Instant) -> [UpstreamEndpoint: Status]
-}
-
-/// Settled once. A second `settle` does nothing; `deinit` unsettled is a bug, asserted in debug
-/// and settled without a verdict in release, so a lost lease cannot keep a claim.
-package final class UpstreamLease: Sendable {
-    let proxy: UpstreamProxy
-    let endpoint: UpstreamEndpoint
-    let generation: UInt64
-    let isProbe: Bool
-}
-
-struct Entry {
-    var breaker: Breaker
-    var silentOrigins: [ExchangeOrigin]            // at most two, as today
-    var latency: Double?                           // EWMA of the time to a response head or an open tunnel
-    var avoidUntil: ContinuousClock.Instant?       // ranks it last for a while; never makes it ineligible
-    var generation: UInt64
-}
-
-enum Breaker {
-    case closed(Run?)                              // Run: how many failures in a row, and when the first was
-    case open(Backoff)                             // Backoff: until, interval, openedAt
-    case probing(from: Backoff)                    // one lease holds the claim: the one with this generation and isProbe
+    mutating func next(on route: inout UpstreamRoute, now: ContinuousClock.Instant) -> UpstreamProxy?
+    mutating func answered(_ endpoint: UpstreamEndpoint, after: Duration)
+    mutating func gaveNoAnswer(_ endpoint: UpstreamEndpoint, now: ContinuousClock.Instant)
 }
 ```
 
-This deletes `breakers`, `silences`, `upstreamIdentities`, `preferredProxyIndex`, `selectionCounter`, `lastSelectedUpstreamID`, `breakerResetEpoch`, the probe's UUID, the half-open state that nobody holds, and `switchToNextUpstream()` with its wrappers.
+An address with no `steppedBack` time is in front. One whose time is still to come is at the back. One whose time has passed is due.
 
-### 1. Selection
+This deletes the breaker and its settings, the probe's identity and release, the reset epoch, the silent-origin ledger, the list of local errors, the preferred index, the selection counter, and `switchToNextUpstream()` with its wrappers.
 
-`next` looks at what is left on the route, under the pool's lock, in this order:
+### Choosing
 
-| What is left | It takes | Claim |
+`next` looks at the upstreams that the route has not asked, under the pool's lock:
+
+1. If any of them is in front or due, it takes the best one: the lowest latency, then the ones with no latency yet, then configured order. A PAC route takes the first in PAC order.
+2. If all of them are at the back, it takes the best of those. If an upstream already replied to this request with an error, it takes none, and the client gets that reply.
+3. If none is left, the request ends with its last error.
+
+Taking one that is due puts it at the back for another 30 seconds (rule 2). Other requests go elsewhere until it answers. Nothing has to be released: if the request that took it never finishes, the time passes and the next request tries.
+
+### What each outcome does
+
+| Outcome | This upstream | This request |
 | --- | --- | --- |
-| An eligible upstream: closed, or open with its backoff over | `scored`: not being avoided, then lowest latency, then no latency yet, then configured order. `pac`: the first in PAC order | If it was open |
-| None eligible, and an upstream already answered this request | Nothing. The request ends with that answer | |
-| None eligible, some in backoff | The one open longest | Yes |
-| Only upstreams another request is probing | The first of them, as a passenger | No |
-| Nothing | Nothing. The request ends with the last error | |
+| Tunnel open, or a response to plain HTTP with any status | Front | Served |
+| Error reply to a CONNECT | Front. [Open question 1](decisions/0075-how-a-request-chooses-its-upstream.md#open-questions) | Next upstream |
+| The dial failed, for any reason, here or there | Back | Next upstream |
+| Closed or reset before a reply, or a reply that does not parse | Back | Next upstream, if the request may be repeated |
+| Silent while another upstream opened the tunnel | Back | Served by the other |
+| Response timeout, and no other upstream did better | No change | A CONNECT asks the next upstream. HTTP fails |
+| No credentials for this upstream, or a 407 with Authentication set to None | No change | As today |
+| Client left, VPN sweep, or a local limit | No change | Ends |
 
-- `CONNECT`, plain HTTP and the health check all use it, with and without PAC. SOCKS and tunnels use it through CONNECT.
-- `avoidUntil` is set for one breaker window (10 s) after any failed dial or counted failure, and cleared by an answer. Without it, every request in the first ten seconds of an outage would ask the dead upstream first and wait out its 5 s dial. It only ranks.
-- Traffic goes to the best upstream. Today's rule compares two of them and spreads some load when there are three or more. The best one's latency rises if it slows, so the choice corrects itself.
-- The route is taken when the request starts. An upstream removed or disabled since is skipped. One added since is not asked.
-- A PAC chain that repeats an address asks it once.
-- A retry on a fresh connection to the same upstream, after an idle one proved dead, stays inside its lease. That is a connection problem, not a choice of upstream.
+"May be repeated" is #430's rule, unchanged. A CONNECT may. A request that was never sent may. One that was sent may only if its method is idempotent.
 
-A move to another upstream emits `upstream.failover` (`target=`, `from=`, `to=`, `reason=`, `attempt=`), made from the new lease. It is rate limited like the other per-target events. `routing.http_pac_retry` stays for the move to DIRECT.
+A dial that this Mac refuses steps the upstream back like any other. If the network is down, all of them step back together, the order stays as it was, and each request still asks them all. That is why no list of local errors is needed.
 
-The active upstream becomes the one that last answered on the listener's pool, or the one `next` would take when none has. The pool is its only writer.
+### Silence
 
-### 2. The breaker
+The clock for rule 3 starts at the dial, so it covers the connection, each authentication step and the wait for the reply.
 
-| State | Success, same address | Counted failure, current generation | No verdict | Backoff over | Reset |
-| --- | --- | --- | --- | --- | --- |
-| Closed | Failures cleared | One more. Opens at the threshold once the run spans the window | No change | | Failures cleared |
-| Open | Closed | Cannot happen: a lease on it is a claim | | Eligible | Closed |
-| Probing, from the holder | Closed | Open, interval doubled up to the maximum | Open again exactly as it was | | Closed |
-| Probing, from a passenger | Closed | No change | No change | | Closed |
+- After 5 s of silence, the request asks the next upstream and keeps the first attempt running. If that one is silent too, the third is asked 5 s later.
+- The first tunnel to open wins. The others are closed in the same turn.
+- An attempt that fails while another runs just ends. The next upstream is asked when every running attempt is silent.
+- Each attempt has one deadline, `upstreamResponseTimeout`, from the dial on. It covers the first authentication step, which has none today (#280).
 
-Thresholds and intervals stay as configured today. Success clears silent origins, and so does an error status. An attempt settles when the response head arrives or the tunnel opens, not when the stream ends. A stream that breaks later says something about the path to the origin at least as often as about the upstream, so it no longer counts.
+A second attempt costs a sign-in from the handshake limiter. If the limiter is full, the request waits for the first attempt instead.
 
-### 3. Identity
+Plain HTTP gets no company, because a request that was sent may not be sent again to find out.
 
-An entry is keyed by address. An edit moves the upstream to another entry, so an old outcome has nowhere wrong to go. A rename keeps the breaker.
+### Addresses, pools and time
 
-An address can be edited away and back, or reset, while an attempt runs. The generation covers that. It is one counter for the pool, and an entry takes a new value when it is created, opens, is claimed, closes or is reset.
+- **Edits.** An edit moves the upstream to another entry. An old result changes the old entry only. A rename changes nothing.
+- **Bound.** The pool keeps entries for the configured addresses, and for at most 16 more that only PAC names, dropping the least recently used. The bound is needed because a PAC script chooses those names.
+- **Pools stay separate**, so that one kind of traffic cannot step back an upstream for another (#306).
+- **Clock.** `ContinuousClock` cannot be set back, and it counts through sleep. An upstream that stepped back in the evening is due in the morning.
+- **VPN.** When the VPN comes back, every address returns to the front. An attempt from before that can still step one back, for 30 seconds.
 
-- A **failure** counts only if the lease's generation is the entry's. An old failure says the path was bad, not that it is.
-- A **success** counts for its address whatever the generation. The answer arrived now.
+### What the user sees
 
-The pool keeps entries for the configured addresses, and for at most 16 more that only PAC names, dropping the least recently used. An evicted one starts closed. Today a PAC-only proxy gets a new UUID for every plan, so its failures are never remembered. The bound is needed because a PAC script chooses those names.
+- `upstream.stepped_back` (`upstream=`, `endpoint=`, `reason=`) and `upstream.returned` replace the `upstream.circuit_*`, `upstream.silence_counted`, `upstream.probe_released` and `upstream.stale_failure_dropped` events.
+- `upstream.failover` says which upstream a request moved to, and why. #576 adds it.
+- The app shows an upstream as in use, stepped back or due, where it shows the circuit's state now.
+- The failure threshold and failure window leave Settings. The file keys for them and for the open intervals are ignored when read and no longer written.
 
-Pools stay separate. The same upstream can fail for one kind of traffic only, and #306 showed one consumer's error statuses opening another's breaker.
+### Working with the rest
 
-### 4. Failures on this Mac
+- **Health check (#181, #207).** One check is one request with a route, so it fails only when no upstream answers. The `switchUpstream` recovery step goes, because a check already asks them all.
+- **Tunnels (#250).** If the shared tunnel pool is split, each part gets its own standings.
+- **Client gone.** HTTP CONNECT, SOCKS and tunnels stop asking when the client leaves, as the transparent proxy does.
 
-Each outcome is one of three kinds, decided in one place from the error:
-
-| Outcome | Kind | Next upstream? |
-| --- | --- | --- |
-| Response head, or tunnel open | Success | |
-| Dial refused, dial timed out, `EHOSTUNREACH` | Counted | Yes |
-| Closed or reset before a response head | Counted | If the request may be repeated |
-| Error status to a CONNECT, response that does not parse | Counted, as today | If the request may be repeated |
-| No response, and a second origin was silent too | Counted | [Question 1](#questions-for-the-owner) |
-| No response, first silent origin | No verdict | [Question 1](#questions-for-the-owner) |
-| `ENETUNREACH`, `ENETDOWN`, `EADDRNOTAVAIL`, `EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM` on every address tried | No verdict | Yes |
-| The upstream's name does not resolve | No verdict | Yes |
-| No credentials for this upstream | No verdict | As today: a CONNECT yes, HTTP no |
-| The first authentication step passed its deadline | No verdict | No |
-| Client gone, VPN sweep, handshake limit, tracking full, 407 under None | No verdict, as today | No |
-
-"May be repeated" is #430's rule, unchanged: a CONNECT may, a request that was never sent may, and one that was sent may only if its method is idempotent.
-
-There is no gate that remembers "the path is down". The dial already reads the path, fails at once, and reads it again next time. A remembered value could only be out of date. With the route, a refused dial costs one system call and the request moves on. If every upstream is refused, the client hears the local error.
-
-### 5. Time
-
-`next` and `settle` take a `ContinuousClock.Instant`. The pool gets the clock injected, as `VPNFlapClock` does. It cannot be set back, and it counts through sleep, so a backoff that ended overnight is over at wake. `NIODeadline` stops during sleep, so it would hold a breaker open after a wake. Snapshots turn the remaining time into a `Date` for display only.
-
-### 6. When every upstream is in backoff
-
-The request asks them all, longest open first, one at a time. Each is a claim, so concurrent requests do not pile onto one. A request that finds only claimed ones goes along as a passenger, and its failure cannot reopen the breaker. If an upstream has already refused this request with a status, the ones in backoff are left alone: the request has an answer.
-
-### 7. Timeouts
-
-A dial timeout always moves on, because nothing was sent. The response timeout is [question 1](#questions-for-the-owner). The first authentication step gets `upstreamResponseTimeout` as its deadline, for CONNECT and HTTP. When it passes, the attempt ends without a verdict and the request fails: a step that hung this long would probably hang for the next upstream too, and the client has waited long enough. A result that lands later finds the exchange over and sends nothing. The prober and DNS timeouts of #280 are not part of this.
-
-### 8. Working with the rest
-
-- **VPN flap.** `resetUpstreamCircuitsAfterFlap` resets every pool. Attempts from before the flap have an old generation and cannot charge anything. A route is not reset: a request does not go back to an upstream it asked before the flap.
-- **Health check (#181, #207).** One check is one request with a scored route, so it fails only when no upstream answers. Its run fence becomes its `whileNeeded`, so an overtaken check does not select again. Whatever deadline #181 gives a check covers the whole route. The `switchUpstream` recovery step goes, because a check already asks every upstream.
-- **Tunnels (#250).** The tunnel pool is shared with the transparent proxy. If #250 splits it, each part gets its own selector, and all of them belong in the one reset list. `retain(configured:)` is called from the orchestrator's `config` setter, so an idle pool hears of an edit too.
-- **Client gone.** HTTP CONNECT, SOCKS and tunnels pass `whileNeeded`, as the transparent proxy does.
-- **Network change without a VPN.** Breakers are not reset, as today. Section 6 means an open breaker cannot stop a request.
-
-## Invariants
-
-#310's six, as this design keeps them:
+## #310's invariants
 
 | #310 | Here | Properties in the model |
 | --- | --- | --- |
-| 1. A request asks each upstream at most once, and a switch names the one dialed | Kept, by construction | `AskedOnce`, `FailoverNamesDial` |
-| 2. A probe claim has one owner and always ends | Kept | `ClaimHasOwner`, `HolderDecides`, `ClaimEnds` |
-| 3. An attempt without a verdict changes nothing | Amended: the breaker returns to the state the claim was taken from. There is no half-open state without a holder | `NoVerdictNeutral` |
-| 4. An outcome counts only for the endpoint and reset it ran under | Amended: a success counts for its address after a reset too | `ChargedOnFailure`, `ClearedByAnswer` |
-| 5. Upstreams in backoff are asked only when nothing better is left | Amended: and only if no upstream has answered this request | `BackoffRespected`, `ReachesLive` |
-| 6. A local path failure does not count against an upstream | Amended: and it does not stop the request or gate the next one | `ChargedOnFailure`, `StopsForAReason` |
+| 1. A request asks each upstream at most once, and a switch names the one dialed | Kept | `AskedOnce`, `FailoverNamesDial` |
+| 2. A probe claim has one owner and always ends | Not needed: there is no claim. One request tries a returning upstream | `ReturnsByOne`, `BackEnds` |
+| 3. An attempt without a verdict changes nothing | Kept, except that the request that tries a returning upstream has already stepped it back | `BlamedForCause` |
+| 4. An outcome counts only for the endpoint and reset it ran under | Kept for the endpoint. After a reset, an old failure can cost 30 seconds at the back | `BlamedForCause`, `FrontByAnswer` |
+| 5. Upstreams in backoff are asked only when nothing better is left | Kept, and only if no upstream has replied to this request | `BackIsLast`, `LiveOneServes` |
+| 6. A local path failure does not count against an upstream | Replaced: it steps the upstream back, which changes only the order | `LiveOneServes` |
 
-Added: `NotReplayed` (#430), `NothingAfterEnd` (#280), `SlowOriginStays` (question 1), `PACOrderKept`, and the progress properties `RequestEnds` and `BackoffEnds`.
+The model also has `NotReplayed` (#430), `NothingAfterEnd` (#280), `CompanyInSilence`, `UnsentMovesOn`, `SentPostEnds`, `PACOrderKept` and `RequestEnds`.
 
 ## What the model checks
 
-[`UpstreamSelection.tla`](../formal/upstream-selection/UpstreamSelection.tla) has one pool and a few concurrent requests. Endpoints start in any state, and breakers start closed, with one failure, in backoff, or due. Two failures open a breaker. Each search is complete within its bounds:
+[`UpstreamSelection.tla`](../formal/upstream-selection/UpstreamSelection.tla) has one pool and a few concurrent requests. Each upstream starts alive, refusing, resetting, replying with errors or hung, and in front, at the back or due. A scored route may take any upstream that qualifies, so the properties hold for every way of ranking them. Each search is complete within its bounds:
 
 | Check | Bounds | Distinct states | Depth |
 | --- | --- | --- | --- |
-| `outcomes-scored` | 2 upstreams, 2 requests, every endpoint behaviour, repeatable and unrepeatable requests, 1 change of behaviour | 5,696,208 | 21 |
-| `outcomes-pac` | The same in PAC order | 4,096,023 | 22 |
-| `three-upstreams` | 3 upstreams, 2 requests, scored and PAC together, 4 behaviours, no change under way | 12,983,646 | 30 |
-| `identity` | 1 upstream, 3 requests, 2 edits, 1 reset, 1 change | 1,666,983 | 21 |
-| `identity-two-upstreams` | 2 upstreams, 2 requests, 2 edits, 1 reset, 1 change | 1,079,399 | 21 |
-| `progress` | 2 upstreams, 2 requests, authentication that can hang, late callbacks, 1 change | 1,287,800 | 21 |
-| `timeouts-always`, `timeouts-never` | 2 upstreams, 2 requests, 1 change, options A and B of question 1 | 1,072,770 and 647,612 | 20 and 19 |
+| `outcomes-scored` | 2 upstreams, 2 requests, every behaviour and request kind, 1 change of behaviour | 1,129,076 | 24 |
+| `outcomes-pac` | The same in PAC order | 912,723 | 24 |
+| `errors-beaten` | The same as the first, with the other answer to open question 1 | 1,129,060 | 24 |
+| `three-upstreams` | 3 upstreams, 1 request, scored and PAC, 1 change | 3,176,475 | 19 |
+| `three-upstreams-shared` | 3 upstreams, 2 CONNECTs, alive or hung | 14,783,976 | 33 |
+| `identity` | 2 upstreams, 2 CONNECTs, 2 edits | 11,024,932 | 25 |
+| `return` | 1 upstream, 3 requests, 2 changes | 153,333 | 21 |
+| `progress` | As `outcomes-scored`, with the two properties that something ends | 1,129,076 | 24 |
 
-Every check has all nine invariants and six step properties. `progress` adds the three progress properties. tlx 0.2.1 and TLC 1.7.4 agree on every verdict, and on generated states, distinct states and depth for every completed search. Each of the 22 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
+Each of the 19 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
 
 ```sh
-python3 formal/upstream-selection/check.py --mutants                 # tlx, about 3 minutes with 6 workers
-python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it, about 20 minutes
+python3 formal/upstream-selection/check.py --mutants                 # tlx, about a minute
+python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it
 ```
 
 What it does not show:
 
-- **It checks the design, not code.** Nothing ties it to Swift until step 8 of the migration.
-- **Larger numbers.** Four upstreams, more requests at once, or three upstreams with a change under way.
-- **Which upstream ranks best.** A scored route may take any eligible one, so every property holds for any ranking, `avoidUntil` included. That the ranking is good is not checked. Neither is "longest open first".
-- **Durations.** A backoff is due or not. The failure window, the doubling beyond one step, and the 5 s and 45 s budgets are not there.
-- **The bounded table of PAC-only addresses, upstreams added or removed during a request, idle connections, the authentication handshake after its first step, and several pools.**
-- **That a dead upstream is always reached past in time for the client.** It shows that a request gets there, not how long that takes.
+- **It checks the design, not code.** Nothing ties it to Swift until the last migration step.
+- **Durations.** The 5, 30 and 45 seconds are not in it. A request gets to a live upstream, but the model does not say how soon.
+- **Whether the ranking is good**, or whether 5 seconds is.
+- **Larger numbers**, the bound on PAC-only addresses, upstreams added or removed during a request, the reset when the VPN returns, idle connections, the handshake limiter, and several pools.
 
-## Alternatives
+## Limits
 
-**Exclude the failed upstream and change nothing else.** `selectProxy(excluding:)` fixes the owner's symptom in a few lines, and it is the first step of the migration. As the whole answer it leaves three separate ways to tell an old outcome from a current one, wall-clock backoffs, and plain HTTP without failover.
-
-**Make the whole list once, when the request starts.** The PAC path works like this, and automatic requests could reuse it. Rejected because a retry can come 5 to 45 seconds later. By then the list is old, and it never asks the breaker, so it dials upstreams that opened meanwhile and takes no claim on one that is half-open. The mutant `backoff-ignored` is this design. The route keeps the list of who is left and decides the order at each step.
-
-**Dial two upstreams at once and keep the first.** This hides a dead upstream without any waiting. Rejected because each dial through a corporate proxy costs a Kerberos or NTLM handshake against a limited budget, it doubles connections in normal use, and the loser is neither a success nor a failure.
-
-**One table of upstream health for the whole runtime.** Fewer probes, and a tunnel would learn from the listener. Rejected because of #306: one kind of traffic can get error statuses that say nothing about another.
-
-## Questions for the owner
-
-**1. Does a response timeout move a request to the next upstream?** The timeout is 45 s by default.
-
-| Option | Consequence |
-| --- | --- |
-| A. Always, as CONNECT does today | One slow site makes each request wait 45 s per upstream. With three upstreams that is over two minutes, for a site that is simply slow |
-| B. Never | A hung upstream costs every request 45 s and a failure until its breaker opens |
-| C. One deadline for the whole request | Bounded, but the first upstream uses it all, so in practice B |
-| **D. Only when the silence counted, that is, two origins got no answer from this upstream** | One slow site stays its own problem. The first request to a hung upstream fails after 45 s, and later ones move on. Recommended |
-
-D also covers an idempotent HTTP request on a PAC chain, which today moves on after any timeout. The model holds under A, B and D, so the choice can change later without changing the rest.
-
-**2. May a PAC route pass over an upstream in backoff?** Today a PAC chain ignores the breakers, so while its first proxy is dead every request waits for that dial. Recommended: pass over it and keep the order of the others. It is still asked if nothing else is left. DIRECT is still used only after every proxy on the chain. The alternative is to follow the PAC order to the letter.
-
-**3. Should plain HTTP without PAC fail over?** It never has. Recommended: yes, under #430's rule. A POST that was already sent still fails.
-
-**4. When every upstream is in backoff, how many does a request ask?** Recommended: all, one at a time, as today. Asking one makes the outcome depend on luck. Failing at once is fastest, but the first request after an outage would fail although an upstream is back.
-
-Not asked, because nothing changes: an error status to a CONNECT, such as a 403 for a forbidden site, still counts as a failure. #306 found no harm from it on the listener's pool. If it becomes a problem, one row of the table in section 4 changes.
+- Plain HTTP alone never learns that an upstream is hung. Each request that chooses it waits for the timeout. CONNECT traffic on the same pool steps it back within seconds.
+- The 5 seconds are a guess, because there were no logs to measure. Too short costs extra sign-ins for slow sites. Too long costs waiting when an upstream hangs.
+- An upstream that answers with errors at once, because its own link is down, keeps its place under rule 1. Open question 1 is about this.
 
 ## Migration
 
@@ -274,13 +180,13 @@ Each step lands on its own, and the repository works after each. New events go t
 
 | # | Change | Tests | pm-sim scenario |
 | --- | --- | --- | --- |
-| 1 | `UpstreamRoute` and the ranking of section 1, for CONNECT without PAC. `upstream.failover`. `whileNeeded` for HTTP CONNECT, SOCKS and tunnels. This fixes the owner's symptom | The two traces above, asserted on what each upstream was asked. The event names the upstream asked next. A client that leaves stops the retries | `failover-connect`: a used upstream dies, the next CONNECT gets through |
-| 2 | Plain HTTP without PAC uses the route (question 3) | GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
-| 3 | `UpstreamSelector`, leases, generations, address keys and the injected clock replace the seven fields. PAC routes use it (question 2) | The table of section 2 on the pure value, every row. An edit away and back. Clock moves. The existing breaker, probe and silence tests move over unchanged in what they assert | `upstream-edit-in-flight`; the existing breaker scenarios still pass |
-| 4 | The outcome table of section 4, with `avoidUntil` | Each errno. A name that does not resolve. An unreachable upstream is not preferred for good | `local-path-loss`: all dials refused, then the path returns and no breaker is open |
-| 5 | The deadline on the first authentication step, and the check for a finished exchange in both handlers (#280) | A provider that never answers. A result after the deadline sends nothing | `auth-first-step-hangs` |
-| 6 | The health check uses a route. `switchToNextUpstream` and the recovery step go. The pool becomes the only writer of the active upstream | A check passes when one of two upstreams answers. The displayed upstream is the one that answered | `failover`, rewritten without the switch call |
-| 7 | The response timeout rule (question 1) | One silent origin fails without a second upstream. After two, the request moves on | `hung-upstream` |
-| 8 | The model joins the drift check: a coverage record, a CI job and a skill, as `formal/vpn-detection` has | `scripts/check-model-drift.py` | |
+| 1 | The route, for CONNECT with and without PAC, and `upstream.failover`. In #576 | Each upstream is asked once. The event names the one asked next | `failover-connect` |
+| 2 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
+| 3 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
+| 4 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
+| 5 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site blames nobody. The attempts that lost are closed | `hung-upstream` |
+| 6 | The deadline from the dial on, and no request sent after its exchange ended (#280) | A provider that never answers. A result after the deadline sends nothing | `auth-first-step-hangs` |
+| 7 | The health check uses a route. `switchToNextUpstream` and its recovery step go. The pool is the only writer of the active upstream | A check passes when one of two upstreams answers | `failover`, without the switch call |
+| 8 | The model joins the drift check, as `formal/vpn-detection` has | `scripts/check-model-drift.py` | |
 
-Step 1 comes first because it helps at once and nothing later undoes it. Step 3 is the largest. It should not wait behind 2, and can be reviewed as the pure value first and its use in the pool second.
+Step 4 removes more code than it adds, and is the largest.

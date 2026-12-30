@@ -27,38 +27,31 @@ sys.modules["vpn_check"] = shared
 _spec.loader.exec_module(shared)
 shared.OUT = HERE / ".out"
 
-SAFETY = ["TypeOK", "ClaimHasOwner", "AskedOnce", "FailoverNamesDial", "NotReplayed", "NothingAfterEnd",
-          "ReachesLive", "StopsForAReason", "SlowOriginStays"]
-ACTIONS = ["ChargedOnFailure", "ClearedByAnswer", "HolderDecides", "NoVerdictNeutral", "BackoffRespected",
-           "PACOrderKept"]
-PROGRESS = ["RequestEnds", "ClaimEnds", "BackoffEnds"]
+SAFETY = ["TypeOK", "AskedOnce", "FailoverNamesDial", "NotReplayed", "NothingAfterEnd", "CompanyInSilence",
+          "LiveOneServes", "UnsentMovesOn", "SentPostEnds"]
+ACTIONS = ["BlamedForCause", "FrontByAnswer", "ReturnsByOne", "BackIsLast", "PACOrderKept"]
+PROGRESS = ["RequestEnds", "BackEnds"]
 shared.TEMPORAL.update(PROGRESS)
 
-ALL_MODES = '{"alive", "refusing", "local", "resets", "error", "hung"}'
-BASE = dict(N=2, R=2, Origins="{1, 2}", Kinds='{"connect"}', Routes='{"scored"}', Modes=ALL_MODES, Threshold=2,
-            TimeoutRule='"counted"', MaxModeChanges=0, MaxEdits=0, MaxResets=0, WithAuth="FALSE", WithLate="FALSE")
+BASE = dict(N=2, R=2, Kinds='{"connect", "post"}', Routes='{"scored"}',
+            Modes='{"alive", "refusing", "resets", "error", "hung"}', ErrorRule='"answer"', MaxModeChanges=1, MaxEdits=0)
 CHECKS = {  # name -> (bounds, properties)
-    # Every outcome and request kind on two upstreams, with one endpoint changing under way. A scored
-    # route may take any eligible upstream, so it covers what a PAC route does to the breakers too.
-    "outcomes-scored": (dict(BASE, Kinds='{"connect", "post"}', MaxModeChanges=1), []),
-    "outcomes-pac": (dict(BASE, Kinds='{"connect", "post"}', Routes='{"fixed"}', MaxModeChanges=1), []),
-    # Three upstreams, so a retry has a choice: dead, unreachable and refusing ones in every arrangement.
-    "three-upstreams": (dict(BASE, N=3, Origins="{1}", Routes='{"scored", "fixed"}',
-                             Modes='{"alive", "refusing", "local", "error"}'), []),
-    # One upstream's breaker under three requests, edits there and back, and a reset.
-    "identity": (dict(BASE, N=1, R=3, Modes='{"alive", "refusing", "hung"}', MaxModeChanges=1, MaxEdits=2,
-                      MaxResets=1), []),
-    # The same trouble while two upstreams share the requests.
-    "identity-two-upstreams": (dict(BASE, Modes='{"alive", "refusing"}', Origins="{1}", MaxModeChanges=1, MaxEdits=2,
-                                    MaxResets=1), []),
-    # Everything ends, with credentials whose first step can hang.
-    "progress": (dict(BASE, Modes='{"alive", "refusing", "local", "hung"}', MaxModeChanges=1, WithAuth="TRUE", WithLate="TRUE"),
-                 PROGRESS),
-    # The two timeout rules the owner could choose instead keep every other property.
-    "timeouts-always": (dict(BASE, Modes='{"alive", "refusing", "hung"}', Kinds='{"connect", "post"}', MaxModeChanges=1,
-                             TimeoutRule='"always"'), []),
-    "timeouts-never": (dict(BASE, Modes='{"alive", "refusing", "hung"}', Kinds='{"connect", "post"}', MaxModeChanges=1,
-                            TimeoutRule='"never"'), []),
+    # Every outcome and request kind on two upstreams, with one of them changing under way.
+    "outcomes-scored": (BASE, []),
+    "outcomes-pac": (dict(BASE, Routes='{"fixed"}'), []),
+    # The other answer to the open question about error replies keeps every property.
+    "errors-beaten": (dict(BASE, ErrorRule='"beaten"'), []),
+    # Three upstreams, so three attempts can run at once and a retry has a choice.
+    "three-upstreams": (dict(BASE, N=3, R=1, Routes='{"scored", "fixed"}'), []),
+    "three-upstreams-shared": (dict(BASE, N=3, Kinds='{"connect"}', Modes='{"alive", "hung"}',
+                                    MaxModeChanges=0), []),
+    # Edits there and back while attempts on the old address still run.
+    "identity": (dict(BASE, Kinds='{"connect"}', Modes='{"alive", "refusing", "hung"}', MaxModeChanges=0,
+                      MaxEdits=2), []),
+    # Three requests after one upstream whose timer ends.
+    "return": (dict(BASE, N=1, R=3, MaxModeChanges=2), []),
+    # Everything ends.
+    "progress": (BASE, PROGRESS),
 }
 
 TODAY = dict(N=2, Cold=9, Scores="{1, 2}", MaxCounter=6)
@@ -69,72 +62,57 @@ TODAY_CHECKS = {  # name -> (bounds, the property today's chooser breaks)
     "today-asks-twice-of-three": (dict(TODAY, N=3, Scores="{}"), "AskedOnce"),
 }
 
-RETIRED = "![r].remaining = left"
-LATE = "    /\\ UNCHANGED <<breaker, req>>\n"
 MUTANTS = [  # (name, what the code would do, edits, property, check whose bounds catch it)
     ("selected-again", "a retry chooses among all upstreams, the failed one included: today's bug",
-     [(RETIRED, "![r].remaining = @")], "AskedOnce", "outcomes-scored"),
-    ("event-predicts", "the failover event names the next upstream in order when the attempt fails, not the one selected",
+     [("LET left == req[r].remaining \\ {u} IN", "LET left == req[r].remaining IN")], "AskedOnce", "outcomes-scored"),
+    ("event-predicts", "the failover event names the next upstream in order, not the one selected: today's bug",
      [("EventNames(r, u) == u", "EventNames(r, u) == Min(req[r].remaining)")], "FailoverNamesDial", "three-upstreams"),
     ("post-repeated", "a request that may not be repeated is retried after it was sent",
-     [('[] outcome \\in {"reset", "error"} -> req[r].kind = "connect"',
-       '[] outcome \\in {"reset", "error"} -> TRUE')], "NotReplayed", "outcomes-scored"),
-    ("late-auth-sends", "an authentication result that lands after its deadline still sends the request (#280)",
-     [(LATE, "    /\\ breaker' = breaker\n    /\\ req' = [req EXCEPT ![r].st = IF @ = \"done\" THEN \"asked\" ELSE @, "
-             "![r].lease = late[r]]\n")], "NothingAfterEnd", "progress"),
-    ("backoff-fails-fast", "a request gives up while an upstream it has not asked is in backoff",
-     [("ELSE IF backoff # {} THEN backoff", "ELSE IF backoff # {} THEN {}")], "ReachesLive", "outcomes-scored"),
-    ("local-failure-ends", "a dial this Mac refuses ends the request instead of moving on",
-     [('CASE outcome \\in {"refused", "local"} -> TRUE', 'CASE outcome \\in {"refused"} -> TRUE')],
-     "StopsForAReason", "outcomes-scored"),
-    ("slow-origin-fails-over", "one origin's silence sends the request round every upstream",
-     [('[] outcome = "quiet" -> req[r].kind = "connect" /\\ TimeoutRule = "always"',
-       '[] outcome = "quiet" -> req[r].kind = "connect"')], "SlowOriginStays", "outcomes-scored"),
-    ("claim-kept", "an attempt without a verdict keeps its probe claim",
-     [("Released(b, r, l) == IF Holds(b, r, l) THEN", "Released(b, r, l) == IF FALSE THEN")],
-     "ClaimHasOwner", "outcomes-scored"),
-    ("settled-twice", "a dial error that lands after the client left charges the upstream again",
-     [(LATE, "    /\\ breaker' = [breaker EXCEPT ![late[r].u] = After(late[r].u, r, late[r], \"refused\", req[r].origin)]\n"
-             "    /\\ req' = req\n")], "action:ChargedOnFailure", "progress"),
-    ("local-failure-charged", "a dial this Mac refuses counts against the upstream: today's bug",
-     [('Counted == {"refused",', 'Counted2 == {"local", "refused",'),
-      ('NoVerdict == {"local",', 'Counted == {"refused", "reset", "error", "silence"}\nNoVerdict == {"local",'),
-      ("ELSE IF outcome \\in Counted\n", "ELSE IF outcome \\in Counted2\n")], "action:ChargedOnFailure", "outcomes-scored"),
-    ("old-endpoint-charges", "a failure on the endpoint before an edit counts against the new one: today's bug",
-     [("Aged(req, u, None, TRUE)[r] EXCEPT !.up", "Aged(req, u, None, TRUE)[r] EXCEPT !.lease.fresh = "
-       "(req[r].lease.u # None /\\ req[r].lease.fresh), !.up")], "action:ChargedOnFailure", "identity"),
-    ("endpoint-compared-only", "leases carry the endpoint and no generation, so an edit there and back hides itself",
-     [("Aged(req, u, None, TRUE)[r] EXCEPT !.up", "Aged(req, u, None, TRUE)[r] EXCEPT !.lease.fresh = "
-       "(req[r].lease.u # None /\\ req[r].lease.fresh), !.up"),
-      ("THEN IF l.fresh THEN Charged(heard, r, l) ELSE b",
-       "THEN IF l.fresh /\\ l.ep = endpoint[u] THEN Charged(heard, r, l) ELSE b")], "action:ChargedOnFailure", "identity"),
-    ("reset-forgets-attempts", "a failure from before a VPN reset counts after it",
-     [("!.lease.fresh = FALSE, !.lease.stale = TRUE]]\n    /\\ UNCHANGED <<path, endpoint, late, changes, edits>>",
-       "!.lease.stale = TRUE]]\n    /\\ UNCHANGED <<path, endpoint, late, changes, edits>>")],
-     "action:ChargedOnFailure", "identity"),
-    ("old-endpoint-credits", "an answer from the endpoint before an edit closes the new one's breaker: today's bug",
-     [("THEN IF l.ep = endpoint[u] THEN Closed ELSE b", "THEN Closed")], "action:ClearedByAnswer", "identity"),
-    ("passenger-reopens", "any failure reopens a half-open breaker, not only the probe's: today's rule",
-     [('[] b.st = "probing" /\\ Holds(b, r, l) ->', '[] b.st = "probing" ->')], "action:HolderDecides", "outcomes-scored"),
-    ("no-verdict-backs-off", "a probe without a verdict starts a new, longer backoff",
-     [("IF Holds(b, r, l) THEN OpenBreaker(b.due, b.wide, b.silent)",
-       "IF Holds(b, r, l) THEN OpenBreaker(FALSE, b.wide, b.silent)")], "action:NoVerdictNeutral", "outcomes-scored"),
-    ("backoff-ignored", "a retry walks a list made at the start and never asks the breaker",
-     [("able == {u \\in left : Eligible(u)}", "able == IF req[r].dialed = <<>> THEN {u \\in left : Eligible(u)} ELSE left")],
-     "action:BackoffRespected", "outcomes-scored"),
-    ("backoff-after-answer", "an upstream in backoff is asked although another answered the request",
-     [("ELSE IF req[r].answered THEN {}", "ELSE IF FALSE THEN {}")], "action:BackoffRespected", "outcomes-scored"),
+     [('Ended(r, u, req[r].kind = "connect" \\/ req[r].run[u] = "dialing")', "Ended(r, u, TRUE)")],
+     "NotReplayed", "outcomes-scored"),
+    ("post-gets-company", "a request that may not be repeated also asks the next upstream when it is silent",
+     [('/\\ req[r].kind = "connect" /\\ req[r].run[u] # "off" /\\ u \\notin req[r].quiet',
+       '/\\ req[r].run[u] # "off" /\\ u \\notin req[r].quiet')], "NotReplayed", "outcomes-scored"),
+    ("everyone-at-once", "a request asks the next upstream without waiting for silence",
+     [("/\\ Running(req[r]) \\subseteq req[r].quiet\n\n", "\n\n")], "CompanyInSilence", "outcomes-scored"),
+    ("loser-runs-on", "the attempts that lost are not closed",
+     [('Over("served", u)]', '[Over("served", u) EXCEPT !.run = [req[r].run EXCEPT ![u] = "off"], !.ep = req[r].ep]]')],
+     "NothingAfterEnd", "outcomes-scored"),
+    ("silence-waits", "a hung upstream keeps the request until its timeout, which fails it: #310's question 1, option B",
+     [("/\\ Running(req[r]) \\subseteq req[r].quiet\n\n", "/\\ Running(req[r]) = {}\n\n"),
+      ('    /\\ req\' = Ended(r, u, req[r].kind = "connect")\n', "    /\\ req' = Ended(r, u, FALSE)\n")],
+     "LiveOneServes", "outcomes-scored"),
+    ("back-is-refused", "a request gives up while an upstream it has not asked has stepped back",
+     [("ELSE IF req[r].errors # {} THEN {} ELSE left", "ELSE {}")], "LiveOneServes", "outcomes-scored"),
+    ("failed-dial-ends", "a failed dial ends a request that was never sent",
+     [('Ended(r, u, req[r].kind = "connect" \\/ req[r].run[u] = "dialing")', 'Ended(r, u, req[r].kind = "connect")')],
+     "SentPostEnds", "outcomes-scored"),
+    ("silence-blames", "a response timeout steps the upstream back although no other did better",
+     [('    /\\ req\' = Ended(r, u, req[r].kind = "connect")\n    /\\ UNCHANGED <<path, endpoint, standing, changes, edits>>',
+       '    /\\ req\' = Ended(r, u, req[r].kind = "connect")\n    /\\ standing\' = [standing EXCEPT ![u][req[r].ep[u]] = "back"]\n'
+       '    /\\ UNCHANGED <<path, endpoint, changes, edits>>')], "action:BlamedForCause", "outcomes-scored"),
+    ("winner-blames-all", "every attempt that lost steps back, the one just started included",
+     [("Beaten(r, u) == (req[r].quiet \\ {u})", "Beaten(r, u) == (Running(req[r]) \\ {u})")],
+     "action:BlamedForCause", "outcomes-scored"),
+    ("old-address-blames", "a failure on the address before an edit steps the new one back: today's bug",
+     [("/\\ standing' = [standing EXCEPT ![u][req[r].ep[u]] = \"back\"]\n    /\\ req' = Ended",
+       "/\\ standing' = [standing EXCEPT ![u][endpoint[u]] = \"back\"]\n    /\\ req' = Ended")],
+     "action:BlamedForCause", "identity"),
+    ("old-address-credits", "an answer from the address before an edit puts the new one in front: today's bug",
+     [("IF v = u /\\ e = req[r].ep[u] THEN \"front\"", "IF v = u /\\ e = endpoint[u] THEN \"front\"")],
+     "action:FrontByAnswer", "identity"),
+    ("return-is-open", "every request may take an upstream whose timer ended, before it has answered one",
+     [('Taken(s) == IF s = "due" THEN "back" ELSE s', "Taken(s) == s")], "action:ReturnsByOne", "return"),
+    ("back-ignored", "a retry walks a list made at the start and never asks who stepped back",
+     [('able == {u \\in left : Now(u) # "back"}', "able == left")], "action:BackIsLast", "outcomes-scored"),
+    ("back-after-reply", "an upstream that stepped back is asked although another replied",
+     [("ELSE IF req[r].errors # {} THEN {} ELSE left", "ELSE left")], "action:BackIsLast", "outcomes-scored"),
     ("pac-reordered", "a PAC route is scored like an automatic one",
-     [('IF req[r].route = "fixed" THEN {Min(able)} ELSE able', "able")], "action:PACOrderKept", "outcomes-pac"),
-    ("auth-without-deadline", "the first authentication step has no deadline: today's bug",
-     [("WF_vars(DialEnds(r)) /\\ WF_vars(AuthExpires(r))", "WF_vars(DialEnds(r))")], "RequestEnds", "progress"),
-    ("claim-held-by-stream", "the probe is settled when the stream ends, not at the response head (before 30221d87)",
-     [('CASE Doing(r) = "alive" -> Settle(r, "ok", "streaming", "served")',
-       'CASE Doing(r) = "alive" -> /\\ UNCHANGED breaker\n'
-       '                                 /\\ req\' = [req EXCEPT ![r].st = "streaming", ![r].last = "ok", ![r].result = "served"]')],
-     "ClaimEnds", "progress"),
-    ("wall-clock", "the backoff's end is a wall-clock time, and the clock is set back: today's bug",
-     [("    /\\ breaker[u].st = \"open\" /\\ ~breaker[u].due\n", "    /\\ FALSE\n")], "BackoffEnds", "progress"),
+     [('IF req[r].route = "fixed" /\\ pick # {} THEN {Min(pick)} ELSE pick', "pick")], "action:PACOrderKept", "outcomes-pac"),
+    ("no-timeout", "a silent attempt has no deadline, as the first authentication step has none today (#280)",
+     [('/\\ req[r].run[u] = "asked" /\\ Doing(r, u) = "hung"\n', "/\\ FALSE\n")], "RequestEnds", "progress"),
+    ("wall-clock", "the timer's end is a wall-clock time, and the clock is set back: today's bug",
+     [('    /\\ standing[u][e] = "back"\n', "    /\\ FALSE\n")], "BackEnds", "progress"),
 ]
 
 
