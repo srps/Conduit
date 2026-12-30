@@ -84,10 +84,11 @@ The design is disproved if `pm-proxy` needs a machine effect to answer its comma
 - [`RuntimeSocketFile`](../../Sources/ConduitControl/RuntimeSocketFile.swift) owns the path through a lock file, which also records the socket it made. The next start removes only that one, so it replaces a socket a crash left behind and leaves every other file alone (#483).
 - [`ControlSocketTests`](../../Tests/ConduitTests/ControlSocketTests.swift) cover what a client may claim after each way a request can end. [`pm-sim control-socket`](../../Sources/pm-sim/ControlSocketScenarios.swift) runs the actual service, server and client together, and kills a second process that serves the socket: items 5 and 6 above, except that no process of another user is available to try.
 
-- `pm-proxy` serves this protocol through [`HeadlessControlOwner`](../../Sources/ConduitControl/HeadlessControlOwner.swift), and [`pmctl`](../../Sources/pmctl/ControlSession.swift) is its client. The first protocol is deleted (items 1 to 5). A Stop names one module, so `pmctl stop` stops each module that runs, and `pm-proxy` ends with the last one. [`pm-sim headless-control`](../../Sources/pm-sim/HeadlessControlScenario.swift) runs those requests against a real orchestrator, and [`test-security-boundaries.py`](../../scripts/test-security-boundaries.py) runs the two programs together.
-- `pmctl start` and `pmctl set-profile` are removed. No runtime ever accepted them. Start returns with the daemon's socket.
+- `pm-proxy` serves this protocol through [`HeadlessControlOwner`](../../Sources/ConduitControl/HeadlessControlOwner.swift), and [`pmctl`](../../Sources/pmctl/ControlSession.swift) is its client. The first protocol is deleted (items 1 to 5). `pmctl stop` stops everything and ends `pm-proxy` ([0080](0080-stop-and-start-everything.md)). [`pm-sim headless-control`](../../Sources/pm-sim/HeadlessControlScenario.swift) runs those requests against a real orchestrator, and [`test-security-boundaries.py`](../../scripts/test-security-boundaries.py) runs the two programs together.
+- `ConduitDaemon` serves this protocol through [`RuntimeControlSocket`](../../Sources/ConduitRuntime/RuntimeControlSocket.swift). Its Stop and Start are [0080](0080-stop-and-start-everything.md).
+- `pmctl set-profile` is removed. No runtime ever accepted it.
 
-Remaining: the daemon's socket, and the private connection with the hash.
+Remaining: the private connection with the hash.
 
 Does not prove: that a process of another user is refused, or anything about the private connection or the Keychain.
 
