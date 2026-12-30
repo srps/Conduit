@@ -65,6 +65,52 @@ final class HeadlessControlOwnerTests: XCTestCase {
         XCTAssertEqual(fixture.owner.snapshot()?.stamp.configRevision.rawValue, 1)
     }
 
+    /// A reload publishes its settings first and then waits for their effects. A client that reads or tests during that wait must meet
+    /// one configuration, not the new settings under the old revision (#588).
+    @RuntimeActor
+    func testNewSettingsNeverShowUnderTheOldRevision() async throws {
+        let fixture = Fixture()
+        let first = try XCTUnwrap(ControlConfigRevision(rawValue: 0))
+        let test = ControlRuntimeCommand.testUpstream(
+            ControlUpstreamReference(configRevision: first, upstreamID: ControlUpstreamID(rawValue: fixture.upstream.id))
+        )
+        fixture.next.profileName = "After"
+        fixture.next.upstreams[0].port = 10
+        // A stopped proxy publishes nothing for the upstream. The sign-in change makes the reload publish a snapshot.
+        fixture.next.auth.username = "another"
+        var duringReload: [(profile: String?, revision: Int?, test: ControlOwnerFenceResult)] = []
+        fixture.orchestrator.onSnapshotChange = { [fixture] _ in
+            let seen = fixture.owner.snapshot()
+            duringReload.append((seen?.profileName, seen?.stamp.configRevision.rawValue, fixture.fence(test)))
+        }
+        // Attaching the observer delivers the state before the reload.
+        duringReload.removeAll()
+        let current = try await fixture.owner.reload()
+        fixture.orchestrator.onSnapshotChange = nil
+        XCTAssertTrue(current)
+
+        XCTAssertFalse(duringReload.isEmpty, "the changed sign-in must publish a snapshot while the reload applies")
+        for seen in duringReload {
+            XCTAssertEqual(seen.profile, "After")
+            XCTAssertEqual(seen.revision, 1)
+            XCTAssertEqual(seen.test, .rejected(.staleRevision))
+        }
+    }
+
+    @RuntimeActor
+    func testAReloadThatAStopOvertookIsNotCurrent() async throws {
+        let fixture = Fixture()
+        fixture.next.auth.username = "another"
+        var stops: [ControlOwnerFenceResult] = []
+        fixture.orchestrator.onSnapshotChange = { [fixture] _ in
+            if fixture.owner.snapshot()?.stamp.configRevision.rawValue == 1, stops.isEmpty { stops.append(fixture.fence(.stop(.dns))) }
+        }
+        let overtaken = await fixture.run(.reload)
+        fixture.orchestrator.onSnapshotChange = nil
+        XCTAssertEqual(stops, [.admitted])
+        XCTAssertEqual(Self.result(overtaken), .reload(.adopted(.reconcileAttempted(currentAtEnd: false))))
+    }
+
     @RuntimeActor
     func testNothingIsAdmittedOnceTheProcessEnds() async {
         let fixture = Fixture()
@@ -87,6 +133,8 @@ final class HeadlessControlOwnerTests: XCTestCase {
         let orchestrator: ProxyOrchestrator
         private(set) var owner: HeadlessControlOwner!
         var reloadFailure: (any Error)?
+        /// What the next reload reads.
+        var next: ProxyConfig
         private(set) var ends = 0
 
         init() {
@@ -94,9 +142,12 @@ final class HeadlessControlOwnerTests: XCTestCase {
             config.localPort = 0
             config.dnsForwarderPort = 0
             config.upstreams = [upstream]
+            next = config
             orchestrator = ProxyOrchestrator(config: config, logger: DiscardingLogSink())
             owner = HeadlessControlOwner(orchestrator: orchestrator) { [weak self] in
-                if let failure = self?.reloadFailure { throw failure }
+                guard let self else { throw CancellationError() }
+                if let failure = reloadFailure { throw failure }
+                return next
             } end: { [weak self] in
                 self?.ends += 1
             }

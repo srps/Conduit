@@ -138,9 +138,9 @@ enum PMProxy {
             // Its one owner of reloads and of the process's end, for the control socket and the signals alike.
             let owner = HeadlessControlOwner(orchestrator: orchestrator) {
                 logger.log(.notice, "Reloading config...", category: .general)
-                try await reloadConfig(
-                    args: args, environment: environment, orchestrator: orchestrator, logger: logger, snapshotWriter: snapshotWriter
-                )
+                return try loadReloadedConfig(args: args, environment: environment, eventLog: eventLog, logger: logger)
+            } reloaded: {
+                reportReload(orchestrator: orchestrator, logger: logger, snapshotWriter: snapshotWriter)
             } end: {
                 await stopProcess?(0)
             }
@@ -198,7 +198,7 @@ enum PMProxy {
                     do {
                         try await owner.reload()
                     } catch {
-                        // reloadConfig already emitted the rejection; keep serving
+                        // loadReloadedConfig already emitted the rejection; keep serving
                         // the previous config and leave its generation unchanged.
                     }
                 }
@@ -294,27 +294,27 @@ enum PMProxy {
     }
 
     @RuntimeActor
-    private static func reloadConfig(
+    private static func loadReloadedConfig(
         args: [String],
         environment: RuntimeEnvironment,
-        orchestrator: ProxyOrchestrator,
-        logger: any LogSink,
-        snapshotWriter: any SnapshotArtifactWriting
-    ) async throws {
-        var newConfig: ProxyConfig
+        eventLog: RuntimeEventLog,
+        logger: any LogSink
+    ) throws -> ProxyConfig {
         do {
-            newConfig = try loadConfig(from: args, environment: environment, isReload: true)
+            var newConfig = try loadConfig(from: args, environment: environment, isReload: true)
             applyCLIOverrides(to: &newConfig, from: args)
             if let problem = newConfig.validate().first(where: \.blocksProxyStart) { throw problem }
+            return newConfig
         } catch {
             let event = RuntimeEvent(kind: .config, event: "config.reload_rejected", detail: error.localizedDescription)
-            orchestrator.eventLog.append(event)
+            eventLog.append(event)
             logger.log(.error, event.detail ?? event.event, category: .general)
             throw error
         }
-        // applyConfigChange updates the orchestrator's configBox, so the auth
-        // factory's snapshotProvider observes the new config on the next 407.
-        await orchestrator.applyConfigChange(newConfig)
+    }
+
+    @RuntimeActor
+    private static func reportReload(orchestrator: ProxyOrchestrator, logger: any LogSink, snapshotWriter: any SnapshotArtifactWriting) {
         snapshotWriter.submit(orchestrator.snapshot)
         do {
             try emitStatusEvent(kind: .status, snapshot: orchestrator.snapshot)

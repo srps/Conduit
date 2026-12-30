@@ -31,7 +31,7 @@ enum HeadlessControlScenario {
         var next: Result<ProxyConfig, ConfigurationLoadError> = .failure(ConfigurationLoadError(source: "config.json", reason: "It is not JSON."))
         var ends = 0
         let owner = HeadlessControlOwner(orchestrator: orchestrator) {
-            await orchestrator.applyConfigChange(try next.get())
+            try next.get()
         } end: {
             ends += 1
         }

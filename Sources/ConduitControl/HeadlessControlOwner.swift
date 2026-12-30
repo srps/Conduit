@@ -18,9 +18,10 @@ package final class HeadlessControlOwner: ControlCommandOwner {
     package private(set) var isEnding = false
 
     private let orchestrator: ProxyOrchestrator
-    private let applyReload: @RuntimeActor () async throws -> Void
+    private let loadConfig: @RuntimeActor () throws -> ProxyConfig
+    private let reloaded: @RuntimeActor () -> Void
     private let end: @RuntimeActor () async -> Void
-    /// Counts the reloads that applied.
+    /// Counts the configurations that replaced the first one.
     private var configRevision = 0
     /// Counts the Stops.
     private var lifecycleRevision = 0
@@ -29,23 +30,32 @@ package final class HeadlessControlOwner: ControlCommandOwner {
     /// The upstream each admitted test probes, as it was configured at admission. The service bounds the operations it admits.
     private var admittedTests: [ControlOperationID: UpstreamProxy] = [:]
 
-    /// `applyReload` reads and applies the configuration, reports a refusal itself, and throws it. `end` ends the process, and it calls
-    /// `beginEnding` first.
+    /// `loadConfig` reads a configuration that can start, or reports why there is none and throws it. `reloaded` runs after each reload
+    /// that applied. `end` ends the process, and it calls `beginEnding` first.
     package init(
         orchestrator: ProxyOrchestrator,
-        applyReload: @escaping @RuntimeActor () async throws -> Void,
+        loadConfig: @escaping @RuntimeActor () throws -> ProxyConfig,
+        reloaded: @escaping @RuntimeActor () -> Void = {},
         end: @escaping @RuntimeActor () async -> Void
     ) {
         self.orchestrator = orchestrator
-        self.applyReload = applyReload
+        self.loadConfig = loadConfig
+        self.reloaded = reloaded
         self.end = end
     }
 
-    /// The one reload, for a command and a signal alike. Only one that applied counts as a new configuration.
-    package func reload() async throws {
-        try await applyReload()
+    /// The one reload, for a command and a signal alike. False when a later reload or a Stop came before its effects ended.
+    @discardableResult
+    package func reload() async throws -> Bool {
+        let config = try loadConfig()
+        // The orchestrator publishes the configuration before it first suspends, so both move in this turn. A client then never sees the
+        // new settings under the old revision, and a test chosen from the old settings is refused while their effects still run.
         configRevision += 1
+        let admitted = (configRevision, lifecycleRevision)
+        await orchestrator.applyConfigChange(config)
+        reloaded()
         onChange?()
+        return admitted == (configRevision, lifecycleRevision)
     }
 
     /// Closes admission. False when the process is already ending, so its teardown runs once.
@@ -168,8 +178,7 @@ package final class HeadlessControlOwner: ControlCommandOwner {
 
     private func reloadResult() async -> ControlReloadResult {
         do {
-            try await reload()
-            return .adopted(.reconcileAttempted(currentAtEnd: true))
+            return .adopted(.reconcileAttempted(currentAtEnd: try await reload()))
         } catch is ConfigurationLoadError {
             return .refused(.unreadable(.runtime))
         } catch {
