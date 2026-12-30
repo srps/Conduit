@@ -140,6 +140,8 @@ package final class ControlSocketConnection: @unchecked Sendable {
     private func beginRead(_ wait: Wait<Data>, _ continuation: CheckedContinuation<Data, any Error>, deadline: RuntimeDeadline) {
         if wait.cancelledEarly { return continuation.resume(throwing: RuntimeWaitEnd.cancelled) }
         guard reader == nil else { return continuation.resume(throwing: RuntimeWaitEnd.transportBusy) }
+        // Checked before anything is consumed: an expired read leaves a frame that already arrived for the next one.
+        guard deadline.remaining(at: ContinuousClock.now) > .zero else { return continuation.resume(throwing: RuntimeWaitEnd.deadlineExpired) }
         wait.continuation = continuation
         reader = wait
         // A frame that already arrived is returned even after the peer closed.
@@ -249,6 +251,8 @@ package final class ControlSocketConnection: @unchecked Sendable {
         closed = true
         // Only the waits this interrupts learn that it was cancelled. To every later call the connection is gone.
         if readEnded == nil { readEnded = .disconnected }
+        // Frames that arrived before the peer left are still read. After this side closed, nobody wants them.
+        if end == .cancelled { unread = Data() }
         if let wait = output?.wait {
             let anySent = (output?.sent ?? 0) > 0
             finishWrite(wait, .failure(WriteFailure(end: end, anySent: anySent)))

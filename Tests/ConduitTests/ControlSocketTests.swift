@@ -124,6 +124,31 @@ final class ControlSocketTests: XCTestCase {
         await server.stop()
     }
 
+    func testAnExpiredReadLeavesAFrameThatAlreadyArrived() async throws {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { close(pair[1]) }
+        let connection = try ControlSocketConnection(adopting: pair[0], limits: try Self.frameLimits())
+        XCTAssertEqual(write(pair[1], "one\ntwo\nthree\n", 14), 14)
+        let first = try await connection.readFrame(deadline: Self.soon)
+        XCTAssertEqual(first, Data("one\n".utf8))
+        do {
+            let late = try await connection.readFrame(deadline: .after(.zero, from: ContinuousClock.now))
+            XCTFail("a read past its deadline took \(late), so the subscription would miss that frame")
+        } catch {
+            XCTAssertEqual(error as? RuntimeWaitEnd, .deadlineExpired)
+        }
+        let second = try await connection.readFrame(deadline: Self.soon)
+        XCTAssertEqual(second, Data("two\n".utf8))
+        connection.close()
+        do {
+            let late = try await connection.readFrame(deadline: Self.soon)
+            XCTFail("a closed connection still returned \(late)")
+        } catch {
+            XCTAssertEqual(error as? RuntimeWaitEnd, .disconnected)
+        }
+    }
+
     func testAnEndedWaitLeavesNothingBehindUntilItsDeadline() async throws {
         var pair: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
