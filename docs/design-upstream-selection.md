@@ -1,6 +1,6 @@
 # Choosing an upstream
 
-Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md). The first two migration steps have landed. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
+Status: accepted, for #310, in [decision 0075](decisions/0075-how-a-request-chooses-its-upstream.md) and [0076](decisions/0076-a-silent-upstream-that-answers-others.md). The first two migration steps have landed. The model is in [`formal/upstream-selection/`](../formal/upstream-selection/check.py).
 
 When an upstream dies, the next request must reach a live one. At e86b6b87 it often does not, because the retry asks the dead upstream again. This document says what is wrong, what replaces it, and in what order.
 
@@ -45,7 +45,7 @@ tunnel after0.test:443: FAILED
 Two values hold everything.
 
 - A **route** belongs to one request: the upstreams it has asked. No upstream can be asked twice, and the failover event is made from the choice that is about to be dialed.
-- The **standings** belong to one pool: for each address, when it may come back to the front, and how fast it answers.
+- The **standings** belong to one pool: for each address, when it may come back to the front, when it last answered, and how fast it answers.
 
 ```swift
 /// One address: the host lowercased, and the port. An edited upstream is another address.
@@ -54,12 +54,15 @@ package struct UpstreamEndpoint: Hashable, Sendable { let host: String; let port
 /// No lock, no NIO, and the clock is passed in. ConnectionPool keeps it under its lock.
 package struct UpstreamStandings: Sendable {
     private var steppedBack: [UpstreamEndpoint: ContinuousClock.Instant]   // until when
+    private var lastAnswer: [UpstreamEndpoint: ContinuousClock.Instant]    // an open tunnel, a response or an error reply
     private var latency: [UpstreamEndpoint: Double]                        // average time to open a tunnel or get a response
 
     mutating func next(on route: inout UpstreamRoute, now: ContinuousClock.Instant) -> UpstreamProxy?
-    mutating func served(_ endpoint: UpstreamEndpoint, after: Duration)
-    mutating func repliedError(_ endpoint: UpstreamEndpoint)                // takes no time, so it cannot change the ranking
+    mutating func served(_ endpoint: UpstreamEndpoint, after: Duration, now: ContinuousClock.Instant)
+    mutating func repliedError(_ endpoint: UpstreamEndpoint, now: ContinuousClock.Instant)   // no duration, so it cannot change the ranking
     mutating func gaveNoAnswer(_ endpoint: UpstreamEndpoint, now: ContinuousClock.Instant)
+    /// Another upstream opened the tunnel first. Steps back only if nobody was answered since the attempt began.
+    mutating func stayedSilent(_ endpoint: UpstreamEndpoint, since began: ContinuousClock.Instant, now: ContinuousClock.Instant)
 }
 ```
 
@@ -85,7 +88,8 @@ Taking one that is due puts it at the back for another 30 seconds (rule 2). Othe
 | Error reply to a CONNECT | Front. Its latency does not change | Next upstream |
 | The dial failed, for any reason, here or there | Back | Next upstream |
 | Closed or reset before a reply, or a reply that does not parse | Back | Next upstream, if the request may be repeated |
-| Silent while another upstream opened the tunnel | Back | Served by the other |
+| Silent while another upstream opened the tunnel, and it answered nobody since this attempt began | Back | Served by the other |
+| The same, but it answered another request meanwhile | No change | Served by the other |
 | Response timeout, and no other upstream did better | No change | A CONNECT asks the next upstream. HTTP fails |
 | The upstream refuses the sign-in | [Open question 2](decisions/0075-how-a-request-chooses-its-upstream.md#open-questions) | As today |
 | No credentials for this upstream, or a 407 with Authentication set to None | No change | As today |
@@ -103,6 +107,7 @@ The clock for rule 3 starts at the dial, so it covers the connection, each authe
 
 - After 5 s of silence, the request asks the next upstream and keeps the first attempt running. If that one is silent too, the third is asked 5 s later.
 - The first tunnel to open wins. The others are closed in the same turn.
+- The silent one steps back only if it answered nobody since its attempt began. If it did answer someone, the silence is about the site, and the upstream keeps its place ([decision 0076](decisions/0076-a-silent-upstream-that-answers-others.md)). Data on tunnels that are already open is not an answer.
 - An attempt that fails while another runs just ends. The next upstream is asked when every running attempt is silent.
 - Each attempt has one deadline, `upstreamResponseTimeout`, from the dial on. It covers the first authentication step, which has none today (#280).
 
@@ -137,7 +142,7 @@ Plain HTTP gets no company, because a request that was sent may not be sent agai
 | --- | --- | --- |
 | 1. A request asks each upstream at most once, and a switch names the one dialed | Kept | `AskedOnce`, `FailoverNamesDial` |
 | 2. A probe claim has one owner and always ends | Not needed: there is no claim. One request tries a returning upstream | `ReturnsByOne`, `BackEnds` |
-| 3. An attempt without a verdict changes nothing | Kept, except that the request that tries a returning upstream has already stepped it back | `BlamedForCause` |
+| 3. An attempt without a verdict changes nothing | Kept, except that the request that tries a returning upstream has already stepped it back | `BlamedForCause`, `WorkIsNoted` |
 | 4. An outcome counts only for the endpoint and reset it ran under | Kept for the endpoint. After a reset, an old failure can cost 30 seconds at the back | `BlamedForCause`, `FrontByAnswer` |
 | 5. Upstreams in backoff are asked only when nothing better is left | Kept, and only if no upstream has replied to this request | `BackIsLast`, `LiveOneServes` |
 | 6. A local path failure does not count against an upstream | Replaced: it steps the upstream back, which changes only the order | `LiveOneServes` |
@@ -150,19 +155,19 @@ The model also has `NotReplayed` (#430), `NothingAfterEnd` (#280), `CompanyInSil
 
 | Check | Bounds | Distinct states | Depth |
 | --- | --- | --- | --- |
-| `outcomes-scored` | 2 upstreams, 2 requests, every behaviour and request kind, 1 change of behaviour | 1,129,076 | 24 |
-| `outcomes-pac` | The same in PAC order | 912,723 | 24 |
+| `outcomes-scored` | 2 upstreams, 2 requests, every behaviour and request kind, 1 change of behaviour | 1,236,700 | 24 |
+| `outcomes-pac` | The same in PAC order | 1,009,327 | 24 |
 | `three-upstreams` | 3 upstreams, 1 request, scored and PAC, 1 change | 3,176,475 | 19 |
-| `three-upstreams-shared` | 3 upstreams, 2 CONNECTs, alive or hung | 14,783,976 | 33 |
-| `identity` | 2 upstreams, 2 CONNECTs, 2 edits | 11,024,932 | 25 |
-| `return` | 1 upstream, 3 requests, 2 changes | 153,333 | 21 |
-| `progress` | As `outcomes-scored`, with the two properties that something ends | 1,129,076 | 24 |
+| `three-upstreams-shared` | 3 upstreams, 2 CONNECTs, alive or hung | 14,823,288 | 33 |
+| `identity` | 2 upstreams, 2 CONNECTs, 2 edits | 11,311,284 | 25 |
+| `return` | 1 upstream, 3 requests, 2 changes | 193,659 | 21 |
+| `progress` | As `outcomes-scored`, with the two properties that something ends | 1,236,700 | 24 |
 
-Each of the 20 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
+Each of the 23 mutants makes one mistake in the design, several of them today's bugs, and is caught by the property it should break.
 
 ```sh
 python3 formal/upstream-selection/check.py --mutants                 # tlx, about a minute
-python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it, about 10 minutes
+python3 formal/upstream-selection/check.py --mutants --engine both   # with TLC beside it, about 13 minutes
 ```
 
 What it does not show:
@@ -177,7 +182,8 @@ What it does not show:
 - Plain HTTP alone never learns that an upstream is hung. Each request that chooses it waits for the timeout. CONNECT traffic on the same pool steps it back within seconds.
 - The 5 seconds are a guess, because there were no logs to measure. Too short costs extra sign-ins for slow sites. Too long costs waiting when an upstream hangs.
 - An upstream that answers with errors at once, because its own link is down, keeps its place. Each request that starts there pays one extra round trip. Counting such replies would also count blocked sites, which the owner ruled out.
-- A site blocked by a closed connection or by silence looks like a failure, and steps the upstream back for 30 seconds.
+- A site blocked by a closed connection looks like a failure, and steps the upstream back for 30 seconds. One blocked by silence does so only if the upstream answers nobody else in those seconds, as on a quiet Mac.
+- An attempt that began before an upstream hung may have seen it answer, so it does not step it back. The next one does, about 5 seconds later.
 
 ## Migration
 
@@ -190,7 +196,7 @@ Each step lands on its own, and the repository works after each. New events go t
 | 3 | HTTP CONNECT, SOCKS and tunnels stop when the client leaves | A client that leaves stops the retries | `failover-connect` |
 | 4 | Plain HTTP without PAC uses the route | A GET moves on. A sent POST does not. An unsent POST does | `failover-http` |
 | 5 | `UpstreamStandings` replaces the breaker (rules 1 and 2). Its events, display and settings change with it | The outcome table on the pure value, every row. An edit during an attempt. A clock that jumps. Old settings files load | `upstream-returns`, `local-path-loss` |
-| 6 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site costs one extra tunnel. The attempts that lost are closed | `hung-upstream` |
+| 6 | Measure how long CONNECTs take, then rule 3 | A hung upstream costs the wait once. A slow site costs one extra tunnel. The attempts that lost are closed. A silent site does not move an upstream that answers others | `hung-upstream`, `silent-site` |
 | 7 | The deadline from the dial on, and no request sent after its exchange ended (#280) | A provider that never answers. A result after the deadline sends nothing | `auth-first-step-hangs` |
 | 8 | The health check uses a route. `switchToNextUpstream` and its recovery step go. The pool is the only writer of the active upstream | A check passes when one of two upstreams answers | `failover`, without the switch call |
 | 9 | The model joins the drift check, as `formal/vpn-detection` has | `scripts/check-model-drift.py` | |

@@ -21,7 +21,7 @@ Each request keeps a list of the upstreams it has not asked. Asking one removes 
 
 1. **No answer means step back.** If a dial fails, or the connection closes before a reply, that upstream goes to the back of the order for 30 seconds. An error reply such as 403 is an answer. The request moves on, and the reply never counts against the upstream: opening a blocked site must not change which upstream other requests use.
 2. **Returning takes one request.** After 30 seconds, the first request to try the upstream steps it back again until it answers.
-3. **Silence gets company.** A CONNECT that hears nothing for about 5 seconds also asks the next upstream. The first tunnel to open wins. If the second opens while the first is still silent, the first steps back. If both stay silent, neither does.
+3. **Silence gets company.** A CONNECT that hears nothing for about 5 seconds also asks the next upstream. The first tunnel to open wins. If the second opens while the first is still silent, the first steps back. If both stay silent, neither does. [0076](0076-a-silent-upstream-that-answers-others.md) narrows this: an upstream that answered another request meanwhile keeps its place.
 
 They replace the circuit breaker. Three choices come with them:
 
@@ -44,7 +44,7 @@ They replace the circuit breaker. Three choices come with them:
 - A hung upstream still costs plain HTTP its full response timeout, 45 seconds by default, unless CONNECT traffic has stepped it back.
 - A wrong verdict can put a good upstream last. It lasts 30 seconds and stops no request.
 - An upstream whose own link is down, and which replies with an error at once, keeps its place. Each request that starts there pays one extra round trip.
-- An upstream that blocks a site by closing the connection, or by staying silent while another opens the tunnel, does step back for 30 seconds. Only an error reply shows that it is a block.
+- An upstream that blocks a site by closing the connection, or by staying silent while another opens the tunnel, does step back for 30 seconds. Only an error reply shows that it is a block. Since [0076](0076-a-silent-upstream-that-answers-others.md), a silent one keeps its place if it answered another request meanwhile.
 - A stream that breaks after its response head no longer counts against the upstream.
 
 ## Invariants and verification
