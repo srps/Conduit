@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Run ConduitDaemon and pmctl together: start, stop, crash, and both at once.
+
+Build both products first, then run: python3 scripts/test-daemon-control.py [ConduitDaemon] [pmctl]
+Each daemon has its own scratch state directory, every macOS setting off, no upstream, and ports the system chooses. The run
+fails if the Mac's proxy or resolver settings differ afterwards.
+"""
+import concurrent.futures
+import http.server
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+DAEMON = Path(sys.argv[1] if len(sys.argv) > 1 else '.build/debug/ConduitDaemon').resolve()
+PMCTL = Path(sys.argv[2] if len(sys.argv) > 2 else DAEMON.with_name('pmctl')).resolve()
+RULE = '''
+Why: `pmctl stop` is for now, not for good. Stopping DNS by itself saves it as turned off, so a stop sent module by module would
+leave DNS off after the next start, and a Mac whose system DNS Conduit manages would then run without it.
+Fix: keep `pmctl stop` on `stopRuntime`, and keep the daemon serving whatever happens to its socket.
+See: docs/decisions/0080-stop-and-start-everything.md. If the rule no longer fits, change that record and this script together.'''
+failures = []
+
+
+def report(name, passed, detail=''):
+    print(f'  [{"PASS" if passed else "FAIL"}] {name}' + (f' ({detail})' if detail and not passed else ''), flush=True)
+    if not passed:
+        failures.append(name)
+
+
+def until(check, seconds=15):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if value := check():
+            return value
+        time.sleep(0.05)
+    return None
+
+
+def machine():
+    resolvers = Path('/etc/resolver')
+    return (subprocess.run(['scutil', '--proxy'], capture_output=True, text=True).stdout,
+            sorted(p.name for p in resolvers.iterdir()) if resolvers.is_dir() else None)
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', '2')
+        self.end_headers()
+        self.wfile.write(b'ok')
+
+    def log_message(self, *_):
+        pass
+
+
+class Daemon:
+    """A daemon over one state directory. `run` starts a process on it, and may be called again after one ended."""
+
+    def __init__(self, work, name, **config):
+        self.state = work / name
+        self.state.mkdir()
+        (self.state / 'config.json').write_text(json.dumps({
+            'localPort': 0, 'authMode': 'none', 'upstreams': [], 'strictMode': False,
+            'dnsForwarderEnabled': True, 'dnsForwarderPort': 0, **config}))
+        (self.state / 'platform.json').write_text(json.dumps(dict.fromkeys(
+            ('manageSystemProxy', 'manageEnvironmentVariables', 'manageDNSResolvers', 'manageSystemDNS', 'launchAtLogin'), False)))
+        self.process = None
+
+    def run(self, *arguments):
+        with (self.state / 'daemon.log').open('a') as log:
+            self.process = subprocess.Popen([DAEMON, '--state-dir', self.state, *arguments], stdout=log, stderr=log)
+        return bool(until(lambda: self.pmctl('status').returncode == 0))
+
+    def pmctl(self, *command):
+        return subprocess.run([PMCTL, *command, '--state-dir', self.state], capture_output=True, text=True, timeout=60)
+
+    def status(self):
+        result = self.pmctl('status', '--json')
+        return json.loads(result.stdout) if result.returncode == 0 else {}
+
+    def states(self):
+        now = self.status()
+        return now.get('proxyState'), now.get('dnsRunState')
+
+    def port(self, listener):
+        return self.status().get('bindings', {}).get(listener, {}).get('port')
+
+    def dns_answers(self, port=None):
+        """Whether the forwarder replies at all: a refusal is a reply, and silence is not."""
+        query = bytes.fromhex('005001000001000000000000') + b'\x09localhost\x00\x00\x01\x00\x01'
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(5)
+            try:
+                client.connect(('127.0.0.1', port or self.port('dns')))
+                client.send(query)
+                return client.recv(512)[:2] == query[:2]
+            except OSError:
+                return False
+
+    def fetch(self, origin, port=None):
+        """What a program behind the proxy gets."""
+        port = port or self.port('proxy')
+        return subprocess.run(['curl', '-s', '-m', '5', '--noproxy', '', '-x', f'http://127.0.0.1:{port}', origin],
+                              capture_output=True, text=True).stdout
+
+    def files(self):
+        return [(self.state / name).read_bytes() for name in ('config.json', 'platform.json')]
+
+    def events(self):
+        file = self.state / 'events.ndjson'
+        return file.read_text() if file.exists() else ''
+
+    def end(self, number=signal.SIGTERM):
+        self.process.send_signal(number)
+        return self.process.wait(timeout=20)
+
+
+def check_start_and_stop(work, origin):
+    print('Start and stop')
+    daemon = Daemon(work, 'a')
+    report('the daemon answers before anything runs', daemon.run() and daemon.states() == ('stopped', 'stopped'), daemon.states())
+    settings = daemon.files()
+    started = daemon.pmctl('start')
+    report('start brings up the proxy and DNS', started.returncode == 0 and daemon.states() == ('running', 'running'), started.stderr)
+    report('traffic passes and DNS answers', daemon.fetch(origin) == 'ok' and daemon.dns_answers())
+    port, dns = daemon.port('proxy'), daemon.port('dns')
+    stopped = daemon.pmctl('stop')
+    report('stop takes both down and the daemon stays', stopped.returncode == 0 and daemon.states() == ('stopped', 'stopped'), stopped.stderr)
+    report('both ports are closed', daemon.fetch(origin, port) == '' and not daemon.dns_answers(dns))
+    report('no setting changed', daemon.files() == settings)
+    report('start brings DNS back', daemon.pmctl('start').returncode == 0 and daemon.states() == ('running', 'running'), daemon.states())
+    report('traffic passes and DNS answers again', daemon.fetch(origin) == 'ok' and daemon.dns_answers())
+    report('reload works while it runs', daemon.pmctl('reload').returncode == 0)
+    refused = subprocess.run([DAEMON, '--state-dir', daemon.state], capture_output=True, text=True, timeout=20)
+    report('a second daemon on the same settings is refused', refused.returncode != 0)
+    report('and the first one still answers', daemon.states() == ('running', 'running'))
+
+    daemon.pmctl('stop')
+    config = json.loads((daemon.state / 'config.json').read_text())
+    (daemon.state / 'config.json').write_text(json.dumps({**config, 'profileName': 'Edited'}))
+    reloaded = daemon.pmctl('reload')
+    report('reload works while it is stopped, and starts nothing',
+           reloaded.returncode == 0 and daemon.states() == ('stopped', 'stopped'), reloaded.stderr)
+    daemon.pmctl('start')
+    report('the next start uses the edited settings', daemon.status().get('profileName') == 'Edited', daemon.status().get('profileName'))
+    daemon.pmctl('stop')
+    report('SIGTERM ends it cleanly', daemon.end() == 0)
+    report('its socket is gone', not (daemon.state / 'control.sock').exists())
+    report('and pmctl says so', 'Nothing answers' in daemon.pmctl('status').stderr)
+    daemon.run('--start-runtime')
+    report('the next daemon runs DNS, although the last one was stopped', bool(until(lambda: daemon.states() == ('running', 'running'))), daemon.states())
+    daemon.end()
+
+
+def check_crash(work, origin):
+    print('Crash')
+    daemon = Daemon(work, 'b')
+    daemon.run('--start-runtime')
+    until(lambda: daemon.states() == ('running', 'running'))
+    for _ in range(3):
+        daemon.end(signal.SIGKILL)
+        left = (daemon.state / 'control.sock').exists()
+        answered = daemon.run('--start-runtime') and until(lambda: daemon.states() == ('running', 'running'))
+        if not (left and answered and daemon.fetch(origin) == 'ok'):
+            report('a new daemon takes over a killed one\'s socket', False, f'left={left} answered={answered}')
+            break
+    else:
+        report('a new daemon takes over a killed one\'s socket, three times', True)
+
+    # Killed at a random moment of a stop or a start: pmctl must end, and the next daemon must work.
+    random.seed(80)
+    ended = True
+    for number in range(8):
+        command = subprocess.Popen([PMCTL, ('stop', 'start')[number % 2], '--state-dir', daemon.state],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(random.uniform(0, 0.06))
+        daemon.end(signal.SIGKILL)
+        try:
+            command.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            command.kill()
+            ended = False
+        daemon.run()
+    report('pmctl never hangs when the daemon dies under it', ended)
+    report('DNS is still saved as on', json.loads((daemon.state / 'config.json').read_text())['dnsForwarderEnabled'])
+    report('and start works', daemon.pmctl('start').returncode == 0 and daemon.states() == ('running', 'running'), daemon.states())
+    daemon.end()
+
+
+def cut_after_stop(daemon, path, clean):
+    """A socket in front of the daemon's own that dies as soon as a Stop went through, as the daemon does when it is killed then.
+    A host that ends in order removes its socket file; a killed one leaves it."""
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen()
+    dead = threading.Event()
+
+    def pump(source, target, watch):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+                if watch and b'stop-runtime' in data:
+                    if clean:
+                        path.unlink()
+                    dead.set()
+                    listener.close()
+                    break
+        except OSError:
+            pass
+        for end in (source, target):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def accept():
+        while not dead.is_set():
+            try:
+                client, _ = listener.accept()
+            except OSError:
+                return
+            server = socket.socket(socket.AF_UNIX)
+            server.connect(str(daemon.state / 'control.sock'))
+            threading.Thread(target=pump, args=(client, server, True), daemon=True).start()
+            threading.Thread(target=pump, args=(server, client, False), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+
+
+def check_death_during_stop(work, origin):
+    print('A daemon that dies while it stops')
+    daemon = Daemon(work, 'e')
+    daemon.run('--start-runtime')
+    for clean, expected in ((False, 'pmctl does not call a killed daemon stopped'), (True, 'pmctl reports a host that ended in order as stopped')):
+        until(lambda: daemon.states() == ('running', 'running'))
+        path = daemon.state / f'cut-{clean}.sock'
+        cut_after_stop(daemon, path, clean)
+        answer = daemon.pmctl('stop', '--socket', path)
+        report(expected, (answer.returncode == 0) == clean, f'rc={answer.returncode} {answer.stdout.strip()} {answer.stderr.strip()}')
+        until(lambda: daemon.states() == ('stopped', 'stopped'))
+        daemon.pmctl('start')
+    daemon.end()
+
+
+def check_blocked_socket(work, origin):
+    print('Something else in the socket\'s place')
+    daemon = Daemon(work, 'c')
+    place = daemon.state / 'control.sock'
+    place.write_text('mine')
+    with (daemon.state / 'daemon.log').open('a') as log:
+        daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+    ready = until(lambda: (daemon.state / 'snapshot.json').exists() and '"daemon.ready"' in daemon.events())
+    port = json.loads((daemon.state / 'daemon-ready.json').read_text())['bindings']['proxyPort'] if ready else None
+    report('the daemon serves all the same', bool(ready) and daemon.fetch(origin, port) == 'ok', f'port={port}')
+    report('it says why pmctl cannot reach it', 'reason=occupied' in daemon.events())
+    report('it leaves the file alone', place.read_text() == 'mine')
+    report('SIGTERM still ends it cleanly', daemon.end() == 0)
+
+
+def check_many_at_once(work, origin):
+    print('Many commands at once')
+    daemon = Daemon(work, 'd')
+    daemon.run()
+    settings = daemon.files()
+    commands = [('start',), ('stop',), ('status', '--json'), ('reload',)] * 8
+    random.shuffle(commands)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        results = list(pool.map(lambda command: (command[0], daemon.pmctl(*command)), commands))
+    unclear = [f'{name}: {r.stderr.strip()}' for name, r in results
+               if r.returncode and not any(reason in r.stderr for reason in ('came first', 'superseded', 'took its place', 'stale_revision'))]
+    report('each one succeeds or names the command that came first', not unclear, ' | '.join(unclear[:3])[:600])
+    report('every status answers', all(r.returncode == 0 for name, r in results if name == 'status'))
+    report('a last stop wins', daemon.pmctl('stop').returncode == 0 and daemon.states() == ('stopped', 'stopped'), daemon.states())
+    report('no setting changed', daemon.files() == settings)
+    report('a last start works', daemon.pmctl('start').returncode == 0 and daemon.fetch(origin) == 'ok')
+    # The daemon dies while clients are connected: none of them may keep it from ending.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        waiting = [pool.submit(daemon.pmctl, 'stop') for _ in range(4)]
+        report('SIGTERM during a stop ends it cleanly', daemon.end() == 0)
+        for future in waiting:
+            future.result()
+
+
+def main():
+    for binary in (DAEMON, PMCTL):
+        if not binary.exists():
+            raise SystemExit(f'{binary} is missing: run `xcrun swift build --product {binary.name}` first.')
+    before = machine()
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f'http://127.0.0.1:{server.server_port}/'
+    # A short path: each state directory holds a socket.
+    work = Path(tempfile.mkdtemp(prefix='pm-dc-', dir='/tmp'))
+    running = []
+    original = Daemon.__init__
+
+    def tracked(self, *arguments, **options):
+        original(self, *arguments, **options)
+        running.append(self)
+
+    Daemon.__init__ = tracked
+    try:
+        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_blocked_socket, check_many_at_once):
+            check(work, origin)
+    finally:
+        for daemon in running:
+            if daemon.process and daemon.process.poll() is None:
+                daemon.process.kill()
+                daemon.process.wait()
+        if failures:
+            for daemon in running:
+                print(f'--- {daemon.state.name}\n' + (daemon.state / 'daemon.log').read_text()[-1500:])
+        shutil.rmtree(work)
+    report('the Mac\'s proxy and resolver settings are as before', machine() == before)
+    if failures:
+        print(f'FAIL: {len(failures)} of the checks above.{RULE}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    os.environ['NO_PROXY'] = ''
+    raise SystemExit(main())
