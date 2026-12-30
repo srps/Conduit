@@ -4,6 +4,7 @@ import XCTest
 import ConduitShared
 import ProxyAuth
 import ProxyControlBridge
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel

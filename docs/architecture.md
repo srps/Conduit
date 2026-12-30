@@ -25,6 +25,7 @@ Conduit/
 │   ├── PlatformMac/          macOS glue (Security, SC, SMAppService…)
 │   ├── ConduitShared/        helper IPC and control wire contracts (no dependencies)
 │   ├── Conduit/              SwiftUI GUI + wiring layer
+│   ├── ConduitControl/       control service behind every client, no machine effects
 │   ├── ConduitRuntime/       shared RuntimeHost, composed by the app and daemon
 │   ├── ConduitDaemon/        user-session daemon entry point
 │   ├── ConduitUpdater/       nested Sparkle updater
@@ -63,6 +64,7 @@ graph TD
     PAC["ProxyPAC<br/>(CFNetwork)"]
     Bridge["ProxyControlBridge<br/>(kernel to wire mapping)"]
     Platform["PlatformMac<br/>(Security, SC, SMAppService…)"]
+    Control["ConduitControl<br/>(control service)"]
     Runtime["ConduitRuntime<br/>(shared RuntimeHost)"]
     HelperSupport["HelperSupport<br/>(0049 publisher policy)"]
 
@@ -105,8 +107,14 @@ graph TD
     App --> Shared
     App --> Events
     App --> Bridge
+    App --> Control
     App --> Runtime
 
+    Control --> Kernel
+    Control --> Bridge
+    Control --> Shared
+
+    Runtime --> Control
     Runtime --> Kernel
     Runtime --> Auth
     Runtime --> PAC
@@ -132,6 +140,7 @@ graph TD
     PMProxy --> PAC
     PMProxy --> Shared
 
+    PMSim --> Control
     PMSim --> Runtime
     PMSim --> Kernel
     PMSim --> Auth
@@ -161,6 +170,7 @@ graph TD
     Tests --> HelperSupport
     Tests --> PMVPN
     Tests --> App
+    Tests --> Control
     Tests --> Runtime
     Tests --> Daemon
     Tests --> Bridge
@@ -173,35 +183,36 @@ graph TD
     Tests --> SwiftNIO
 ```
 
-| Target                 | ProxyKernel | ProxyAuth | ProxyPAC | PlatformMac | ConduitShared | RuntimeEvents | ProxyControlBridge | ConduitRuntime | NIO* |
-| ---------------------- | :---------: | :-------: | :------: | :---------: | :-----------: | :-----------: | :----------------: | :------------: | :--: |
-| `ConduitShared`        | —           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `RuntimeEvents`        | —           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `ProxyKernel`          | —           | —         | —        | —           | ✓             | ✓             | —                  | — | ✓    |
-| `ProxyControlBridge`   | ✓           | —         | —        | —           | ✓             | ✓             | —                  | — | —    |
-| `ProxyAuth`            | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `ProxyPAC`             | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `PlatformMac`          | ✓           | —         | —        | —           | ✓             | ✓             | —                  | — | —    |
-| `ConduitRuntime` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| `ConduitUpdater`       | —           | —         | —        | ✓           | ✓             | —             | —                  | — | —    |
-| `pm-proxy`             | ✓           | ✓         | ✓        | —           | ✓             | —             | ✓                  | — | —    |
-| `pm-sim`               | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓    |
-| `pm-tunnel`            | ✓           | ✓         | —        | —           | —             | —             | —                  | — | —    |
-| `pm-dns`               | ✓           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `pmctl`                | —           | —         | —        | —           | ✓             | —             | —                  | — | —    |
-| `pm-vpn-check`         | ✓           | —         | —        | ✓           | ✓             | —             | —                  | — | ✓    |
-| `pm-auth-check`        | —           | —         | —        | —           | —             | —             | —                  | — | —    |
-| `pm-tls-check`         | —           | —         | —        | ✓           | —             | —             | —                  | — | —    |
-| `ConduitHelper`        | ✓           | —         | —        | —           | ✓             | —             | —                  | — | —    |
-| `Conduit` (app)        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | —    |
-| `ConduitDaemon`        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓    |
-| `ConduitTests`         | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓    |
+| Target                 | ProxyKernel | ProxyAuth | ProxyPAC | PlatformMac | ConduitShared | RuntimeEvents | ProxyControlBridge | ConduitControl | ConduitRuntime | NIO* |
+| ---------------------- | :---------: | :-------: | :------: | :---------: | :-----------: | :-----------: | :----------------: | :------------: | :------------: | :--: |
+| `ConduitShared`        | —           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `RuntimeEvents`        | —           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `ProxyKernel`          | —           | —         | —        | —           | ✓             | ✓             | —                  | — | — | ✓    |
+| `ProxyControlBridge`   | ✓           | —         | —        | —           | ✓             | ✓             | —                  | — | — | —    |
+| `ProxyAuth`            | ✓           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `ProxyPAC`             | ✓           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `PlatformMac`          | ✓           | —         | —        | —           | ✓             | ✓             | —                  | — | — | —    |
+| `ConduitControl` | ✓ | — | — | — | ✓ | — | ✓ | — | — | — |
+| `ConduitRuntime` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| `ConduitUpdater`       | —           | —         | —        | ✓           | ✓             | —             | —                  | — | — | —    |
+| `pm-proxy`             | ✓           | ✓         | ✓        | —           | ✓             | —             | ✓                  | — | — | —    |
+| `pm-sim`               | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓ | ✓    |
+| `pm-tunnel`            | ✓           | ✓         | —        | —           | —             | —             | —                  | — | — | —    |
+| `pm-dns`               | ✓           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `pmctl`                | —           | —         | —        | —           | ✓             | —             | —                  | — | — | —    |
+| `pm-vpn-check`         | ✓           | —         | —        | ✓           | ✓             | —             | —                  | — | — | ✓    |
+| `pm-auth-check`        | —           | —         | —        | —           | —             | —             | —                  | — | — | —    |
+| `pm-tls-check`         | —           | —         | —        | ✓           | —             | —             | —                  | — | — | —    |
+| `ConduitHelper`        | ✓           | —         | —        | —           | ✓             | —             | —                  | — | — | —    |
+| `Conduit` (app)        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓ | —    |
+| `ConduitDaemon`        | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | — | ✓ | ✓    |
+| `ConduitTests`         | ✓           | ✓         | ✓        | ✓           | ✓             | ✓             | ✓                  | ✓ | ✓ | ✓    |
 
 The matrix shows direct library dependencies in [Package.swift](../Package.swift). The graph also shows executable dependencies, including the test target's dependency on `pm-vpn-check`. `HelperSupport` depends on `ProxyKernel` and `ConduitShared`. Its callers are `ConduitHelper`, `PlatformMac`, `pm-sim` and `ConduitTests`. Only `ConduitUpdater` declares Sparkle.
 
 The targets reachable from `pm-proxy` exclude `PlatformMac`, Sparkle and `ConduitDaemon`. The kernel import check in CI separately covers the source imports of `ProxyKernel` and `RuntimeEvents`.
 
-`ConduitRuntime` contains the one `RuntimeHost` composed by the app and daemon. The app uses the actual framed in-memory `RuntimeClient` and private editor client over its service. Production daemon ownership and v2 socket adoption remain later work; the in-process client boundary prepares that transport change. The complete runtime control-owner cluster shares RuntimeActor; UI/AppKit and client presentation remain MainActor, NIO stays on its loops, and blocking effects use the injected physical workers. The global actor supplies isolation only; each host owns its resources explicitly.
+`ConduitRuntime` contains the one `RuntimeHost` composed by the app and daemon. The app uses the actual framed in-memory `RuntimeClient` and private editor client over its service. The service is `ConduitControl`. Production daemon ownership and its socket remain later work (0078); the in-process client boundary prepares that transport change. The complete runtime control-owner cluster shares RuntimeActor; UI/AppKit and client presentation remain MainActor, NIO stays on its loops, and blocking effects use the injected physical workers. The global actor supplies isolation only; each host owns its resources explicitly.
 
 ### What each target owns
 
@@ -216,6 +227,7 @@ The targets reachable from `pm-proxy` exclude `PlatformMac`, Sparkle and `Condui
 - **`HelperSupport`** — the helper's decision-0049 policy without its SystemConfiguration session: `VPNDNSOverridePublisher`, its `VPNDNSStore` protocol, the `VPNDNSFailoverRelay` protocol and `DNSFailoverRelay`'s conformance to it, and the start-up report of a legacy record, which writes nothing. `ConduitHelper` runs it over the real store; `PlatformMac`'s `FakeMachine` and pm-sim run it over a fake store, with pm-sim injecting the real relay. It keeps publication policy out of `ConduitShared`, which holds only IPC values, and out of the kernel, whose relay owns its own mode, probe outcome and server validation. Putting it in `PlatformMac` would link all of `PlatformMac` into the privileged helper.
 - **`ConduitHelper`** — privileged LaunchDaemon at `/Library/PrivilegedHelperTools/io.github.srps.Conduit.Helper`. Communicates with the app over a Unix-domain socket at `/var/run/io.github.srps.Conduit.Helper.sock` using the `ConduitShared` contract. Depends on the kernel for the `UDPRelay`, `TCPRelay` and `DNSFailoverRelay` implementations, and on `HelperSupport` for the override publisher.
 - **Executables: `pm-proxy`, `pm-dns`, `pm-tunnel`, `pm-sim`, `pm-vpn-check`, `pm-auth-check`** — each is a narrow tool. `pm-proxy` is the flagship: it runs the full HTTP/SOCKS5/DNS/tunnel stack off `ProxyKernel`, `ProxyAuth` and `ProxyPAC`, and declares `ProxyControlBridge` and `ConduitShared` for its control socket, with no system-side effects (no Keychain, no `networksetup`, no `/etc/resolver`). `pm-sim` is the fault-injection harness used by CI.
+- **`ConduitControl`** — the control service behind every client (decisions 0014 and 0078): command admission, operation outcomes, bounded observation and paging, and the in-memory transport. A host conforms to `ControlCommandOwner`. It does not depend on `PlatformMac`, so `pm-proxy` can serve it without being able to change the machine.
 - **`ConduitRuntime`** — the shared `RuntimeHost` and its RuntimeActor control-owner cluster, preserving lifecycle policy. It owns runtime composition with required explicit effects (decision0033), start-time and terminal-exit inputs. Both the app and daemon compose it; actual-host/client tests and scoped pm-sim scenarios drive it over explicit FakeMachine effects. RuntimeServiceProfile names and checks the app's shipping control-service capacities.
 - **`ConduitDaemon`** — the user-session entry point over `RuntimeHost`, retaining arguments, configuration loading, signals and status output. It is not yet the production owner; the daemon milestones are in [ROADMAP](../ROADMAP.md).
 - **`ConduitUpdater`** — the nested Sparkle updater. It is the only target that links Sparkle; see the updater section below.

@@ -126,7 +126,7 @@ The local [actual-client checkpoint](../archive/verification-runtime-client-owne
 Completed (2026-12-14 audit, #369): PR #258 adopted this channel as the app's only editor path: the app composes the shared host and
 its [`RuntimeEditorSession`](../../Sources/Conduit/App/RuntimeEditorSession.swift) reads and saves through the framed
 `PrivateEditorClient`. The production service profile is selected in
-[`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift), which leaves the private frames to this cap.
+[`RuntimeServiceProfile`](../../Sources/ConduitControl/RuntimeServiceProfile.swift), which leaves the private frames to this cap.
 Transfer under the actual adapter is exercised in [`RuntimeHostControlOwnerTests`](../../Tests/ConduitTests/RuntimeHostControlOwnerTests.swift)
 (a busy private transfer refused before encoding while status answers, a held private round that detaches its caller and releases
 custody only after cleanup, a lapsed budget refused typed) and [`RuntimeActorFairnessTests`](../../Tests/ConduitTests/RuntimeActorFairnessTests.swift)

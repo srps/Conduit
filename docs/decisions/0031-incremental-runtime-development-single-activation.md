@@ -139,7 +139,7 @@ adoption or the final AppState activation. Existing foundations remain
 implemented as historically recorded in 0013: the shared
 [`RuntimeHost`](../../Sources/ConduitRuntime/RuntimeHost.swift), framed
 [`RuntimeClient`](../../Sources/ConduitShared/RuntimeClient.swift), unadopted
-[`service core`](../../Sources/ConduitRuntime/RuntimeServiceCore.swift) and
+[`service core`](../../Sources/ConduitControl/RuntimeServiceCore.swift) and
 [`ConfigurationStore`](../../Sources/ConduitRuntime/ConfigurationStore.swift).
 They are prerequisites, not evidence that AppState has adopted one authority.
 
@@ -295,7 +295,7 @@ The [activation checkpoint](../archive/verification-runtime-actor-activation-202
 
 ### Completed implementation and separate release gates — 2026-10-28
 
-The [final activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) records the shared [RuntimeHost](../../Sources/ConduitRuntime/RuntimeHost.swift), [RuntimeActor](../../Sources/ProxyKernel/Abstractions/RuntimeActor.swift) and [off-owner capture flight](../../Sources/ConduitRuntime/RuntimeCaptureFlight.swift). AppState's replaced paths are deleted. Source review, all 41 local checks, scoped strict tests, unsuppressed TSan, optimized control-fairness and complete production-profile measurements pass. Final-source isolated native paged-client/active-tunnel Quit checks pass. Implementation is complete; the test-maintenance workflow also passes (3,768 tests with four existing skips and 103 scenarios); final hosted compiler compatibility, release integration and applicable real-machine acceptance remain distinct, with validation pending. Earlier partial/MainActor checkpoints are historical.
+The [final activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) records the shared [RuntimeHost](../../Sources/ConduitRuntime/RuntimeHost.swift), [RuntimeActor](../../Sources/ProxyKernel/Abstractions/RuntimeActor.swift) and [off-owner capture flight](../../Sources/ConduitControl/RuntimeCaptureFlight.swift). AppState's replaced paths are deleted. Source review, all 41 local checks, scoped strict tests, unsuppressed TSan, optimized control-fairness and complete production-profile measurements pass. Final-source isolated native paged-client/active-tunnel Quit checks pass. Implementation is complete; the test-maintenance workflow also passes (3,768 tests with four existing skips and 103 scenarios); final hosted compiler compatibility, release integration and applicable real-machine acceptance remain distinct, with validation pending. Earlier partial/MainActor checkpoints are historical.
 
 Status 2026-10-29: the owner's installed-candidate run is recorded under Implementation evidence, and validation is passed for normal use. The Open questions text above that calls native edit/Quit acceptance pending, or real-machine/release acceptance still to verify, is historical. Exact-head hosted Swift 6.3.3 checks passed on `8a036fe`. Final-head CI, the merge of PR #258, release-certificate packaging and publication remain release work, not validation of this decision.
 

@@ -132,9 +132,9 @@ enum RuntimePullStart: Equatable {
 /// lane is classified from the decoded envelope. The receiver's deadline is derived on arrival from the request's budget, and
 /// it never widens the caller's. Owner work is queued through `scheduling`, and each caller wait is one gate with one timer and
 /// one lane reservation.
-struct RuntimeInMemoryTransport: ControlRuntimeTransport {
-    let core: RuntimeServiceCore
-    let timing: RuntimeServiceTiming
+package struct RuntimeInMemoryTransport: ControlRuntimeTransport {
+    package let core: RuntimeServiceCore
+    package let timing: RuntimeServiceTiming
     let scheduling: any RuntimeOwnerScheduling
     let lanes: RuntimeLaneCounter
     let faults: RuntimeTransportFaults
@@ -142,7 +142,7 @@ struct RuntimeInMemoryTransport: ControlRuntimeTransport {
     let requestFrameCap: Int
     let replyFrameCap: Int
 
-    init(
+    package init(
         core: RuntimeServiceCore,
         limits: RuntimeServiceLimits,
         timing: RuntimeServiceTiming,
@@ -169,7 +169,7 @@ struct RuntimeInMemoryTransport: ControlRuntimeTransport {
 
     // MARK: - ControlRuntimeTransport
 
-    func exchange(_ request: Data, limits: ControlFrameLimits, deadline: RuntimeDeadline) async throws -> Data {
+    package func exchange(_ request: Data, limits: ControlFrameLimits, deadline: RuntimeDeadline) async throws -> Data {
         // The arrival is read before anything is decoded. The request is decoded under the server's cap, and the reply is
         // encoded under the reply cap.
         let arrival = timing.now()
@@ -207,7 +207,7 @@ struct RuntimeInMemoryTransport: ControlRuntimeTransport {
         }
     }
 
-    func openStream(_ request: Data, limits callerLimits: ControlFrameLimits, deadline: RuntimeDeadline) async throws -> ControlRuntimeStream {
+    package func openStream(_ request: Data, limits callerLimits: ControlFrameLimits, deadline: RuntimeDeadline) async throws -> ControlRuntimeStream {
         let arrival = timing.now()
         let requestLimits = try effective(callerLimits, cap: requestFrameCap)
         let limits = try effective(callerLimits, cap: replyFrameCap)
@@ -353,6 +353,26 @@ struct RuntimeInMemoryTransport: ControlRuntimeTransport {
             break
         }
         return outcome
+    }
+
+    /// One owner turn of a private exchange, on the slot its own custody reserved. It returns once `body` ran, or once the request's budget
+    /// ended before the claim when `endsAtBudget`: the caller tells the two apart by what its `body` left behind. It throws how the wait
+    /// ended otherwise.
+    package func runPrivateTurn(
+        on ticket: RuntimeLaneTicket,
+        deadline: RuntimeDeadline,
+        endsAtBudget: Bool,
+        _ body: @escaping @RuntimeActor @Sendable () -> Void
+    ) async throws {
+        let outcome = await wait(on: ticket, deadline: deadline, boundRefusal: endsAtBudget ? .privateTurn : nil) { _ in
+            body()
+            return .privateTurn
+        }
+        switch outcome {
+        case .privateTurn: return
+        case .failed(let failure): throw failure
+        case .reply, .opened: throw ControlRuntimeTransportFailure.sent(.invalidReply)
+        }
     }
 
     /// The owner's answer to one exchange. It runs inside the owner's turn, and every admission it makes is

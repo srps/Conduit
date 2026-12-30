@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitControl
 import ConduitShared
 import Foundation
 import ProxyControlBridge
@@ -142,7 +143,7 @@ extension RuntimeHost: ControlCommandOwner {
     /// (`configGeneration`) as the config revision and the whole-host lifecycle counter as the lifecycle revision. Each collection names the
     /// revision of the kernel value it was taken from in this turn (`RuntimeHostCollections`), so a page captured in the same turn is
     /// exactly that revision's rows; one whose revisions are exhausted names none. Nil, with its event, when the projection fails.
-    func snapshot() -> ControlRuntimeSnapshot? {
+    package func snapshot() -> ControlRuntimeSnapshot? {
         let revisions = workflow.revisions
         guard let lifecycle = ControlLifecycleRevision(rawValue: workflow.generation),
               let configRevision = ControlConfigRevision(rawValue: configGeneration),
@@ -193,16 +194,16 @@ extension RuntimeHost: ControlCommandOwner {
 
     /// The whole kernel value of this turn, a copy-on-write retain, projected later off the owner. The job holds that value and the kind,
     /// never the host or the orchestrator.
-    func rowSource(for kind: ControlCollectionKind) -> RuntimeRowSource {
+    package func rowSource(for kind: ControlCollectionKind) -> RuntimeRowSource {
         let frozen = orchestrator.snapshot
         return { budget in RuntimeSnapshotControlProjection.projectRows(kind, from: frozen, within: budget) }
     }
 
-    func serviceFault(_ fault: ControlServiceFault) {
+    package func serviceFault(_ fault: ControlServiceFault) {
         recordLifecycle(RuntimeEvent(payload: .runtimeService(.fault(Self.recordedFault(fault)))), level: .warning)
     }
 
-    func fence(
+    package func fence(
         _ command: ControlRuntimeCommand,
         request: ControlRequestID,
         operation: ControlOperationID,
@@ -265,11 +266,11 @@ extension RuntimeHost: ControlCommandOwner {
         }
     }
 
-    func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool {
+    package func reservesQuitFlush(_ requestID: ControlRequestID) -> Bool {
         workflow.isTerminal && quitFlush?.reserves(requestID) == true
     }
 
-    func startEffect(_ command: ControlRuntimeCommand, operation: ControlOperationID, report: ControlEffectReport) {
+    package func startEffect(_ command: ControlRuntimeCommand, operation: ControlOperationID, report: ControlEffectReport) {
         guard let admission = controlAdmissions.removeValue(forKey: operation) else {
             // The service launches only what this fence admitted, once.
             assertionFailure("a launch names an operation the fence did not admit: \(command.kind.rawValue)")
@@ -597,6 +598,16 @@ extension RuntimeHost {
         onControlStateChange = nil
         onControlShutdown = nil
         orchestrator.eventLog.setSink { [eventWriter] event in eventWriter.record(event) }
+    }
+}
+
+extension RuntimeHost {
+    /// The app's one framed client and private editor client over this host, under `profile` (decision 0031). The same production
+    /// composition `makeInMemoryControlClient` builds; nothing concrete crosses it.
+    package func makeInMemoryControlClient(profile: RuntimeServiceProfile) throws -> RuntimeInMemoryClients {
+        try makeInMemoryControlClient(
+            limits: profile.limits, clientFrameLimits: profile.clientFrameLimits, wireBudgetCap: profile.wireBudgetCap
+        )
     }
 }
 

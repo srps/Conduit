@@ -4,6 +4,7 @@ import NIOConcurrencyHelpers
 import XCTest
 import ConduitShared
 @testable import Conduit
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ProxyControlBridge
 @testable import ProxyKernel

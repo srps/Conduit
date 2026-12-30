@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel

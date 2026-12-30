@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import NIOConcurrencyHelpers
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ConduitShared
 @testable import ProxyKernel

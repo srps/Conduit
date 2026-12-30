@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import PlatformMac
 @testable import ProxyKernel

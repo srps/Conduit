@@ -3,6 +3,7 @@ import Foundation
 import NIOConcurrencyHelpers
 import XCTest
 import ConduitShared
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ProxyControlBridge
 @testable import PlatformMac

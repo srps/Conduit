@@ -74,8 +74,8 @@ checks before adoption.
 
 ## Implementation evidence
 
-[`RuntimeCollectionLedger`](../../Sources/ConduitRuntime/RuntimeCollectionLedger.swift)
-and [`RuntimeServiceLimits`](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift)
+[`RuntimeCollectionLedger`](../../Sources/ConduitControl/RuntimeCollectionLedger.swift)
+and [`RuntimeServiceLimits`](../../Sources/ConduitControl/RuntimeServiceLimits.swift)
 already enforce independent supplied bounds. The
 [pre-integration measurement](../experiments/actual-runtime-client-profile/runs/3ed13fa-8p7pkC/metadata.json)
 records the candidate; its
@@ -86,7 +86,7 @@ passes all 31 mode/trials, including actual event delivery and host shutdown, at
 clean/stable source `ef3e4df`. Its row-shape measurements remain synthetic;
 that run preceded production composition and AppState adoption.
 
-[`RuntimeServiceProfile.inProcessApp`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift)
+[`RuntimeServiceProfile.inProcessApp`](../../Sources/ConduitControl/RuntimeServiceProfile.swift)
 now supplies the selected bounds to the app's actual framed clients and shared
 host. [`RuntimeServiceShippingProfileTests`](../../Tests/ConduitTests/RuntimeServiceShippingProfileTests.swift)
 pin the caps and codec-derived custody terms.
@@ -108,4 +108,4 @@ Other composition capacities and deadlines remain separate from this selected pa
 
 ### Control-fairness correction — 2026-10-28
 
-The [activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) measures a long synchronous projection and records the reviewed off-owner correction. [One shared capture flight](../../Sources/ConduitRuntime/RuntimeCaptureFlight.swift) across kinds reuses the existing one-capture staging term in [RuntimeServiceLimits](../../Sources/ConduitRuntime/RuntimeServiceLimits.swift), without reserving budget early or changing eviction. Eight MiB remains retained encoded rows, with up to one four-MiB capture in progress; these accounts exclude object memory. Source, causal checks and final-source resource acceptance pass in the linked checkpoint. A small-kind capture can keep an unselected larger collection alive, so neither the row cap nor these encoded accounts bound the whole frozen value or app RAM.
+The [activation checkpoint](../archive/verification-runtime-actor-activation-2026-10-28.md) measures a long synchronous projection and records the reviewed off-owner correction. [One shared capture flight](../../Sources/ConduitControl/RuntimeCaptureFlight.swift) across kinds reuses the existing one-capture staging term in [RuntimeServiceLimits](../../Sources/ConduitControl/RuntimeServiceLimits.swift), without reserving budget early or changing eviction. Eight MiB remains retained encoded rows, with up to one four-MiB capture in progress; these accounts exclude object memory. Source, causal checks and final-source resource acceptance pass in the linked checkpoint. A small-kind capture can keep an unselected larger collection alive, so neither the row cap nor these encoded accounts bound the whole frozen value or app RAM.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import ConduitControl
 import ConduitShared
 import NIOConcurrencyHelpers
 import PlatformMac

@@ -448,7 +448,7 @@ Base: the combined focused suite at **314 tests, 0 failures**, before this slice
 
 ### Files
 
-- Source: `Sources/ConduitRuntime/RuntimeObservationLog.swift` (`lastLostBoundary`, `controlStart`, `appendControl`), `RuntimeInMemoryTransport.swift` (`exchange`), `RuntimeServiceCore.swift` (`quiesce`), and `ControlCommandOwner.swift` (the new fault case).
+- Source: `Sources/ConduitControl/RuntimeObservationLog.swift` (`lastLostBoundary`, `controlStart`, `appendControl`), `RuntimeInMemoryTransport.swift` (`exchange`), `RuntimeServiceCore.swift` (`quiesce`), and `ControlCommandOwner.swift` (the new fault case).
 - Tests: `RuntimeServiceReplayTests.swift`, `RuntimeServiceReplayModelTests.swift`, `RuntimeServiceTransportTests.swift`, and `RuntimeServiceFixtures.swift` (a `controlLogByteCapacity` parameter and `ManualOwnerScheduling.queuedHopCount`).
 - Docs: this checkpoint and the verification note.
 
@@ -490,10 +490,10 @@ Changed in this slice:
 - `Sources/ConduitShared/ControlRuntimeErrors.swift`
 - `Sources/ConduitShared/ControlRuntimeCollections.swift`
 - `Sources/ProxyControlBridge/RuntimeSnapshotControlProjection.swift`
-- `Sources/ConduitRuntime/ControlCommandOwner.swift`
-- `Sources/ConduitRuntime/RuntimeCollectionLedger.swift`
-- `Sources/ConduitRuntime/RuntimeServiceCore.swift`
-- `Sources/ConduitRuntime/RuntimeInMemoryTransport.swift`
+- `Sources/ConduitControl/ControlCommandOwner.swift`
+- `Sources/ConduitControl/RuntimeCollectionLedger.swift`
+- `Sources/ConduitControl/RuntimeServiceCore.swift`
+- `Sources/ConduitControl/RuntimeInMemoryTransport.swift`
 - `Sources/pm-sim/ScenarioRuntimeServiceWire.swift`
 - `Tests/ConduitTests/RuntimeCollectionLedgerTests.swift`
 - `Tests/ConduitTests/RuntimeServiceFixtures.swift`

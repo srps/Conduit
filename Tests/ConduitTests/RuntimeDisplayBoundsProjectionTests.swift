@@ -1,4 +1,5 @@
 import XCTest
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import ProxyKernel
 import ProxyControlBridge

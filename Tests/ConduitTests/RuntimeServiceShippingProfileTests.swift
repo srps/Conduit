@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 @testable import Conduit
+@testable import ConduitControl
 @testable import ConduitRuntime
 import ConduitShared
 import ProxyControlBridge

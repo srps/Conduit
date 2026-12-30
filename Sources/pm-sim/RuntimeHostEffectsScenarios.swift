@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
 import Foundation
+import ConduitControl
 import ConduitRuntime
 import ConduitShared
 import NIOConcurrencyHelpers

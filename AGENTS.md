@@ -31,6 +31,7 @@ Libraries (`Package.swift` is the authority; `docs/architecture.md` has the grap
 - `RuntimeEvents`: Foundation-only typed domain event values; no commands, transport or runtime ownership. The kernel carries their envelope and ProxyControlBridge maps separate wire values.
 - `ProxyAuth`: NTLM and Kerberos/Negotiate authenticators and the auth factory. `ProxyPAC`: CFNetwork-backed PAC evaluation.
 - `PlatformMac`: every machine side effect, the lifecycle policy both hosts share, and the fakes they run against.
+- `ConduitControl`: the control service every client talks to (decision 0078), with no machine effects. A host implements `ControlCommandOwner`.
 - `ConduitRuntime`: the shared `RuntimeHost` (decision 0031), composed by the app and `ConduitDaemon`. It owns the runtime, configuration store/workflow and lifecycle effects; the app uses its framed clients.
 - `ConduitShared`: the helper IPC contract, the daemon control protocol and the domain-name grammar. `ProxyControlBridge` maps kernel snapshots to control-protocol types.
 

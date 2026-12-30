@@ -5,7 +5,7 @@ import ProxyKernel
 /// A frozen, pure projection of one collection: the owner takes its input in the owner turn whose snapshot named the revision and total,
 /// and the job touches no owner state, so it runs off the owner. It is async so a test owner can suspend inside it without holding a
 /// thread; production does synchronous CPU work inside it.
-typealias RuntimeRowSource = @Sendable (ControlRowBudget) async -> ControlProjection
+package typealias RuntimeRowSource = @Sendable (ControlRowBudget) async -> ControlProjection
 
 /// What a page parked on the capture flight is answered with once the flight ends.
 enum RuntimeCaptureResolution: Sendable {

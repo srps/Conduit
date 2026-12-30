@@ -35,7 +35,7 @@ package final class RuntimeHost {
     private let stateSession: StateRootSession
     /// This host's one lifetime (decision 0014): the workflow's store contexts, the control service and every snapshot it projects name
     /// it. The store's baseline namespace is a separate authority.
-    let incarnation: ControlHostIncarnation
+    package let incarnation: ControlHostIncarnation
     /// The one configuration owner of this host (decisions 0031 and 0032). It holds the sole store privately, and every reload, Start
     /// and Stop is admitted through it.
     let workflow: RuntimeConfigurationWorkflow

@@ -102,7 +102,7 @@ cover the companion starting configured DNS from the same pair, the typed no-op 
 refused whole, and a failed DNS bind that leaves the proxy up; [`AppStateActivationParityTests`](../../Tests/ConduitTests/AppStateActivationParityTests.swift)
 cover a Restart overtaken by a Stop. The `runtime-host-effects` pm-sim scenario
 ([`RuntimeHostEffectsScenarios.swift`](../../Sources/pm-sim/RuntimeHostEffectsScenarios.swift)) exercises the companion and its fence on the
-actual host. The production service profile is [`RuntimeServiceProfile`](../../Sources/ConduitRuntime/RuntimeServiceProfile.swift).
+actual host. The production service profile is [`RuntimeServiceProfile`](../../Sources/ConduitControl/RuntimeServiceProfile.swift).
 
 ## Open questions
 

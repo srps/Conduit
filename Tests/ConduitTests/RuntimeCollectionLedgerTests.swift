@@ -3,6 +3,7 @@ import ConduitShared
 import Foundation
 import ProxyControlBridge
 import XCTest
+@testable import ConduitControl
 @testable import ConduitRuntime
 @testable import ProxyKernel
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitControl
 import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
@@ -285,28 +286,20 @@ struct RuntimePrivateRound: Sendable {
         let budgetEnds = arrival.advanced(by: .milliseconds(budget.rawValue))
         let bounded = budgetEnds < caller.instant
         let answered = NIOLockedValueBox<RuntimePrivateTurn?>(nil)
-        let outcome = await transport.wait(
+        try await transport.runPrivateTurn(
             on: reservation.ticket,
             deadline: bounded ? RuntimeDeadline(instant: budgetEnds) : caller,
-            boundRefusal: bounded ? .privateTurn : nil
-        ) { _ in
+            endsAtBudget: bounded
+        ) {
             let turn = body()
             answered.withLockedValue { $0 = turn }
-            return .privateTurn
         }
-        switch outcome {
-        case .privateTurn:
-            // A refusal made before any claim waits for nothing.
-            guard let turn = answered.withLockedValue({ $0 }) else { return refusal }
-            // A round that answered is ending its hop and has cancelled its timer: the slot is free once the client scope ends, so the
-            // client's next exchange is not refused busy by this one.
-            await reservation.ticket.settled(leaving: .clientScope)
-            return turn
-        case .failed(let failure):
-            throw failure
-        case .reply, .opened:
-            throw ControlRuntimeTransportFailure.sent(.invalidReply)
-        }
+        // A refusal made before any claim waits for nothing.
+        guard let turn = answered.withLockedValue({ $0 }) else { return refusal }
+        // A round that answered is ending its hop and has cancelled its timer: the slot is free once the client scope ends, so the
+        // client's next exchange is not refused busy by this one.
+        await reservation.ticket.settled(leaving: .clientScope)
+        return turn
     }
 }
 
@@ -622,7 +615,7 @@ extension RuntimeHost {
     private func admitSave(
         _ requestID: ControlRequestID,
         applying: PrivateModuleSlots<Int?>,
-        flush: RuntimeQuitFlush.Part
+        flush: ControlQuitFlush.Part
     ) -> RuntimeConfigurationWorkflow.SaveTicket? {
         let reserved = workflow.isTerminal && quitFlush?.admit(flush, requestID: requestID) == true
         guard case .success(let ticket) = workflow.admitSave(requestID: requestID, applying: applying, quitFlush: reserved) else {
@@ -634,7 +627,7 @@ extension RuntimeHost {
         return ticket
     }
 
-    func startPrivateEffect(operation: ControlOperationID, report: ControlEffectReport) {
+    package func startPrivateEffect(operation: ControlOperationID, report: ControlEffectReport) {
         guard let update = privateUpdates.removeValue(forKey: operation) else {
             assertionFailure("a private launch names an operation the fence did not admit")
             report.settled(.failed(.internalFailure))
