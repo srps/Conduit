@@ -30,6 +30,14 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-30: a model of the upstream selection for #310 (#574)
+
+- Intent: show today's retry that asks the failed upstream again as a counterexample, and check the design that replaces it.
+- Change: new `formal/upstream-selection/`, with `UpstreamSelectionToday.tla` (the chooser at e86b6b87), `UpstreamSelection.tla` (the route and its three rules) and a `check.py` that uses the engines and pins of `formal/vpn-detection/check.py`. No existing model, bound or job changes.
+- Coverage: four searches of today's chooser must fail and do. Seven checks of the design pass, the largest with 14,783,976 distinct states at depth 33. 20 mutants are each caught by the property they should break. The bounds and counts of every check are in [the design](../docs/design-upstream-selection.md#what-the-model-checks).
+- Evidence: local runs with tlx 0.2.1 and TLC 1.7.4. They agree on every verdict, and on states and depth for every completed search (`check.py --mutants --engine both`).
+- Limits: it describes the design ([decision 0075](../docs/decisions/0075-how-a-request-chooses-its-upstream.md)), not code. No CI job runs it, and no coverage record ties it to Swift. It has no durations, no latency ranking and one pool.
+
 ## 2026-12-28 — Parallel VPN model checks and a trial of progress proofs
 
 [Decision 0071](../docs/decisions/0071-parallel-vpn-model-checks.md) reduces the
