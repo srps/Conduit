@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import NIOConcurrencyHelpers
+import PlatformMac
 import ProxyKernel
 import ProxyPAC
 
@@ -42,6 +43,7 @@ enum PACFetchScenarios {
         do {
             try await exercise(directory: directory)
             try await exerciseHTTPS()
+            try await exercisePlainHTTP()
             try FileManager.default.removeItem(at: directory)
         } catch {
             try FileManager.default.removeItem(at: directory)
@@ -53,7 +55,7 @@ enum PACFetchScenarios {
             durationSeconds: Date().timeIntervalSince(started), aggregateMBps: 0,
             minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: [.init("bounded downloads, cancellation and last-good route retention", true)],
-            notes: ["PASS: HTTPS/file ceilings, HTTP status and active cancellation enforced; failed refresh retains the last working PAC route"]
+            notes: ["PASS: HTTPS/file ceilings, HTTP status and active cancellation enforced; failed refresh retains the last working PAC route; a plain http address loads through curl"]
         )
     }
 
@@ -105,6 +107,24 @@ enum PACFetchScenarios {
         } catch is CancellationError {
             // Expected rejection: cancellation must win before file loading.
         }
+    }
+
+    /// The evaluator as the app and ConduitDaemon build it, over a real local server.
+    private static func exercisePlainHTTP() async throws {
+        let script = "function FindProxyForURL() { return 'PROXY fixture.test:8080'; }"
+        let server = LocalPACServer(logger: DiscardingLogSink())
+        try await server.start(port: 0, script: script)
+        guard let port = server.listeningPort else { throw Failure(message: "The PAC server has no port") }
+        let fetched: String
+        do {
+            fetched = try await CFPACEvaluator(insecureFetcher: CurlPACFetcher.fetch)
+                .fetchPAC(from: "http://127.0.0.1:\(port)\(LocalPACServer.pacPath)")
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+        guard fetched == script else { throw Failure(message: "A PAC at a plain http address did not load") }
     }
 
     private static func exerciseHTTPS() async throws {

@@ -2183,41 +2183,6 @@ final class AppState: ObservableObject {
     ) -> any PacEvaluator {
         CFPACEvaluator(insecureFetcher: insecureFetcher)
     }
-
-    /// Ceiling on a fetched PAC document. A PAC is JavaScript evaluated on every routing decision, so an unbounded fetch hands an
-    /// arbitrary-sized script to the hot path; exceeding the ceiling fails the fetch rather than truncating it.
-    nonisolated static let pacMaxOutputBytes = PACFetchLimits.maxScriptBytes
-
-    /// Plaintext-URL PAC fetcher for `CFPACEvaluator.init(insecureFetcher:)`, through curl, never through Conduit's own proxy.
-    @Sendable
-    nonisolated static func curlPACFetcher(_ url: URL) async throws -> String {
-        guard url.user == nil, url.password == nil else {
-            throw PACResolverError.fetchFailed("PAC URLs must not contain embedded credentials.")
-        }
-        return try await Task.detached(priority: .utility) {
-            let result: CommandResult
-            do {
-                result = try CommandRunner.run(
-                    launchPath: "/usr/bin/curl",
-                    arguments: [
-                        "--silent", "--show-error", "--location", "--fail", "--max-time", "15",
-                        // The PAC decides how the proxy routes; fetching it through that proxy sends the request around the loop.
-                        "--noproxy", "*",
-                        url.absoluteString,
-                    ],
-                    maxOutputBytes: AppState.pacMaxOutputBytes
-                )
-            } catch let error as CommandRunnerError {
-                // One error type for every failure on this path.
-                throw PACResolverError.fetchFailed(error.localizedDescription)
-            }
-            guard result.exitCode == 0 else {
-                let message = [result.standardError, result.standardOutput].filter { !$0.isEmpty }.joined(separator: " | ")
-                throw PACResolverError.fetchFailed(message.isEmpty ? "curl exited with code \(result.exitCode)." : message)
-            }
-            return result.standardOutput
-        }.value
-    }
 }
 
 /// Resumes one waiter at the first of several signals; later signals do nothing.

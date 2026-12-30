@@ -25,7 +25,7 @@ extension RuntimeHostEffects {
             kerberosTicketRecovery: SystemKerberosTicketRecovery(),
             // `.system`: the factory's own GSS construction, over the host's Kerberos recovery and event sink.
             gss: .system,
-            pacEvaluator: CFPACEvaluator(),
+            pacEvaluator: CFPACEvaluator(insecureFetcher: CurlPACFetcher.fetch),
             connectivityProbe: .system,
             portHolderProbe: PortHolderProbe(),
             loopbackPortProbe: { LoopbackPortProbe.liveness(port: $0) },

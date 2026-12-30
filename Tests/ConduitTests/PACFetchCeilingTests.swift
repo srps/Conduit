@@ -3,16 +3,15 @@ import Foundation
 import XCTest
 @testable import PlatformMac
 @testable import ProxyKernel
-@testable import Conduit
 
-/// The PAC fetch states its own output ceiling (`AppState.pacMaxOutputBytes`)
+/// The PAC fetch states its own output ceiling (`CurlPACFetcher.maxOutputBytes`)
 /// rather than inheriting `CommandRunner.defaultMaxOutputBytes`. Before that
 /// constant existed the call site's comment claimed it did, and
 /// `defaultMaxOutputBytes`'s own comment named this call site as its example of
 /// a caller that states its own — two comments corroborating each other while
 /// both were false.
 ///
-/// `file://` URLs are the seam: `curlPACFetcher` shells out to `/usr/bin/curl`,
+/// `file://` URLs are the seam: `CurlPACFetcher` shells out to `/usr/bin/curl`,
 /// which reads them without a server, so the ceiling can be exercised for real
 /// instead of against a mock of the thing under test.
 final class PACFetchCeilingTests: XCTestCase {
@@ -30,8 +29,8 @@ final class PACFetchCeilingTests: XCTestCase {
     }
 
     func testPACUnderTheCeilingIsFetched() async throws {
-        let url = try writePAC(bytes: AppState.pacMaxOutputBytes - 1_024)
-        let script = try await AppState.curlPACFetcher(url)
+        let url = try writePAC(bytes: CurlPACFetcher.maxOutputBytes - 1_024)
+        let script = try await CurlPACFetcher.fetch(url)
         XCTAssertTrue(script.hasPrefix("function FindProxyForURL"))
     }
 
@@ -39,17 +38,17 @@ final class PACFetchCeilingTests: XCTestCase {
     /// the routing engine a half-read script, which routes traffic wrongly
     /// rather than visibly breaking.
     func testPACBeyondTheCeilingFailsTheFetch() async throws {
-        let url = try writePAC(bytes: AppState.pacMaxOutputBytes + 1_024)
+        let url = try writePAC(bytes: CurlPACFetcher.maxOutputBytes + 1_024)
         do {
-            _ = try await AppState.curlPACFetcher(url)
-            XCTFail("a PAC past \(AppState.pacMaxOutputBytes) bytes must fail the fetch")
+            _ = try await CurlPACFetcher.fetch(url)
+            XCTFail("a PAC past \(CurlPACFetcher.maxOutputBytes) bytes must fail the fetch")
         } catch let error as PACResolverError {
             // Wrapped, so the caller sees one error type on this path.
             guard case .fetchFailed(let message) = error else {
                 return XCTFail("expected fetchFailed, got \(error)")
             }
             XCTAssertTrue(
-                message.contains("\(AppState.pacMaxOutputBytes)"),
+                message.contains("\(CurlPACFetcher.maxOutputBytes)"),
                 "the failure should name the ceiling it hit, got: \(message)"
             )
         }
@@ -60,6 +59,6 @@ final class PACFetchCeilingTests: XCTestCase {
     /// `CommandRunner`. Wire `defaultMaxOutputBytes` back in and a 257 KiB
     /// document sails through.
     func testTheCeilingIsNotTheSharedDefault() {
-        XCTAssertLessThan(AppState.pacMaxOutputBytes, CommandRunner.defaultMaxOutputBytes)
+        XCTAssertLessThan(CurlPACFetcher.maxOutputBytes, CommandRunner.defaultMaxOutputBytes)
     }
 }
