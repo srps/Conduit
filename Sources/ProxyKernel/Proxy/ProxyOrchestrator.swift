@@ -1862,7 +1862,10 @@ package final class ProxyOrchestrator {
     /// Binds the forwarder, then the transparent proxy, as one effect for `epoch`, and publishes each only while `epoch` is the latest. A
     /// stop admitted during the bind closes what it bound once the effect ends. A config restart runs this under the epoch it captured, so
     /// it never renews a start that a newer stop took away.
-    private func runDNSStart(epoch: Int) async {
+    ///
+    /// `priorPort` is the port a restart closed. If the configured one cannot be bound, the forwarder goes back to it: under managed
+    /// system DNS the relay still points there, and a forwarder that is down fails every lookup on the Mac (#451).
+    private func runDNSStart(epoch: Int, priorPort: Int? = nil) async {
         guard dnsLifecycle.isCurrent(epoch) else { return }
         mutateSnapshot {
             $0.dnsRunState = .starting
@@ -1877,10 +1880,17 @@ package final class ProxyOrchestrator {
                 if self.dnsForwarder.listeningPort != nil {
                     await self.closeDNSListeners()
                 }
-                try await self.dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: currentConfig.dnsForwarderPort)
+                var portRefusal: String?
+                do {
+                    try await self.dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: currentConfig.dnsForwarderPort)
+                } catch {
+                    guard let priorPort, priorPort != currentConfig.dnsForwarderPort, self.dnsLifecycle.isCurrent(epoch) else { throw error }
+                    portRefusal = try await self.returnForwarder(to: priorPort, from: currentConfig.dnsForwarderPort, after: error)
+                }
                 guard self.dnsLifecycle.isCurrent(epoch) else { return }
                 self.mutateSnapshot {
                     $0.dnsRunState = .running
+                    $0.dnsError = portRefusal
                     $0.bindings.dnsHost = self.dnsForwarder.listeningHost
                     $0.bindings.dnsPort = self.dnsForwarder.listeningPort
                 }
@@ -1901,6 +1911,20 @@ package final class ProxyOrchestrator {
                 $0.dnsError = message
             }
         }
+    }
+
+    /// Binds the port the forwarder had before an edit whose port `refusal` kept it from. Returns what to show the user.
+    private func returnForwarder(to priorPort: Int, from port: Int, after refusal: any Error) async throws -> String {
+        do {
+            try await dnsForwarder.start(host: ProxyConfig.dnsForwarderHost, port: priorPort)
+        } catch {
+            logStore.log(.warning, "DNS could not return to port \(priorPort) either: \(error.displayDescription)", category: .network)
+            throw refusal
+        }
+        emitEvent(.config, "dns.port_refused", detail: "port=\(port) kept=\(priorPort) error=\(refusal.displayDescription)")
+        let message = "DNS could not use port \(port) and stays on port \(priorPort): \(refusal.displayDescription)"
+        logStore.log(.warning, message, category: .network)
+        return message
     }
 
     package func stopDNS() async {
@@ -1926,6 +1950,7 @@ package final class ProxyOrchestrator {
     /// Restarts the running forwarder on the applied config as one operation under `epoch`, the running start the caller found admitted:
     /// a start or stop admitted after it supersedes the restart, which neither rebinds nor publishes after that operation.
     private func restartDNS(epoch: Int) async {
+        let priorPort = snapshot.bindings.dnsPort
         if await runInfallibleEffect(dnsLifecycle, epoch: epoch, category: .network, { await self.closeDNSListeners() }),
            dnsLifecycle.isCurrent(epoch) {
             mutateSnapshot {
@@ -1936,7 +1961,7 @@ package final class ProxyOrchestrator {
                 $0.bindings.dnsHost = nil
                 $0.bindings.dnsPort = nil
             }
-            await runDNSStart(epoch: epoch)
+            await runDNSStart(epoch: epoch, priorPort: priorPort)
         }
         // A start or stop admitted during the teardown or the rebind owns the forwarder and the snapshot now. Not a failure.
         guard !dnsLifecycle.isCurrent(epoch) else { return }

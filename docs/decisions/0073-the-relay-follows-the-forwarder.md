@@ -39,12 +39,13 @@ This replaces the "Point the relay at the forwarder's new port after a reload" a
 
 Known limits:
 
-- A rebind that fails because another process holds the new port still leaves the relay with nothing behind it. The forwarder is down, so there is no port to follow.
+- When another process holds the new port, the forwarder goes back to the port it had, so the relay's target stays valid, and DNS shows a notice. If that port was taken during the rebind too, the forwarder is down and there is no port to follow.
 - A relay kept only for a service the journal has no record of follows a port edit, but the health probe still does not restart it (0053).
 
 ## Invariants and verification
 
 - While DNS is managed and the forwarder runs, the relay's target is the forwarder's bound port after every reload and every health restart: `RuntimeHostDNSHealthTests.testTheRelayFollowsTheForwarderToANewPort`, `testARefusedRelayMoveIsRetriedByTheHealthTimer` and `pm-sim dns-port-follows-forwarder`.
+- An edit onto a port another process holds leaves the forwarder and the relay on the old one: `pm-sim dns-port-taken`.
 - A reading asked for before **Manage system DNS** went off and on restarts nothing: `pm-sim dns-port-follows-forwarder`.
 - An intercept resolver file names the bound port: `DNSManagerVPNGatingTests.testApplyInterceptFilesWritesTheForwarderAddress` and `pm-sim dns-port-follows-forwarder`, which runs on configured port 0.
 - A start sent to a relay that already runs breaks no property of the VPN override model: `AppRestartRelay` in `VPNDNSOverride.tla`.

@@ -3,11 +3,12 @@ import ConduitRuntime
 import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
+import NIOPosix
 import PlatformMac
 import ProxyAuth
 import ProxyKernel
 
-/// `pm-sim dns-port-follows-forwarder` (#451) and `pm-sim dns-resolver-owners` (#450): what the host publishes about its DNS, through
+/// `pm-sim dns-port-follows-forwarder` and `dns-port-taken` (#451), and `pm-sim dns-resolver-owners` (#450): what the host publishes about its DNS, through
 /// the actual `RuntimeHost` over a scratch root and fakes. The checks read the machine the way a client would find it: the relay's
 /// target, the resolver files and the services' DNS servers.
 enum DNSPublicationScenarios {
@@ -57,6 +58,35 @@ enum DNSPublicationScenarios {
             _ = await stage.host.stopDNS()
             check("a DNS Stop restores the service's servers and stops the relay",
                   stage.serviceDNS == Stage.ownServers && !stage.machine.dnsRelayRunning)
+        }
+    }
+
+    /// A DNS port edit onto a port another process holds, under managed system DNS. The forwarder goes back to the port it had, which the
+    /// relay and the intercept file name, and says why. The next edit is a normal one.
+    @RuntimeActor
+    static func portTaken() async throws -> ScenarioResult {
+        let holder = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        defer { holder.close(promise: nil) }
+        guard let taken = holder.localAddress?.port else { throw ScenarioExecutionError(message: "the held port has no address") }
+        return try await run(
+            name: "dns-port-taken", platform: PlatformIntegrationConfig(manageDNSResolvers: true, manageSystemDNS: true),
+            probe: HeldDNSProbe(), configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
+        ) { stage, check in
+            try await stage.host.startRuntime()
+            let first = stage.boundPort
+            try await stage.reload { $0.dnsForwarderPort = taken }
+            let shown = try await stage.shownDNSError()
+            check("DNS still runs, on the port it had", first != nil && stage.host.status().dnsRunState == ModuleRunState.running.rawValue && stage.boundPort == first)
+            check("the relay and the intercept file name that port",
+                  stage.machine.dnsRelayRunning && stage.relayTarget == first && stage.file(interceptDomain) == stage.forwarderFile)
+            check("the status names both ports",
+                  shown?.contains("port \(taken) ") == true && shown?.contains("port \(first ?? 0):") == true)
+            check("the refusal is one event", try await stage.recorded("dns.port_refused", "port=\(taken) kept=\(first ?? 0)"))
+
+            try await stage.reload { $0.dnsForwarderPort = 0 }
+            let cleared = try await stage.shownDNSError() == nil
+            check("the next edit takes effect and clears the notice",
+                  cleared && stage.host.status().dnsRunState == ModuleRunState.running.rawValue && stage.relayTarget == stage.boundPort)
         }
     }
 
@@ -149,6 +179,8 @@ enum DNSPublicationScenarios {
         private let locations: FakeNetworkLocationStore
         private var config: ProxyConfig
         private var platform: PlatformIntegrationConfig
+        /// One per host.
+        private var clients: RuntimeInMemoryClients?
 
         init(host: RuntimeHost, machine: FakeMachine, vpn: FakeVPNStatusObserver, environment: RuntimeEnvironment,
              locations: FakeNetworkLocationStore, config: ProxyConfig, platform: PlatformIntegrationConfig) {
@@ -167,6 +199,13 @@ enum DNSPublicationScenarios {
         var serviceDNS: NetworkSettingValue? { try? locations.snapshot().services[0].dns["ServerAddresses"] }
         var forwarderFile: String? { boundPort.map { "nameserver 127.0.0.1\nport \($0)" } }
         func file(_ domain: String) -> String? { machine.resolverFile(for: domain) }
+
+        /// The DNS error the app and `pmctl` are shown.
+        func shownDNSError() async throws -> String? {
+            let clients = try self.clients ?? host.makeInMemoryControlClient(profile: .inProcessApp())
+            self.clients = clients
+            return try await clients.control.readSnapshot(deadline: .after(.seconds(10), from: ContinuousClock.now)).dnsError
+        }
 
         func recorded(_ event: String, _ detail: String) async throws -> Bool {
             _ = await host.flushEvents()
