@@ -241,7 +241,7 @@ final class InterceptRuleValidationTests: XCTestCase {
         ]
         XCTAssertTrue(interceptErrors(config).isEmpty)
 
-        try manager.applyInterceptFiles(config: config, logger: nil)
+        try manager.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil)
 
         XCTAssertEqual(
             recording.applied(),
@@ -269,7 +269,7 @@ final class InterceptRuleValidationTests: XCTestCase {
 
         // Demonstrating what the boundary is protecting against: run it anyway
         // and the good rule is lost along with the bad one.
-        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil))
         XCTAssertEqual(
             recording.applied(), [],
             "one bad pattern still costs every other rule down here — which is why "

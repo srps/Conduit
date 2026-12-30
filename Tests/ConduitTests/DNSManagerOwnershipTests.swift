@@ -67,7 +67,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         try entries.clear(config: config, logger: nil)
 
         let intercepts = makeManager()
-        try intercepts.applyInterceptFiles(config: config, logger: nil)
+        try intercepts.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil)
         XCTAssertTrue(intercepts.hasManagedState())
     }
 
@@ -188,7 +188,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         try manager.applyEntryFiles(config: config, logger: nil)
         recording.atLoginwindow = true
         XCTAssertThrowsError(try manager.applyEntryFiles(config: config, logger: nil))
-        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: config, forwarderPort: 5053, logger: nil))
         XCTAssertEqual(PlatformStateJournal(fileURL: journal.fileURL).scopes(for: .resolverFile), ["corp.example"])
         recording.atLoginwindow = false
         try manager.clearRecorded(configs: [config], logger: nil)
@@ -310,7 +310,7 @@ final class DNSManagerOwnershipTests: XCTestCase {
         XCTAssertThrowsError(try manager.applyEntryFiles(config: makeConfig(), logger: nil))
         var interceptConfig = makeInterceptConfig()
         interceptConfig.dns.transparentProxyEnabled = true
-        XCTAssertThrowsError(try manager.applyInterceptFiles(config: interceptConfig, logger: nil))
+        XCTAssertThrowsError(try manager.applyInterceptFiles(config: interceptConfig, forwarderPort: 5053, logger: nil))
         XCTAssertTrue(recording.commands.isEmpty)
         XCTAssertEqual(try Data(contentsOf: journalDirectory.appendingPathComponent("platform-state.json")), Data("{ truncated".utf8))
     }
@@ -649,5 +649,94 @@ final class DNSManagerOwnershipTests: XCTestCase {
     private static func adoptionReport(_ outcome: LaunchRecoveryOutcome) -> String? {
         guard case .adoptedLegacyFiles(let adoption) = outcome else { return nil }
         return adoption.report
+    }
+
+    // MARK: One file, two owners (#450)
+
+    private let entryContents = "nameserver 10.1.1.1"
+    private let interceptContents = "nameserver 127.0.0.1\nport 49152"
+
+    /// `corp.example` is both an entry and an intercept rule, and `cursor.sh` a rule alone. The fake writes the files it is asked for.
+    private func makeSharedDomain(rule: String = "*.corp.example") -> (DNSManager, FakeMachine, ProxyConfig) {
+        let machine = FakeMachine(resolverDirectory: journalDirectory.appendingPathComponent("resolver", isDirectory: true))
+        var config = makeConfig()
+        config.transparentProxyEnabled = true
+        config.dnsInterceptRules = [DNSInterceptRule(pattern: rule), DNSInterceptRule(pattern: "*.cursor.sh")]
+        let manager = DNSManager(privilegeClient: machine, resolverDirectory: machine.resolverDirectory.path, journal: journal)
+        return (manager, machine, config)
+    }
+
+    func testASharedDomainIsTheInterceptsWhileServedAndTheEntrysAfterwards() throws {
+        let (manager, machine, config) = makeSharedDomain()
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), entryContents)
+
+        try manager.refreshInterceptFiles(config: config, interceptPort: 49_152, forwarderRunning: true, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), interceptContents)
+        XCTAssertTrue(manager.isApplied(config: config, vpnConnected: true), "the entry has nothing left to write")
+
+        try manager.clearEntryFiles(config: config, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), interceptContents, "a VPN drop leaves the intercept's file")
+        XCTAssertFalse(manager.entryFilesPresent(config: config), "which is no entry file left behind")
+        try manager.applyEntryFiles(config: config, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), interceptContents, "and so does the reconnect")
+
+        try manager.refreshInterceptFiles(config: config, interceptPort: nil, forwarderRunning: false, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), entryContents, "DNS stopped, so the entry has it back")
+        XCTAssertNil(machine.resolverFile(for: "cursor.sh"))
+    }
+
+    func testAnInterceptThatEndsWithTheVPNDownLeavesNoFile() throws {
+        let (manager, machine, config) = makeSharedDomain()
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        try manager.refreshInterceptFiles(config: config, interceptPort: 49_152, forwarderRunning: true, logger: nil)
+        try manager.clearEntryFiles(config: config, logger: nil)
+        try manager.refreshInterceptFiles(config: config, interceptPort: nil, forwarderRunning: false, logger: nil)
+        XCTAssertNil(machine.resolverFile(for: "corp.example"))
+    }
+
+    func testDisablingTheRuleGivesTheFileBackInTheReconcile() throws {
+        let (manager, machine, config) = makeSharedDomain()
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        try manager.refreshInterceptFiles(config: config, interceptPort: 49_152, forwarderRunning: true, logger: nil)
+        var edited = config
+        edited.dnsInterceptRules[0].enabled = false
+        try manager.reconcile(old: config, new: edited, logger: nil, vpnConnected: true)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), entryContents)
+        XCTAssertEqual(machine.resolverFile(for: "cursor.sh"), interceptContents, "the other rule keeps its file")
+    }
+
+    func testAProxyStopKeepsOnlyTheInterceptsDNSStillServes() throws {
+        let (manager, machine, config) = makeSharedDomain(rule: "*.other.example")
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        try manager.refreshInterceptFiles(config: config, interceptPort: 49_152, forwarderRunning: true, logger: nil)
+        try manager.clear(config: config, keepingIntercepts: true, logger: nil)
+        XCTAssertNil(machine.resolverFile(for: "corp.example"))
+        XCTAssertEqual(machine.resolverFile(for: "cursor.sh"), interceptContents)
+        XCTAssertTrue(manager.hasManagedState(), "the kept files stay recorded")
+
+        try manager.clear(config: config, logger: nil)
+        XCTAssertNil(machine.resolverFile(for: "cursor.sh"), "a full teardown keeps nothing")
+        XCTAssertFalse(manager.hasManagedState())
+    }
+
+    /// The resolver compares domains without case, so two spellings are one shared domain.
+    func testASharedDomainSpelledInTwoCasesHasOneOwner() throws {
+        let (manager, machine, config) = makeSharedDomain(rule: "*.Corp.Example")
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        try manager.refreshInterceptFiles(config: config, interceptPort: 49_152, forwarderRunning: true, logger: nil)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: machine.resolverDirectory.path).count, 2)
+        XCTAssertEqual(machine.resolverFile(for: "Corp.Example"), interceptContents)
+        try manager.refreshInterceptFiles(config: config, interceptPort: nil, forwarderRunning: false, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), entryContents)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: machine.resolverDirectory.path).count, 1)
+    }
+
+    /// With no forwarder up, the sweep at a proxy start must not take the entry file `apply` has just written.
+    func testTheStartsInterceptSweepLeavesTheEntryFile() throws {
+        let (manager, machine, config) = makeSharedDomain()
+        try manager.apply(config: config, logger: nil, vpnConnected: true)
+        try manager.refreshInterceptFiles(config: config, interceptPort: nil, forwarderRunning: false, logger: nil)
+        XCTAssertEqual(machine.resolverFile(for: "corp.example"), entryContents)
     }
 }

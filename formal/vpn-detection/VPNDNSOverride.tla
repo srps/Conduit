@@ -500,9 +500,10 @@ AppCallFails ==
     /\ fwd' = IF app.req = "stopRelay" THEN "refuses" ELSE fwd
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, budget, ghost>>
 
-\* A kept Stop rearms the health timer, whose result can restart the relay.
+\* A kept Stop rearms the health timer, whose result can restart the relay. A DNS edit that moved the forwarder's port
+\* starts a relay that already runs, to move it (#451).
 AppRestartRelay ==
-    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ (~rwant \/ ~RelayUp) /\ app.req = "none"
+    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ app.req = "none"
     /\ app' = [app EXCEPT !.req = "startRelay"]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, rwant, fwd, budget, ghost>>
 

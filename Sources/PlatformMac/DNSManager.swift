@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import NIOConcurrencyHelpers
 import ProxyKernel
 import ConduitShared
 
@@ -50,6 +51,29 @@ package struct DNSRemovalError: Error, LocalizedError {
     }
 }
 
+/// Who a resolver file belongs to in this run (#450). A split-DNS entry and an intercept rule can name one domain, and it has one file:
+/// the intercept's while DNS serves it, the entry's otherwise. Domains compare without case, as the system resolver compares them.
+private struct ResolverFileOwners {
+    /// The entries wanted on disk now, whether or not an intercept holds their file.
+    private var entries: [String: DomainDNSEntry] = [:]
+    private var intercepted: Set<String> = []
+
+    mutating func want(_ wanted: [DomainDNSEntry]) {
+        entries = Dictionary(wanted.map { ($0.domain.lowercased(), $0) }, uniquingKeysWith: { $1 })
+    }
+
+    mutating func intercept(_ domain: String) { intercepted.insert(domain.lowercased()) }
+
+    /// Returns whether an intercept held the file.
+    mutating func release(_ domain: String) -> Bool { intercepted.remove(domain.lowercased()) != nil }
+
+    mutating func keepIntercepts(_ domains: [String]) { intercepted.formIntersection(domains.map { $0.lowercased() }) }
+
+    func isIntercepted(_ domain: String) -> Bool { intercepted.contains(domain.lowercased()) }
+
+    func entry(for domain: String) -> DomainDNSEntry? { entries[domain.lowercased()] }
+}
+
 package final class DNSManager: @unchecked Sendable {
     /// One operation at a time, as `SystemDNSManager` has had since #72. The
     /// writers record a domain in the journal and then write its file; the
@@ -78,6 +102,8 @@ package final class DNSManager: @unchecked Sendable {
     /// that unchanged file even if persisting the refusal fails (#443).
     private let journal: PlatformStateJournal?
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
+    /// Its own lock, because the reads take no `operations` lock.
+    private let owners = NIOLockedValueBox(ResolverFileOwners())
 
     package init(
         privilegeClient: PrivilegeClient = AppleScriptPrivilegeClient(),
@@ -162,6 +188,7 @@ package final class DNSManager: @unchecked Sendable {
     package func clearRecorded(configs: [ProxyConfig], logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
+        owners.withLockedValue { $0 = ResolverFileOwners() }
         guard let journal else { return }
         var inspectionFailure: InspectionFailure?
         let unreadable = journal.fileState == .unreadable
@@ -192,8 +219,10 @@ package final class DNSManager: @unchecked Sendable {
     package func adoptAppliedFiles(config: ProxyConfig, vpnConnected: Bool) {
         operations.lock()
         defer { operations.unlock() }
+        let entries = getEntries(from: config, vpnConnected: vpnConnected)
+        owners.withLockedValue { $0.want(entries) }
         guard journal != nil else { return }
-        for entry in getEntries(from: config, vpnConnected: vpnConnected) {
+        for entry in entries {
             do {
                 if try resolverMetadata(entry.domain) != nil {
                     journal?.recordPrior(surface: .resolverFile, scope: entry.domain, value: nil)
@@ -521,7 +550,9 @@ package final class DNSManager: @unchecked Sendable {
             return !entryFilesPresent(config: config)
         }
 
+        let owners = self.owners.withLockedValue { $0 }
         return enabledEntries.allSatisfy { entry in
+            if owners.isIntercepted(entry.domain) { return true }
             let expected = entry.servers.map { "nameserver \($0)" }.joined(separator: "\n")
             do { return try resolverContents(entry.domain) == expected }
             catch { return false } // An inspection failure cannot establish that the desired file is applied.
@@ -544,6 +575,7 @@ package final class DNSManager: @unchecked Sendable {
         operations.lock()
         defer { operations.unlock() }
         let enabledEntries = getEntries(from: config, vpnConnected: vpnConnected)
+        owners.withLockedValue { $0.want(enabledEntries) }
 
         if !vpnConnected, !config.dnsEntries.filter(\.enabled).isEmpty {
             // Repair, not just defer. Entry files outlive the process that
@@ -560,7 +592,7 @@ package final class DNSManager: @unchecked Sendable {
             if try entriesExist(config: config) {
                 try clearEntryFiles(config: config, logger: logger)
             }
-            logger?.log(.notice, "Split-DNS entry files deferred until the VPN connects (their servers are tunnel-internal).", category: .system)
+            logger?.log(.notice, "Split-DNS entry files withheld until the proxy runs with the VPN connected (their servers are tunnel-internal).", category: .system)
         }
 
         guard !enabledEntries.isEmpty else {
@@ -583,24 +615,37 @@ package final class DNSManager: @unchecked Sendable {
             }
         }
 
-        try journal?.requireReadableForApply()
-        for entry in enabledEntries {
-            try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
-        }
-
-        logger?.log(.notice, "Applied split-DNS resolver files for \(enabledEntries.count) domain(s).", category: .system)
+        let written = try writeEntries(enabledEntries)
+        logger?.log(.notice, "Applied split-DNS resolver files for \(written) domain(s).", category: .system)
     }
 
-    package func clear(config: ProxyConfig, logger: (any LogSink)?) throws {
+    /// Writes the entries whose file no intercept holds, and returns how many. A held one is written when the intercept lets go.
+    private func writeEntries(_ entries: [DomainDNSEntry]) throws -> Int {
+        let owners = self.owners.withLockedValue { $0 }
+        let written = entries.filter { !owners.isIntercepted($0.domain) }
+        try journal?.requireReadableForApply()
+        for entry in written {
+            try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
+        }
+        return written.count
+    }
+
+    /// The proxy Stop's teardown. `keepingIntercepts` is for a Stop that leaves DNS serving: the files its intercepts hold stay.
+    package func clear(config: ProxyConfig, keepingIntercepts: Bool = false, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
+        let owners = self.owners.withLockedValue { owners -> ResolverFileOwners in
+            owners.want([])
+            if !keepingIntercepts { owners.keepIntercepts([]) }
+            return owners
+        }
         let enabledEntries = config.dnsEntries.filter(\.enabled)
         let interceptDomains = getInterceptDomains(from: config, forCleanup: true)
         // The config names what we *would* write today; the journal names
         // what we *did* write. A domain edited out of the config by hand, or
         // one whose removal failed last time, is only in the second list.
         let recorded = journal?.scopes(for: .resolverFile) ?? []
-        let domains = enabledEntries.map(\.domain) + interceptDomains + recorded
+        let domains = (enabledEntries.map(\.domain) + interceptDomains + recorded).filter { !owners.isIntercepted($0) }
 
         guard !domains.isEmpty else { return }
 
@@ -632,10 +677,17 @@ package final class DNSManager: @unchecked Sendable {
             old.dnsEntries.filter(\.enabled).map(\.domain)
                 + getInterceptDomains(from: old, forCleanup: true)
         )
-        let newDomains = Set(
-            getEntries(from: new, vpnConnected: vpnConnected).map(\.domain)
-                + getInterceptDomains(from: new)
-        )
+        let newEntries = getEntries(from: new, vpnConnected: vpnConnected)
+        let newIntercepts = getInterceptDomains(from: new)
+        let newDomains = Set(newEntries.map(\.domain) + newIntercepts)
+        // A rule that went away lets go of its file here, so `apply` writes the entry that shares its domain.
+        let returned = owners.withLockedValue { owners -> [DomainDNSEntry] in
+            let before = owners
+            owners.want(newEntries)
+            owners.keepIntercepts(newIntercepts)
+            return newEntries.filter { before.isIntercepted($0.domain) && !owners.isIntercepted($0.domain) }
+        }
+        for entry in returned { reportOwner("entry", of: entry.domain, logger: logger) }
 
         let stale = oldDomains.subtracting(newDomains).sorted()
         var removalError: Error?
@@ -692,8 +744,9 @@ package final class DNSManager: @unchecked Sendable {
     }
 
     private func entriesExist(config: ProxyConfig) throws -> Bool {
-        try config.dnsEntries.contains { entry in
-            guard entry.enabled else { return false }
+        let owners = self.owners.withLockedValue { $0 }
+        return try config.dnsEntries.contains { entry in
+            guard entry.enabled, !owners.isIntercepted(entry.domain) else { return false }
             return try resolverMetadata(entry.domain) != nil
         }
     }
@@ -705,6 +758,7 @@ package final class DNSManager: @unchecked Sendable {
         operations.lock()
         defer { operations.unlock() }
         let entries = getEntries(from: config, vpnConnected: true)
+        owners.withLockedValue { $0.want(entries) }
         guard !entries.isEmpty else { return }
         for entry in entries {
             try Self.validateDomain(entry.domain)
@@ -712,11 +766,8 @@ package final class DNSManager: @unchecked Sendable {
                 try Self.validateServer(server)
             }
         }
-        try journal?.requireReadableForApply()
-        for entry in entries {
-            try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
-        }
-        logger?.log(.notice, "Applied \(entries.count) split-DNS entry file(s) now that the VPN is connected.", category: .system)
+        let written = try writeEntries(entries)
+        logger?.log(.notice, "Applied \(written) split-DNS entry file(s) now that the VPN is connected.", category: .system)
     }
 
     /// Removes only the static split-DNS entry files. Called when the VPN
@@ -727,9 +778,13 @@ package final class DNSManager: @unchecked Sendable {
     package func clearEntryFiles(config: ProxyConfig, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
-        let entries = config.dnsEntries.filter(\.enabled)
-        guard !entries.isEmpty else { return }
-        try removeAll(entries.map(\.domain), source: "vpn_disconnected", logger: logger)
+        let owners = self.owners.withLockedValue { owners -> ResolverFileOwners in
+            owners.want([])
+            return owners
+        }
+        let domains = config.dnsEntries.filter(\.enabled).map(\.domain).filter { !owners.isIntercepted($0) }
+        guard !domains.isEmpty else { return }
+        try removeAll(domains, source: "vpn_disconnected", logger: logger)
     }
 
     /// Removes the resolver files the journal names as ours whose domain the
@@ -801,7 +856,7 @@ package final class DNSManager: @unchecked Sendable {
     /// listener is down blackholes the domain for every client on the machine
     /// and survives the process that wrote it. `stopDNS` pairs this with
     /// `clearInterceptFiles`.
-    package func applyInterceptFiles(config: ProxyConfig, logger: (any LogSink)?) throws {
+    package func applyInterceptFiles(config: ProxyConfig, forwarderPort: Int, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
         let interceptDomains = getInterceptDomains(from: config)
@@ -811,7 +866,14 @@ package final class DNSManager: @unchecked Sendable {
         }
         try journal?.requireReadableForApply()
         for domain in interceptDomains {
-            try writeResolver(domain: domain, servers: "127.0.0.1", port: config.dnsForwarderPort)
+            let owners = self.owners.withLockedValue { $0 }
+            let displaced = owners.isIntercepted(domain) ? nil : owners.entry(for: domain)
+            if let displaced {
+                reportOwner("intercept", of: domain, logger: logger)
+                try removeOtherSpelling(displaced.domain, than: domain, logger: logger)
+            }
+            try writeResolver(domain: domain, servers: "127.0.0.1", port: forwarderPort)
+            self.owners.withLockedValue { $0.intercept(domain) }
         }
         logger?.log(.notice, "Applied \(interceptDomains.count) intercept resolver file(s) for the DNS forwarder.", category: .system)
     }
@@ -832,20 +894,20 @@ package final class DNSManager: @unchecked Sendable {
     /// stack).
     ///
     /// - Parameters:
-    ///   - interceptReady: `ProxyOrchestratorBindings.dnsInterceptReady`.
+    ///   - interceptPort: `ProxyOrchestratorBindings.dnsInterceptPort`.
     ///   - forwarderRunning: whether the forwarder claims to be up, which is
     ///     the only case where "not ready" is a surprise worth a warning; at
     ///     proxy start it has not been asked to bind yet, and this call is
     ///     there purely to sweep files a killed instance stranded.
     package func refreshInterceptFiles(
         config: ProxyConfig,
-        interceptReady: Bool,
+        interceptPort: Int?,
         forwarderRunning: Bool,
         logger: (any LogSink)?
     ) throws {
         operations.lock()
         defer { operations.unlock() }
-        guard interceptReady else {
+        guard let interceptPort else {
             if forwarderRunning, !config.enabledInterceptRules.isEmpty {
                 logger?.log(
                     .warning,
@@ -856,7 +918,7 @@ package final class DNSManager: @unchecked Sendable {
             try clearInterceptFiles(config: config, logger: logger)
             return
         }
-        try applyInterceptFiles(config: config, logger: logger)
+        try applyInterceptFiles(config: config, forwarderPort: interceptPort, logger: logger)
     }
 
     /// Removes only the intercept-rule resolver files (all rules, enabled or
@@ -871,9 +933,46 @@ package final class DNSManager: @unchecked Sendable {
     package func clearInterceptFiles(config: ProxyConfig, logger: (any LogSink)?) throws {
         operations.lock()
         defer { operations.unlock() }
-        let interceptDomains = getInterceptDomains(from: config, forCleanup: true)
-        guard !interceptDomains.isEmpty else { return }
-        try removeAll(interceptDomains, source: "intercept", logger: logger)
+        var unshared: [String] = []
+        var returned: [(domain: String, entry: DomainDNSEntry)] = []
+        for domain in getInterceptDomains(from: config, forCleanup: true) {
+            let (held, entry) = owners.withLockedValue { ($0.release(domain), $0.entry(for: domain)) }
+            guard let entry else { unshared.append(domain); continue }
+            // Not held, the file is the entry's already.
+            if held { returned.append((domain, entry)) }
+        }
+        var failure: (any Error)?
+        if !unshared.isEmpty {
+            do { try removeAll(unshared, source: "intercept", logger: logger) } catch { failure = error }
+        }
+        for (domain, entry) in returned {
+            reportOwner("entry", of: domain, logger: logger)
+            do {
+                try removeOtherSpelling(domain, than: entry.domain, logger: logger)
+                try writeResolver(domain: entry.domain, servers: entry.servers.joined(separator: ","))
+            } catch {
+                logger?.log(
+                    .warning,
+                    "Could not give \(entry.domain) back to its split-DNS entry: \(error.localizedDescription). "
+                        + "Lookups under it fail until the entry is written again.",
+                    category: .system
+                )
+                failure = failure ?? error
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Two spellings of a domain are one file on the default case-insensitive volume and two on a case-sensitive one, where the old
+    /// owner's would stay behind.
+    private func removeOtherSpelling(_ old: String, than new: String, logger: (any LogSink)?) throws {
+        if old != new { try removeAll([old], source: "owner_change", logger: logger) }
+    }
+
+    private func reportOwner(_ owner: String, of domain: String, logger: (any LogSink)?) {
+        let event = RuntimeEvent(kind: .config, event: "platform.resolver_owner_changed", detail: "domain=\(domain) owner=\(owner)")
+        eventSink?(event)
+        logger?.log(.notice, "Resolver file ownership: \(event.detail ?? "")", category: .system)
     }
 
     // MARK: - Removal

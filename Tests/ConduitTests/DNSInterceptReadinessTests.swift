@@ -40,6 +40,13 @@ final class DNSInterceptReadinessTests: XCTestCase {
         )
     }
 
+    /// A resolver file names the port that is bound, which a configured 0 is not (#451).
+    func testTheInterceptPortIsTheBoundOneWhileBothListenersAreUp() {
+        XCTAssertEqual(ProxyOrchestratorBindings(dnsPort: 49_152, transparentProxyPort: 10443).dnsInterceptPort, 49_152)
+        XCTAssertNil(ProxyOrchestratorBindings(dnsPort: 49_152, transparentProxyPort: nil).dnsInterceptPort)
+        XCTAssertNil(ProxyOrchestratorBindings(dnsPort: nil, transparentProxyPort: 10443).dnsInterceptPort)
+    }
+
     func testNotReadyByDefault() {
         XCTAssertFalse(ProxyOrchestratorBindings().dnsInterceptReady)
     }

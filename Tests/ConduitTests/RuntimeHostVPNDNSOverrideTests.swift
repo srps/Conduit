@@ -278,9 +278,13 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
             _ = await reload.value
         } else {
             await rebind.open()
-            _ = await reload.value
+            for _ in 0..<500 where running.host.orchestrator.snapshot.dnsRunState != .running {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+            // The reload ends by moving the relay, which waits its turn on the queue the arm holds (decision 0073).
             proceed.signal()
+            _ = await reload.value
         }
         await running.host.deliveries.drain()
 
@@ -375,8 +379,7 @@ final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
         let kept = await running.host.stopDNS()
         XCTAssertEqual(kept.keptServing, [.dns])
         XCTAssertNotNil(running.host.dnsHealthTimer, "the relay's probe still runs for the service on it")
-        let port = try XCTUnwrap(running.host.orchestrator.snapshot.bindings.dnsPort)
-        running.host.handleDNSHealthResult(alive: true, forwarderPort: port, armedBy: running.host.lanes.dns.observationToken)
+        running.host.handleDNSHealthResult(alive: true, armedBy: running.host.lanes.dns.observationToken)
         await running.host.deliveries.drain()
         XCTAssertNil(client.arm, "a good reading after the Stop does not put the relay back in front of the VPN")
 

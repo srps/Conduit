@@ -3878,8 +3878,8 @@ final class DaemonRuntimeHostTests: XCTestCase {
         let onMainBefore = privilege.mainThreadOperations.filter { $0 == .startDNSRelay }.count
 
         let token = host.lanes.dns.observationToken
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: token)
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: token)
+        host.handleDNSHealthResult(alive: false, armedBy: token)
+        host.handleDNSHealthResult(alive: false, armedBy: token)
         await host.deliveries.drain()
 
         XCTAssertEqual(privilege.commands(matching: .startDNSRelay).count, startsBefore + 1, "one restart for the two ticks")
@@ -3895,7 +3895,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         let privilege = harness.machine.privilege
         let startsBefore = privilege.commands(matching: .startDNSRelay).count
 
-        host.handleDNSHealthResult(alive: false, forwarderPort: 5353, armedBy: host.lanes.dns.observationToken)
+        host.handleDNSHealthResult(alive: false, armedBy: host.lanes.dns.observationToken)
         await host.deliveries.drain()
 
         XCTAssertEqual(privilege.commands(matching: .startDNSRelay).count, startsBefore)
@@ -4979,6 +4979,58 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertNil(host.splitDNSRepair.pending)
     }
 
+    /// A DNS Stop that cannot give a shared domain back to its entry leaves the file naming the stopped forwarder, so the split-DNS
+    /// repair owes the entry and writes it once the helper answers (#450).
+    @RuntimeActor func testARefusedReturnToTheEntryIsRetriedOnceTheHelperAnswers() async throws {
+        var config = ProxyConfig.testFixture()
+        config.localPort = 0
+        config.upstreams = []
+        config.dnsForwarderEnabled = true
+        config.dnsForwarderPort = 0
+        config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["10.0.0.53"])]
+        config.transparentProxyEnabled = true
+        config.transparentProxyIP = "127.0.0.1"
+        config.transparentProxyPort = 0
+        config.dnsInterceptRules = [DNSInterceptRule(pattern: "*.corp.example")]
+        harness = try DaemonHarness(config: config, platformConfig: PlatformIntegrationConfig(manageDNSResolvers: true))
+        let host = try await harness.makeHost()
+        await host.awaitLaunchRecovery()
+        try await host.startRuntime()
+        await host.deliveries.drain()  // the primed `.connected` report
+        let port = try XCTUnwrap(host.orchestrator.snapshot.bindings.dnsInterceptPort)
+        let intercept = "nameserver 127.0.0.1\nport \(port)"
+        XCTAssertEqual(harness.machine.resolverFile(for: "corp.example"), intercept)
+
+        harness.machine.privilege.failingDomains = ["corp.example"]
+        _ = await host.stopDNS()
+        harness.machine.privilege.failingDomains = []
+        XCTAssertEqual(harness.machine.resolverFile(for: "corp.example"), intercept, "the write was refused")
+        XCTAssertEqual(host.splitDNSRepair.pending?.operation, .apply)
+
+        XCTAssertTrue(host.observeHelperForSplitDNS(available: true, trigger: "helper_available"))
+        await host.deliveries.drain()
+        XCTAssertEqual(harness.machine.resolverFile(for: "corp.example"), "nameserver 10.0.0.53")
+        XCTAssertNil(host.splitDNSRepair.pending)
+        await host.stopRuntime()
+    }
+
+    /// Entry files are the running proxy's, so an edit made while only DNS runs writes none, VPN up or not (#450).
+    @RuntimeActor func testAnEntryEditedWhileOnlyDNSRunsIsNotWritten() async throws {
+        let host = try await launch(platform: PlatformIntegrationConfig(manageDNSResolvers: true), dnsForwarderEnabled: true)
+        await host.awaitLaunchRecovery()
+        _ = try await host.startDNS()
+        harness.vpn.emit(.connected)
+        await host.deliveries.drain()
+        XCTAssertTrue(host.splitDNSGate.entriesWanted)
+
+        var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+        config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["10.0.0.54"])]
+        try ProxyConfigPersistence.save(config, in: harness.environment)
+        await host.reloadConfiguration()
+        XCTAssertNil(harness.machine.resolverFile(for: "corp.example"))
+        await host.stopRuntime()
+    }
+
     /// A pending repair whose only residue is a recorded file for a disabled intercept rule, which a start's intercept sweep removes.
     /// The start reads its residue after that sweep, under the same lock, so its success settles the repair there and then, as before
     /// the start's resolver work moved off the main actor.
@@ -5005,7 +5057,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         var enabled = config
         enabled.transparentProxyEnabled = true
         enabled.dnsInterceptRules[0].enabled = true
-        try host.dnsManager.applyInterceptFiles(config: enabled, logger: nil)
+        try host.dnsManager.applyInterceptFiles(config: enabled, forwarderPort: 5053, logger: nil)
         XCTAssertNotNil(harness.machine.resolverFile(for: "intercept.test"))
         XCTAssertTrue(harness.journal.scopes(for: .resolverFile).contains("intercept.test"))
         XCTAssertTrue(host.dnsManager.unconfiguredRecordedFilesPresent(config: config), "the disabled rule's file is residue")

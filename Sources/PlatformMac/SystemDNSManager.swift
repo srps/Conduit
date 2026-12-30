@@ -535,9 +535,9 @@ package final class SystemDNSManager: @unchecked Sendable {
 
     // MARK: - DNS relay via helper
 
-    /// The target of the last start this manager sent with no stop since, for the log line only. The helper answers a
-    /// start for the target its relay already serves without binding anything, and every reconcile sends one.
-    private var startedRelayTarget: Int?
+    /// The target of the last start this manager sent with no stop since. Nil after a failed start. The helper answers a start for the
+    /// target its relay already serves without binding anything, and every reconcile sends one. Read it inside `serialized`.
+    package private(set) var startedRelayTarget: Int?
 
     package func startRelay(forwarderPort: Int, logger: (any LogSink)?) throws {
         try operations.withLock {

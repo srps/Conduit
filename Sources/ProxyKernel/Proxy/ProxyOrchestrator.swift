@@ -60,9 +60,10 @@ package struct ProxyOrchestratorBindings: Sendable, Codable, Equatable {
     /// before the transparent proxy bound — `transparentProxyPort` nil, this
     /// predicate false, and the resolver files silently withheld from a
     /// perfectly healthy stack.
-    package var dnsInterceptReady: Bool {
-        dnsPort != nil && transparentProxyPort != nil
-    }
+    package var dnsInterceptReady: Bool { dnsInterceptPort != nil }
+
+    /// The port an intercept resolver file names, while `dnsInterceptReady`: the bound one, which a configured 0 is not (#451).
+    package var dnsInterceptPort: Int? { transparentProxyPort == nil ? nil : dnsPort }
 
     package var localPACURL: String? {
         guard let localPACHost, let localPACPort else { return nil }

@@ -647,7 +647,7 @@ extension RuntimeHost {
         await orchestrator.startDNS()
         if let stop = current() { return stop }
         let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
-        let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
+        let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
         let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
         let (systemDNSWasWritten, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
             var written = false
@@ -680,7 +680,7 @@ extension RuntimeHost {
                 do {
                     try resolvers.refreshInterceptFiles(
                         config: config,
-                        interceptReady: interceptReady,
+                        interceptPort: interceptPort,
                         forwarderRunning: forwarderRunning,
                         logger: logger
                     )
@@ -696,7 +696,7 @@ extension RuntimeHost {
         guard forwarderRunning else { return .failed }
         if platform.manageSystemDNS {
             // Whether or not `apply` succeeded: a refused or failed apply is what the probe's relay restart exists to retry.
-            startDNSHealthTimer(forwarderPort: forwarderPort)
+            startDNSHealthTimer()
             requestVPNDNSOverrideRun(pollStatus: true)
         }
         return .running
@@ -837,7 +837,7 @@ extension RuntimeHost {
         if case .relayKept(let reason, let services) = restore {
             keptServing(operation: "stop", reason: reason, loopbackServices: services)
             effect.keptServing.insert(.dns)
-            if holdsLane(effect, .dns), let port = orchestrator.snapshot.bindings.dnsPort { startDNSHealthTimer(forwarderPort: port) }
+            if holdsLane(effect, .dns), orchestrator.snapshot.bindings.dnsPort != nil { startDNSHealthTimer() }
             return false
         }
         if restore == .restored { surfaceWritten(.systemDNS) }
@@ -845,23 +845,30 @@ extension RuntimeHost {
         await orchestrator.stopDNS()
         // The proxy's own clear removes every resolver file; a proxy that stays up keeps its entry files.
         if terminal || holdsLane(effect, .dns), !proxyStops, platform.manageDNSResolvers {
-            let interceptReady = orchestrator.snapshot.bindings.dnsInterceptReady
+            let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
             let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
-            await platformWork.run {
-                resolvers.serialized {
-                    guard terminal || !token.isSuperseded else { return }
+            let entriesWanted = SplitDNSEntryFileRepair.desiredOperation(gate: splitDNSGate, runtimeStarted: runtimeStarted) == .apply
+            let place = splitDNSRepair.queue()
+            let entryFiles = await platformWork.run { () -> SplitDNSEntryFileRepair.Observation? in
+                resolvers.serialized { () -> SplitDNSEntryFileRepair.Observation? in
+                    guard terminal || !token.isSuperseded else { return nil }
                     do {
                         try resolvers.refreshInterceptFiles(
                             config: config,
-                            interceptReady: interceptReady,
+                            interceptPort: interceptPort,
                             forwarderRunning: forwarderRunning,
                             logger: logger
                         )
+                        return nil
                     } catch {
                         logger.log(.warning, "Could not withdraw intercept resolver files: \(error.localizedDescription)", category: .system)
+                        // A file its intercept could not give back to an entry still names the stopped forwarder, so the repair owes it.
+                        guard entriesWanted, !resolvers.isApplied(config: config, vpnConnected: true) else { return nil }
+                        return SplitDNSEntryFileRepair.Observation(outcome: .failed(.apply, error), residue: false)
                     }
                 }
             }
+            await recordSplitDNS(entryFiles, source: .stop, startedAt: place)
         }
         return terminal || holdsLane(effect, .dns)
     }
@@ -890,6 +897,8 @@ extension RuntimeHost {
         // a crash between the flip and the reload, a config file edited by
         // hand (#13). The ownership reads happen inside the block, after
         // whatever was queued ahead of it has landed.
+        // Read in the turn the clear is queued. A DNS Stop that comes later queues its own withdrawal behind this.
+        let dnsServesIntercepts = !terminal && orchestrator.snapshot.bindings.dnsInterceptPort != nil
         let stopPlace = splitDNSRepair.queue()
         let (entryFiles, systemProxyRestored) = await platformWork.run { () -> (SplitDNSEntryFileRepair.Observation?, Bool) in
             // A Stop is the user asking for the recorded proxy back, so what its clear left is this run's to retry.
@@ -917,7 +926,7 @@ extension RuntimeHost {
                 guard terminal || !token.isSuperseded else { return nil }
                 if platform.manageDNSResolvers {
                     do {
-                        try resolvers.clear(config: config, logger: logger)
+                        try resolvers.clear(config: config, keepingIntercepts: dnsServesIntercepts, logger: logger)
                     } catch {
                         logger.log(.warning, "Could not clear DNS resolvers: \(error.localizedDescription)", category: .system)
                         // Only an entry file left on disk is the repair's; an
