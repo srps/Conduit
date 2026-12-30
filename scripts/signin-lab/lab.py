@@ -150,26 +150,22 @@ def network_down():
     run('docker', 'rm', '-f', NAME)
 
 
-def network_up(work):
+def network_up():
     passwords = {'LAB_ADMIN': f'Aa1-{secrets.token_hex(10)}', 'LAB_USER': f'Aa1-{secrets.token_hex(10)}'}
-    env_file = work / 'passwords.env'
-    env_file.write_text(''.join(f'{key}={value}\n' for key, value in passwords.items()))
     must('docker', 'build', '-q', '-t', NAME, HERE)
     network_down()
+    # A `-e` with only a name takes the value from the environment, so no password is on a command line or in a file.
     # SYS_ADMIN: samba stores Windows file permissions in security.* attributes.
-    must('docker', 'run', '-d', '--name', NAME, '--hostname', 'dc1', '--cap-add', 'SYS_ADMIN', '--env-file', env_file,
+    must('docker', 'run', '-d', '--name', NAME, '--hostname', 'dc1', '--cap-add', 'SYS_ADMIN', '-e', 'LAB_ADMIN', '-e', 'LAB_USER',
          '--add-host', 'origin.conduit.test:127.0.0.1', '--add-host', 'elsewhere.conduit.test:127.0.0.1',
-         '-p', f'127.0.0.1:{PROXY_PORT}:3128', '-p', f'127.0.0.1:{KDC_PORT}:88/tcp', NAME)
+         '-p', f'127.0.0.1:{PROXY_PORT}:3128', '-p', f'127.0.0.1:{KDC_PORT}:88/tcp', NAME, env={**os.environ, **passwords})
     if not until(60, lambda: fetch(PROXY_PORT).startswith('407')):
         raise SystemExit(f'the network did not come up:\n{run("docker", "logs", "--tail", "30", NAME).stderr}')
     return passwords['LAB_USER']
 
 
-def take_ticket(work, password):
-    file = work / 'password'
-    file.write_text(password)
-    must('kinit', f'--password-file={file}', PRINCIPAL, env=KRB5)
-    file.unlink()
+def take_ticket(password):
+    must('kinit', '--password-file=STDIN', PRINCIPAL, env=KRB5, input=password)
 
 
 def serve_pac():
@@ -193,7 +189,7 @@ def check_kerberos(work, daemon, password):
     with Job(work, 'krb', daemon) as job:
         before = fetch(DAEMON_PORT)
         report('without a ticket the request is refused', before != '200 200', before)
-        take_ticket(work, password)
+        take_ticket(password)
         after = until(30, lambda: fetch(DAEMON_PORT) == '200 200')
         report('a ticket taken after the daemon started signs it in', bool(after))
         report('it signed in with Kerberos', 'auth.kerberos_succeeded' in job.events())
@@ -252,7 +248,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='conduit-lab-', dir='/tmp'))
     try:
         check_keychain(work)
-        password = network_up(work)
+        password = network_up()
         check_kerberos(work, options.daemon, password)
         check_pac(work, options.daemon)
     finally:
