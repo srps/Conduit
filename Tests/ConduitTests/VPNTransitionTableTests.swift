@@ -1005,7 +1005,7 @@ final class ResetCircuitsAfterFlapTests: XCTestCase {
 
     func testResetCircuitsClosesOpenBreakerAndPreservesEWMA() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let upstream = ScriptedUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .ok }
+        let upstream = ScriptedUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : .ok }
         try await upstream.start(group: group)
         // Back-to-back refusals trip the breaker; the reset tested here is independent of the trip mechanism.
         var config = ProxyConfig.testFixture()

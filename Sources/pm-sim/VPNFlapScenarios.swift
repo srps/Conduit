@@ -375,14 +375,14 @@ final class VPNFlapHarness {
         return VPNFlapHarness(orchestrator: orchestrator, logger: logger, origin: origin, upstream: upstream)
     }
 
-    /// The upstream refuses threshold CONNECTs through the tunnel pool with a 502, so each breaker opens the way
-    /// traffic opens it; then it serves again. True when every refusal failed at the upstream.
+    /// The upstream closes threshold CONNECTs through the tunnel pool without a reply, so each breaker opens the way
+    /// traffic opens it; then it serves again. True when every one failed at the upstream.
     func refuseTunnelPoolCONNECTs() async -> Bool {
         let coordinator = CONNECTCoordinator(
             pool: orchestrator.tunnelConnectionPool, authenticatorProvider: { _ in MockAuthenticator() }, logger: logger
         )
-        upstream.connectRefusalStatus = 502
-        defer { upstream.connectRefusalStatus = nil }
+        upstream.closesConnects = true
+        defer { upstream.closesConnects = false }
         var counted = true
         for proxy in orchestrator.config.enabledUpstreams {
             for _ in 0..<orchestrator.config.circuitFailureThreshold {

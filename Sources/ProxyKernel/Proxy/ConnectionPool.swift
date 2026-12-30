@@ -143,6 +143,12 @@ package enum ConnectionPoolError: Error, LocalizedError, Equatable {
         return false
     }
 
+    /// The upstream replied to a CONNECT with an error status. It works, whatever it refused (decision 0075).
+    package static func isErrorReply(_ error: Error) -> Bool {
+        if case .upstreamReturnedStatus? = error as? ConnectionPoolError { return true }
+        return false
+    }
+
     /// The upstream answered, with a status or with bytes that did not frame: whatever else it says, it is not silence.
     package static func isUpstreamAnswer(_ error: Error) -> Bool {
         switch error as? ConnectionPoolError {
@@ -547,7 +553,7 @@ package final class ConnectionPool: @unchecked Sendable {
                 exchange: exchange,
                 onResponseHead: { [weak self] in self?.recordProbeAnswered(by: attempt) }
             ), connection: connection).flatMap { result in
-                self.recordSuccess(for: result.upstream, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
+                self.recordAnswer(from: result.upstream, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
                 return connection.channel.eventLoop.makeSucceededFuture(result)
             }
         }
@@ -560,7 +566,7 @@ package final class ConnectionPool: @unchecked Sendable {
         return result.flatMapError { [weak self] (error: Error) -> EventLoopFuture<StreamingExchangeResult> in
             guard let self else { return result }
             if ConnectionPoolError.isClientClosedDuringResponse(error) {
-                self.recordSuccess(for: proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
+                self.recordAnswer(from: proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
             } else {
                 self.recordExchangeError(error, for: attempt, origin: ExchangeOrigin(head))
             }
@@ -586,7 +592,7 @@ package final class ConnectionPool: @unchecked Sendable {
                 connectToUpstreamProxy(attempt.proxy, on: clientLoop)
             }.flatMap(handshake)
                 .map { [weak self] (tunnel: Tunnel) -> Tunnel in
-                    self?.recordSuccess(for: attempt.proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
+                    self?.recordAnswer(from: attempt.proxy, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
                     return tunnel
                 }
                 .flatMapErrorThrowing { [weak self] error in
@@ -1318,7 +1324,7 @@ package final class ConnectionPool: @unchecked Sendable {
                     throw error
                 }
                 .flatMap { response in
-                    self.recordSuccess(for: response.upstream, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
+                    self.recordAnswer(from: response.upstream, latencyMS: Int(Date().timeIntervalSince(start) * 1_000))
                     return connection.channel.eventLoop.makeSucceededFuture(response)
                 }
         }
@@ -1458,15 +1464,20 @@ package final class ConnectionPool: @unchecked Sendable {
         }
     }
 
-    private func recordSuccess(for proxy: UpstreamProxy, latencyMS: Int) {
+    /// `latencyMS` is nil for an error reply: it clears what counted against the upstream, and changes neither its rank nor the active one.
+    private func recordAnswer(from proxy: UpstreamProxy, latencyMS: Int?) {
         var emittedTransition: UpstreamCircuitBreaker.Transition?
         lock.withLockVoid {
             syncUpstreamStatesLocked(with: configProvider().enabledUpstreams)
             var breaker = breakers[proxy.id] ?? UpstreamCircuitBreaker()
-            emittedTransition = breaker.recordSuccess(latencyMS: latencyMS)
+            if let latencyMS {
+                emittedTransition = breaker.recordSuccess(latencyMS: latencyMS)
+                lastSelectedUpstreamID = proxy.id
+            } else {
+                emittedTransition = breaker.recordAnswer()
+            }
             breakers[proxy.id] = breaker
             if namesCurrentEndpointLocked(proxy) { silences[proxy.id] = nil }
-            lastSelectedUpstreamID = proxy.id
         }
         if let emittedTransition {
             emitTransition(emittedTransition, for: proxy)
@@ -1474,14 +1485,16 @@ package final class ConnectionPool: @unchecked Sendable {
     }
 
     /// Feeds the breaker from a failed exchange or tunnel (#197). A response timeout is a silence on
-    /// `origin`, which counts only across origins. A status the upstream answered with is an answer, so
-    /// it clears the pending silences and then counts as the failure it was before. A local refusal counts nothing.
+    /// `origin`, which counts only across origins. An error reply to a CONNECT never counts against the
+    /// upstream: opening a site it blocks must not move other requests off it (decision 0075). A local refusal counts nothing.
     /// Nothing counts when a breaker reset came after `attempt` started: the reset forgave the path it ran on.
     /// A 407 passed on under `AuthenticationMode.none` counts nothing either: the upstream works, and opening the breaker would hide
     /// that it wants a sign-in.
     private func recordExchangeError(_ error: Error, for attempt: UpstreamAttempt, origin: ExchangeOrigin) {
         if ConnectionPoolError.isUpstreamSignInRequest(error) {
             return
+        } else if ConnectionPoolError.isErrorReply(error) {
+            recordAnswer(from: attempt.proxy, latencyMS: nil)
         } else if ConnectionPoolError.isUpstreamResponseTimedOut(error) {
             recordSilence(for: attempt, origin: origin)
         } else if ConnectionPoolError.isUpstreamAnswer(error) {

@@ -785,7 +785,7 @@ final class ConnectionPoolTests: XCTestCase {
     /// breaker and reports the exchange's latency. The EWMA arithmetic is `UpstreamCircuitBreakerTests`'.
     func testCircuitBreakerOpensAfterThresholdAndClosesOnSuccess() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let upstream = ScriptedUpstream { _, line in line.hasPrefix("CONNECT ") ? .status(502) : .ok }
+        let upstream = ScriptedUpstream { _, line in line.hasPrefix("CONNECT ") ? .closes : .ok }
         try await upstream.start(group: group)
         var config = ProxyConfig.testFixture()
         // Back-to-back refusals trip; the burst guard is `CircuitBreakerWindowTests`'.

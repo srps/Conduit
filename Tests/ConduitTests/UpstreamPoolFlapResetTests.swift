@@ -142,7 +142,7 @@ final class UpstreamPoolFlapResetTests: XCTestCase {
 
     /// A running proxy with two enabled upstreams, each a loopback listener
     /// that answers a Negotiate 407, which the probe counts as a reachable proxy,
-    /// and a CONNECT to `trip.test` with a 502.
+    /// and closes a CONNECT to `trip.test` without a reply.
     @RuntimeActor private func startOrchestrator() async throws -> ProxyOrchestrator {
         let orchestrator = try await makeOrchestrator()
         try await orchestrator.startProxy()
@@ -182,7 +182,7 @@ final class UpstreamPoolFlapResetTests: XCTestCase {
         return ProxyOrchestrator(config: config, logger: DiscardingLogSink())
     }
 
-    /// Each upstream refuses a CONNECT to `trip.test` with a 502, threshold times over.
+    /// Each upstream closes a CONNECT to `trip.test`, threshold times over.
     @RuntimeActor private func openEveryBreaker(of pool: ConnectionPool, in orchestrator: ProxyOrchestrator) async {
         let threshold = orchestrator.config.circuitFailureThreshold
         for proxy in orchestrator.config.enabledUpstreams {
@@ -202,9 +202,8 @@ private final class NegotiateChallenger: ChannelInboundHandler, @unchecked Senda
         while let end = pending.range(of: "\r\n\r\n") {
             let requestLine = pending[pending.startIndex..<end.lowerBound].prefix { $0 != "\r" }
             pending.removeSubrange(pending.startIndex..<end.upperBound)
-            let response = requestLine.hasPrefix("CONNECT trip.test:")
-                ? "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
-                : "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nContent-Length: 0\r\n\r\n"
+            guard !requestLine.hasPrefix("CONNECT trip.test:") else { return context.close(promise: nil) }
+            let response = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Negotiate\r\nContent-Length: 0\r\n\r\n"
             context.writeAndFlush(NIOAny(context.channel.allocator.buffer(string: response)), promise: nil)
         }
     }
