@@ -19,6 +19,16 @@ package enum ControlRuntimeErrorCode: String, Codable, Sendable, Equatable, Case
     /// The host could not build the answer a valid read asked for. It is a closed failure with no text and no body.
     /// Its answer is not a refusal of the request, so a caller must not treat it as a corrupt transport.
     case internalFailure = "internal_failure"
+    /// The host has no free place for this request. Nothing was admitted, and the same request may be sent again.
+    case busy
+
+    /// Whether a host answers with this code when it could not read the frame at all. Only such a failure may name no request.
+    package var meansUnreadableRequest: Bool {
+        switch self {
+        case .frameTooLarge, .frameIncomplete, .unsupportedVersion, .unknownCommand, .malformedMessage, .invalidValue: true
+        case .subscriberLimit, .deadlineExpired, .changedIncarnation, .internalFailure, .busy: false
+        }
+    }
 }
 
 /// A failure while building, encoding or decoding a v2 value. Each case maps to

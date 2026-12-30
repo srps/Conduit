@@ -165,6 +165,19 @@ package enum ControlRuntimeCodec {
         return try decodeFrame(Data(frame.dropLast()), limits: limits)
     }
 
+    /// Whether a frame states a protocol version other than this build's: `version`, or the first protocol's `protocolVersion`. A frame
+    /// that states none is corrupt, which is not the same thing.
+    package static func statesAnotherVersion(_ frame: Data) -> Bool {
+        struct Stated: Decodable {
+            let version: Int?
+            let protocolVersion: Int?
+        }
+        guard let stated = try? makeDecoder().decode(Stated.self, from: frame), let version = stated.version ?? stated.protocolVersion else {
+            return false
+        }
+        return version != ControlRuntimeProtocol.version
+    }
+
     /// Refuses a request, response, or frame type that this build does not define. The
     /// nested submit command is read only once its request type is known, so an unknown
     /// request never reaches a nested body. A known type with a bad payload is left to the

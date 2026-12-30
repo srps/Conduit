@@ -178,6 +178,10 @@ private struct FramedRuntimeClient: RuntimeClient {
         let message: ControlRuntimeMessage
         do {
             message = try receiveReply(reply, correlation: correlation, limits: limits)
+        } catch ControlRuntimeWireError.unsupportedVersion where ControlRuntimeCodec.statesAnotherVersion(reply) {
+            // A host of another version refuses every request of this one, so nothing was admitted. A reply that states no version proves
+            // nothing, and it stays an invalid reply.
+            throw ExchangeFailure.hostFailure(.unsupportedVersion)
         } catch {
             throw ExchangeFailure.invalidReply
         }
@@ -303,13 +307,15 @@ private func readError(_ failure: ExchangeFailure) -> RuntimeClientError {
 }
 
 /// Validates one complete reply or stream frame before anything parses it: size against the
-/// limit first, then one frame with exactly one trailing line feed, then the correlation.
+/// limit first, then one frame with exactly one trailing line feed, then the correlation. A failure may
+/// name no request instead: the host could not read the request it refuses.
 private func receiveReply(
     _ bytes: Data,
     correlation: ControlRequestID,
     limits: ControlFrameLimits
 ) throws -> ControlRuntimeMessage {
     let message = try ControlRuntimeCodec.decodeFullFrame(bytes, limits: limits)
+    if case .response(.failure(let code)) = message.body, code.meansUnreadableRequest, message.correlation == .unreadable { return message }
     guard message.correlation == correlation else { throw ControlRuntimeWireError.malformedMessage }
     return message
 }
@@ -373,6 +379,8 @@ private final class FramedSubscription: @unchecked Sendable {
         let message: ControlRuntimeMessage
         do {
             message = try receiveReply(bytes, correlation: correlation, limits: limits)
+        } catch ControlRuntimeWireError.unsupportedVersion where ControlRuntimeCodec.statesAnotherVersion(bytes) {
+            throw finish(.wire(.unsupportedVersion))
         } catch {
             throw finish(.unexpectedReply)
         }

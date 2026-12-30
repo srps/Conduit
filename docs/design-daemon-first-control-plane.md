@@ -183,8 +183,8 @@ The daemon therefore saves the NTLM hash itself, sent by the app over a private 
 
 ### Step 1: Lock the Contract
 
-- Serve the framed protocol over a socket from `ConduitControl` (0078).
-- Add one socket client in `ConduitShared`, used by both `Conduit` and `pmctl`.
+- Done: `ConduitControl` serves the framed protocol over a socket, and `ConduitShared` has its one client (0078).
+- Move `pmctl` and `pm-proxy` to it and delete the earlier protocol.
 - Add control-protocol unit tests for version mismatch, unknown command, frame limit, and redaction.
 
 ### Step 2: Add `ConduitDaemon`
@@ -216,6 +216,7 @@ The daemon therefore saves the NTLM hash itself, sent by the app over a private 
 
 ### Step 6: App Becomes Client
 
+- Offer **Quit**, which leaves the proxy running, and **Stop Proxy and Quit** ([0079](decisions/0079-quit-with-the-daemon.md)).
 - Replace the app's in-process transport with the socket client.
 - Subscribe to daemon snapshots/events and feed `RuntimePresentationAdapter`.
 - Move settings save/reload through daemon commands.

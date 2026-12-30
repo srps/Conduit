@@ -81,6 +81,10 @@ package enum ControlEventCursorDomain: ControlIdentityDomain {}
 /// The caller's request, one per submitted command. The host coalesces or
 /// rejects by it within one incarnation.
 package typealias ControlRequestID = ControlIdentifier<ControlRequestDomain>
+extension ControlRequestID {
+    /// Names no request. A host answers with it when it refuses a frame that it could not read, so it does not know which request that was.
+    package static let unreadable = ControlRequestID(rawValue: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+}
 /// An admitted operation, assigned by the host at admission.
 package typealias ControlOperationID = ControlIdentifier<ControlOperationDomain>
 /// One runtime host lifetime. Identifiers, cursors and revisions are scoped to it.
