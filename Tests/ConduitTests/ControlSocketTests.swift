@@ -124,6 +124,30 @@ final class ControlSocketTests: XCTestCase {
         await server.stop()
     }
 
+    func testAnEndedWaitLeavesNothingBehindUntilItsDeadline() async throws {
+        var pair: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { close(pair[1]) }
+        let connection = try ControlSocketConnection(adopting: pair[0], limits: try Self.frameLimits())
+        let farAway = RuntimeDeadline.after(.seconds(86_400), from: ContinuousClock.now)
+        func endWaits(_ count: Int) async {
+            for _ in 0..<count {
+                let wait = Task { try await connection.readFrame(deadline: farAway) }
+                wait.cancel()
+                _ = await wait.result
+                // The frame ends a wait that has started its timer.
+                _ = write(pair[1], "x\n", 2)
+                _ = try? await connection.readFrame(deadline: farAway)
+            }
+        }
+        await endWaits(100)
+        let before = Self.liveAllocations()
+        await endWaits(3_000)
+        let kept = Self.liveAllocations() - before
+        XCTAssertLessThan(kept, 1_500, "3,000 ended waits kept \(kept) allocations. Each subscription waits a year, so a timer that outlives its wait grows without a bound. End the timer with the wait (#587).")
+        connection.close()
+    }
+
     func testAStopLeavesAReplacementSocketAlone() async throws {
         let server = try makeServer(Script())
         try server.start()
@@ -188,6 +212,12 @@ final class ControlSocketTests: XCTestCase {
         } catch {
             return error as? RuntimeClientError
         }
+    }
+
+    private static func liveAllocations() -> Int {
+        var statistics = malloc_statistics_t()
+        malloc_zone_statistics(nil, &statistics)
+        return Int(statistics.blocks_in_use)
     }
 
     private static func eventually(_ condition: () -> Bool) async throws {

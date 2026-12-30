@@ -19,7 +19,7 @@ package final class ControlSocketConnection: @unchecked Sendable {
     /// One read or write in flight. Only `queue` touches it.
     private final class Wait<Value: Sendable>: @unchecked Sendable {
         var continuation: CheckedContinuation<Value, any Error>?
-        var timer: DispatchWorkItem?
+        var timer: (any DispatchSourceTimer)?
         var cancelledEarly = false
     }
 
@@ -274,17 +274,20 @@ package final class ControlSocketConnection: @unchecked Sendable {
     }
 
     /// Runs `expire` on the queue at the deadline, at once when it has passed.
-    private func startTimer(_ deadline: RuntimeDeadline, expire: @escaping () -> Void) -> DispatchWorkItem? {
+    /// A timer source, because cancelling one frees it at once. A cancelled `asyncAfter` block stays in memory until its deadline, and a
+    /// subscription's deadline is a year away.
+    private func startTimer(_ deadline: RuntimeDeadline, expire: @escaping () -> Void) -> (any DispatchSourceTimer)? {
         let remaining = deadline.remaining(at: ContinuousClock.now)
         guard remaining > .zero else {
             expire()
             return nil
         }
-        let item = DispatchWorkItem(block: expire)
-        // Dispatch counts nanoseconds in 64 bits, so a far deadline is capped. No wait is meant to last a year.
-        let seconds = min(remaining / .seconds(1), 365 * 24 * 3_600)
-        queue.asyncAfter(deadline: .now() + seconds, execute: item)
-        return item
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        // Dispatch counts nanoseconds in 64 bits, so a far deadline is capped.
+        timer.schedule(deadline: .now() + min(remaining / .seconds(1), 365 * 24 * 3_600))
+        timer.setEventHandler(handler: expire)
+        timer.resume()
+        return timer
     }
 
     private static func configure(_ descriptor: Int32) throws {
