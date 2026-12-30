@@ -328,3 +328,13 @@ final class PlatformStateJournalReportingTests: XCTestCase {
         XCTAssertEqual(reported("platform.legacy_dns_import_failed"), ["step=remove_snapshot error=NSCocoaErrorDomain:513"])
     }
 }
+
+extension JSONEncoder {
+    /// Writes the journal format older versions left on disk. Conduit only reads it.
+    static var prettyISO8601Encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}

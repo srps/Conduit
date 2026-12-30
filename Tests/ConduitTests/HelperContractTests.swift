@@ -55,7 +55,7 @@ final class HelperContractTests: XCTestCase {
     }
 
     func testScriptResultRoundTrip() throws {
-        let response = HelperResponse.scriptResult(exitCode: 0, stdout: "hello", stderr: "")
+        let response = HelperResponse(success: true, exitCode: 0, standardOutput: "hello", standardError: "")
         let data = try JSONEncoder().encode(response)
         let decoded = try JSONDecoder().decode(HelperResponse.self, from: data)
         XCTAssertEqual(decoded.protocolVersion, HelperProtocolVersion.current)
@@ -80,7 +80,9 @@ final class HelperContractTests: XCTestCase {
     }
 
     func testFailedScriptResultCarriesExitCode() throws {
-        let response = HelperResponse.scriptResult(exitCode: 14, stdout: "", stderr: "requires admin")
+        let response = HelperResponse(
+            success: false, errorMessage: "Script exited with code 14", exitCode: 14, standardOutput: "", standardError: "requires admin"
+        )
         let data = try JSONEncoder().encode(response)
         let decoded = try JSONDecoder().decode(HelperResponse.self, from: data)
         XCTAssertFalse(decoded.success)
@@ -266,8 +268,8 @@ final class HelperContractTests: XCTestCase {
     func testHelperClientRejectsInvalidRelayBindHostBeforeIPC() {
         let client = HelperToolPrivilegeClient()
 
-        XCTAssertFalse(client.sendCommand(.startTCPRelay, values: ["443", "10443", "0.0.0.0"]))
-        XCTAssertFalse(client.sendCommand(.startDNSRelay, values: ["0"]))
+        XCTAssertThrowsError(try client.execute(.startTCPRelay, values: ["443", "10443", "0.0.0.0"]))
+        XCTAssertThrowsError(try client.execute(.startDNSRelay, values: ["0"]))
     }
 
     func testValidatePortAcceptsValid() {

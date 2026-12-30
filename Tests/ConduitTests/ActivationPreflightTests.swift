@@ -51,7 +51,7 @@ final class ActivationPreflightTests: XCTestCase {
     // MARK: - ActivationPreflight
 
     func testNoAdminPreflightDoesNotRequireAdmin() {
-        let preflight = ActivationPreflight.noAdmin
+        let preflight = ActivationPreflight(systemProxy: .disabled, environmentVariables: .disabled, splitDNS: .disabled)
         XCTAssertFalse(preflight.requiresAdmin)
         XCTAssertEqual(preflight.summary, "")
     }
@@ -106,16 +106,6 @@ final class ActivationPreflightTests: XCTestCase {
             splitDNS: .disabled
         )
         XCTAssertFalse(preflight.requiresAdmin)
-    }
-
-    func testPreflightEquatable() {
-        let a = ActivationPreflight.noAdmin
-        let b = ActivationPreflight(
-            systemProxy: .disabled,
-            environmentVariables: .disabled,
-            splitDNS: .disabled
-        )
-        XCTAssertEqual(a, b)
     }
 
     // MARK: - PrivilegeLevel

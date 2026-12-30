@@ -44,10 +44,6 @@ package final class TunnelDNSResponder: @unchecked Sendable {
     package func updateHostnames(_ mapping: [String: String]) {
         overrides.withLockedValue { $0 = mapping }
     }
-
-    package var activeOverrides: [String: String] {
-        overrides.withLockedValue { $0 }
-    }
 }
 
 private final class TunnelDNSHandler: ChannelInboundHandler, @unchecked Sendable {

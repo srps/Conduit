@@ -1498,7 +1498,6 @@ package final class FakeLoopbackPortProbe: @unchecked Sendable {
 package final class FakeKerberosTicketCheck: KerberosTicketChecking, @unchecked Sendable {
     private let lock = NSLock()
     private var _status: KerberosTicketStatus
-    private var count = 0
 
     package init(status: KerberosTicketStatus = .absent) {
         _status = status
@@ -1509,14 +1508,7 @@ package final class FakeKerberosTicketCheck: KerberosTicketChecking, @unchecked 
         set { lock.withLock { _status = newValue } }
     }
 
-    package var checkCount: Int { lock.withLock { count } }
-
-    package func ticketStatus() -> KerberosTicketStatus {
-        lock.withLock {
-            count += 1
-            return _status
-        }
-    }
+    package func ticketStatus() -> KerberosTicketStatus { status }
 }
 
 /// Answers the setup's port check from a table: a port it names is in use by that holder (nil for an unnamed one), a port in
