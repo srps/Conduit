@@ -300,11 +300,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
                 }
                 if !ExactText.same(current.pacURL, url) {
                     url = current.pacURL
-                    lock.withLock {
-                        lastAttemptedPACURL = url
-                        consecutiveFailures = 0
-                        lastFailureAt = nil
-                    }
+                    retarget(to: url)
                     continue
                 }
                 // Routes invalidated while this fetch ran: the script came
@@ -314,7 +310,8 @@ package final class PACRoutingEngine: @unchecked Sendable {
                 let installedAt = now()
                 let installed = lock.withLock { () -> (installed: Bool, after: PACRouteInvalidationReason?, sameScript: Bool) in
                     guard routeGeneration == generation else { return (false, nil, false) }
-                    let sameScript = jsEvaluator != nil && ExactText.same(cachedPACURL, url) && loadedScript == script
+                    let sameScript = jsEvaluator != nil && ExactText.same(cachedPACURL, url)
+                        && loadedScript.map { ExactText.same($0, script) } == true
                     cachedPACURL = url
                     jsEvaluator = newEvaluator
                     loadedScript = script
@@ -359,6 +356,16 @@ package final class PACRoutingEngine: @unchecked Sendable {
                 return
 
             case .failure(let error):
+                // Nor does the old URL's failure answer the callers that joined for the new one (#452).
+                let current = configProvider()
+                if current.pacRoutingEnabled, !current.pacURL.isEmpty, !ExactText.same(current.pacURL, url) {
+                    url = current.pacURL
+                    retarget(to: url)
+                    eventSink?(RuntimeEvent(kind: .routing, event: "pac.refresh_failed",
+                                            detail: "\(error.displayDescription) superseded=url_changed"))
+                    logger?.log(.info, "PAC fetch from the previous URL failed (\(error.displayDescription)); fetching the new one.", category: .pac)
+                    continue
+                }
                 // A fetch that failed on the network before an invalidation
                 // says nothing about the new one: recorded, not counted
                 // towards the backoff, and retried on the new network, at once
@@ -384,6 +391,15 @@ package final class PACRoutingEngine: @unchecked Sendable {
                 operation.finish(.failure(error))
                 return
             }
+        }
+    }
+
+    /// The running refresh goes on to a URL the configuration changed to. The backoff is per URL, so it starts afresh.
+    private func retarget(to url: String) {
+        lock.withLock {
+            lastAttemptedPACURL = url
+            consecutiveFailures = 0
+            lastFailureAt = nil
         }
     }
 
@@ -711,7 +727,8 @@ package final class PACRoutingEngine: @unchecked Sendable {
         let evaluator: any PacScriptEvaluating
         let evaluatedURL: String
         let scriptVersion: UInt64
-        /// The proxy-host set an answer is recorded in only while it is the same set; a waiter shares the leader's.
+        /// The proxy-host set an answer is recorded in only while it is the same set; a waiter shares the leader's. An answer no
+        /// request waited for is not recorded.
         let stamp: PACProxyHosts.Stamp?
 
         /// Requests join a running evaluation only under the same generation
@@ -729,7 +746,8 @@ package final class PACRoutingEngine: @unchecked Sendable {
             guard let evaluator = jsEvaluator else { return nil }
             let job = EvaluationJob(
                 requestURL: requestURL, host: host, cacheKey: cacheKey, generation: routeGeneration,
-                evaluator: evaluator, evaluatedURL: cachedPACURL, scriptVersion: scriptVersion, stamp: nil
+                evaluator: evaluator, evaluatedURL: cachedPACURL, scriptVersion: scriptVersion,
+                stamp: proxyHosts?.stamp(pacURL: cachedPACURL)
             )
             guard pendingEvaluations[job.pendingKey] == nil, queuedEvaluations < queuedEvaluationLimit else { return nil }
             queuedEvaluations += 1
@@ -754,10 +772,15 @@ package final class PACRoutingEngine: @unchecked Sendable {
         let host = job.host
 
         let finish: @Sendable (PACDecision, (any Error)?) -> Void = { decision, error in
-            let waiters = self.lock.withLock { self.pendingEvaluations.removeValue(forKey: job.pendingKey) ?? [] }
-            let promises = (leader.map { [$0] } ?? []) + waiters
+            let retryAt = self.now().addingTimeInterval(Self.routeRevalidationAge)
+            // One step: a stale request between the two would find no evaluation running and no retry time, and start another.
+            let (promises, keptStale) = self.lock.withLock { () -> ([EventLoopPromise<PACDecision>], Bool) in
+                let waiters = self.pendingEvaluations.removeValue(forKey: job.pendingKey) ?? []
+                let promises = (leader.map { [$0] } ?? []) + waiters
+                return (promises, promises.isEmpty && self.keepStaleAnswerLocked(after: decision, job: job, retryAt: retryAt))
+            }
             guard !promises.isEmpty else {
-                self.backgroundEvaluationFinished(decision, job: job, error: error)
+                self.backgroundEvaluationFinished(decision, job: job, error: error, keptStale: keptStale)
                 return
             }
             let decision = self.answer(
@@ -817,26 +840,25 @@ package final class PACRoutingEngine: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline, execute: timeOut)
     }
 
-    /// A background re-evaluation that nobody waited for has finished
-    /// without an answer to cache. Superseded: an invalidation or a new
-    /// script dropped the stale answer too, and said so. Failed: the stale
-    /// answer is kept, until it expires, and not tried again for
-    /// `routeRevalidationAge`, so a failing host costs one evaluation a
-    /// minute, not one per request. A failure whose answer an invalidation
-    /// or a different script has dropped meanwhile has nothing left to keep
-    /// serving, and is not reported: whatever now sits under the key was
-    /// computed afresh and is not this job's to touch.
-    private func backgroundEvaluationFinished(_ decision: PACDecision, job: EvaluationJob, error: (any Error)?) {
+    /// Whether a background re-evaluation that nobody waited for failed and left its stale answer in service. That answer is
+    /// kept until it expires, and not tried again before `retryAt`, so a failing host costs one evaluation a minute, not one per
+    /// request. An answer that an invalidation or a different script dropped meanwhile is gone: whatever now sits under the key
+    /// was computed afresh and is not this job's to touch. A script that ran and named no usable route did not fail: its answer
+    /// has replaced the stale one (decision 0008). Caller holds `lock`.
+    private func keepStaleAnswerLocked(after decision: PACDecision, job: EvaluationJob, retryAt: Date) -> Bool {
+        guard case .noUsableAnswer(let reason, _) = decision, reason == .evaluationFailed || reason == .timeout,
+              routeGeneration == job.generation, scriptVersion == job.scriptVersion,
+              routeCache[job.cacheKey] != nil else { return false }
+        routeCache[job.cacheKey]?.revalidateAfter = retryAt
+        return true
+    }
+
+    /// Reports a background re-evaluation that nobody waited for and that gave no usable answer. Only a failure that leaves the
+    /// stale answer in service is an event here: a request routed by an answer without usable routes reports `pac.no_usable_route`.
+    private func backgroundEvaluationFinished(_ decision: PACDecision, job: EvaluationJob, error: (any Error)?, keptStale: Bool) {
         guard case .noUsableAnswer(let reason, _) = decision else { return }
-        let retryAt = now().addingTimeInterval(Self.routeRevalidationAge)
-        let kept = reason != .superseded && lock.withLock { () -> Bool in
-            guard routeGeneration == job.generation, scriptVersion == job.scriptVersion,
-                  routeCache[job.cacheKey] != nil else { return false }
-            routeCache[job.cacheKey]?.revalidateAfter = retryAt
-            return true
-        }
-        guard kept else {
-            logger?.log(.debug, "Background PAC re-evaluation for \(job.host) finished (\(reason.rawValue)) after its answer was dropped; discarded.", category: .pac)
+        guard keptStale else {
+            logger?.log(.debug, "Background PAC re-evaluation for \(job.host) finished without a usable answer (\(reason.rawValue)); its previous answer is no longer served.", category: .pac)
             return
         }
         guard let suppressed = evaluationReportGate.admit(host: job.host.lowercased(), reason: "revalidation_failed") else { return }
@@ -948,6 +970,9 @@ package final class PACRoutingEngine: @unchecked Sendable {
         _ chain: PACChain, forKey key: String, evaluatedWith pacURL: String, generation: UInt64, scriptVersion version: UInt64
     ) -> StoreOutcome {
         let now = self.now()
+        // The loaded script outlives an edit of its URL until the next lookup or install, so ask the configuration (#452).
+        let config = configProvider()
+        guard config.pacRoutingEnabled, ExactText.same(config.pacURL, pacURL) else { return .superseded }
         let outcome: StoreOutcome = lock.withLock {
             guard ExactText.same(cachedPACURL, pacURL), jsEvaluator != nil, routeGeneration == generation else { return .superseded }
             guard scriptVersion == version else { return .scriptReplaced }

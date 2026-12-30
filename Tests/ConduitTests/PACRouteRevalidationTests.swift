@@ -159,7 +159,8 @@ final class PACRouteRevalidationTests: XCTestCase {
     }
 
     private func makeEngine(
-        pac: FakePAC, clock: Clock, events: RuntimeEventLog, logger: (any LogSink)? = nil
+        pac: FakePAC, clock: Clock, events: RuntimeEventLog, logger: (any LogSink)? = nil, proxyHosts: PACProxyHosts? = nil,
+        onClockRead: @escaping @Sendable () -> Void = {}
     ) -> PACRoutingEngine {
         var config = ProxyConfig.testFixture()
         config.pacURL = "http://pac.example.com/proxy.pac"
@@ -171,7 +172,11 @@ final class PACRouteRevalidationTests: XCTestCase {
             logger: logger,
             refreshInterval: 3600,
             eventSink: { events.append($0) },
-            now: { clock.now }
+            proxyHosts: proxyHosts,
+            now: {
+                onClockRead()
+                return clock.now
+            }
         )
         owned = Owned(pac: pac, engine: engine)
         return engine
@@ -353,6 +358,94 @@ final class PACRouteRevalidationTests: XCTestCase {
         pac.set { $0.failing = false }
         try await assertRoutes(engine, [Self.a], "evaluated afresh once expired")
         XCTAssertEqual(pac.evaluations, 3)
+    }
+
+    /// The clock is read between the end of a failed re-evaluation and its report. A request that comes in there finds either the
+    /// evaluation or its retry time, never neither (#452).
+    func testARequestDuringTheEndOfAFailedReEvaluationStartsNoOther() async throws {
+        let clock = Clock()
+        let pac = FakePAC(clock: clock)
+        let events = RuntimeEventLog(capacity: 64)
+        let engineBox = NIOLockedValueBox<PACRoutingEngine?>(nil), requestsLeft = NIOLockedValueBox(0)
+        let engine = makeEngine(pac: pac, clock: clock, events: events, onClockRead: {
+            // The request reads the clock too: one at a time.
+            guard let engine = engineBox.withLockedValue({ box in defer { box = nil }; return box }) else { return }
+            defer { engineBox.withLockedValue { $0 = engine } }
+            let asks = requestsLeft.withLockedValue { left in
+                guard left > 0 else { return false }
+                left -= 1
+                return true
+            }
+            if asks {
+                _ = engine.decisionFuture(
+                    for: "https://outlook.example.com/EWS/Exchange.asmx", host: "outlook.example.com",
+                    on: MultiThreadedEventLoopGroup.singleton.next()
+                )
+            }
+        })
+        defer { engineBox.withLockedValue { $0 = nil } }
+        try await engine.refresh(force: true)
+        try await assertRoutes(engine, [Self.a])
+        clock.advance(2 * 60)
+        pac.set { $0.failing = true; $0.holdNext = true }
+        try await assertRoutes(engine, [Self.a])
+        try await awaitHold({ pac.heldEvaluations }, "the re-evaluation started")
+
+        engineBox.withLockedValue { $0 = engine }
+        requestsLeft.withLockedValue { $0 = 3 }
+        pac.release.signal()
+        try await awaitEvent("pac.revalidation_failed", in: events)
+        try await waitForIdle(engine)
+
+        XCTAssertEqual(pac.evaluations, 2, "the failed re-evaluation is not repeated within the minute")
+    }
+
+    /// The script ran and named no route, which replaces the old answer (decision 0008). Nothing failed, so nothing says so (#452).
+    func testAReEvaluationWithoutAUsableRouteReplacesTheAnswerAndIsNoFailure() async throws {
+        let clock = Clock()
+        let pac = FakePAC(clock: clock)
+        let events = RuntimeEventLog(capacity: 64)
+        let logs = RecordingLogSink()
+        let engine = makeEngine(pac: pac, clock: clock, events: events, logger: logs)
+        try await engine.refresh(force: true)
+        try await assertRoutes(engine, [Self.a])
+        clock.advance(2 * 60)
+        pac.set { $0.answer = "HTTPS secure.example:443" }
+        try await assertRoutes(engine, [Self.a], "served while it is checked")
+        try await waitForIdle(engine)
+
+        let decision = try await request(engine)
+        guard case .noUsableAnswer(.unsupported, _) = decision else { return XCTFail("\(decision)") }
+        XCTAssertEqual(pac.evaluations, 2)
+        XCTAssertTrue(named("pac.revalidation_failed", in: events).isEmpty)
+        XCTAssertEqual(named("pac.no_usable_route", in: events).count, 1)
+        XCTAssertFalse(logs.containsMessage("serving its previous answer"))
+    }
+
+    /// A re-evaluation starts with nobody waiting. A request that joins it once the old answer has expired is routed by its result,
+    /// so the proxy it names is recorded then, not at the next request (#452).
+    func testAJoinedReEvaluationRecordsItsProxyHost() async throws {
+        let clock = Clock()
+        let pac = FakePAC(clock: clock)
+        let hosts = PACProxyHosts()
+        let engine = makeEngine(pac: pac, clock: clock, events: RuntimeEventLog(capacity: 64), proxyHosts: hosts)
+        try await engine.refresh(force: true)
+        try await assertRoutes(engine, [Self.a])
+        clock.advance(PACRoutingEngine.routeCacheTTL - 1)
+        pac.set { $0.answer = "PROXY b.example:8080"; $0.holdNext = true }
+        try await assertRoutes(engine, [Self.a])
+        try await awaitHold({ pac.heldEvaluations }, "the re-evaluation started")
+        XCTAssertEqual(hosts.current, ["a.example"])
+
+        clock.advance(2)
+        let joined = engine.decisionFuture(
+            for: "https://outlook.example.com/EWS/Exchange.asmx", host: "outlook.example.com", on: MultiThreadedEventLoopGroup.singleton.next()
+        )
+        pac.release.signal()
+        let routes = try await joined.get().routes
+        XCTAssertEqual(routes, [Self.b])
+        XCTAssertEqual(pac.evaluations, 2, "it joined the running one")
+        XCTAssertEqual(hosts.current, ["a.example", "b.example"])
     }
 
     /// A background re-evaluation that fails after an invalidation dropped
