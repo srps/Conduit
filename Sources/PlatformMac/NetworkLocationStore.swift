@@ -60,9 +60,12 @@ package struct LocationServiceSettings: Equatable, Sendable {
 package struct NetworkLocationSnapshot: Equatable, Sendable {
     package var activeLocationID: String
     package var services: [LocationServiceSettings]
-    package init(activeLocationID: String, services: [LocationServiceSettings]) {
+    /// The service the Mac's traffic uses now; nil while there is none.
+    package var primaryServiceID: String?
+    package init(activeLocationID: String, services: [LocationServiceSettings], primaryServiceID: String? = nil) {
         self.activeLocationID = activeLocationID
         self.services = services
+        self.primaryServiceID = primaryServiceID
     }
 }
 
@@ -124,7 +127,9 @@ package final class SystemNetworkLocationStore: NetworkLocationStoring, @uncheck
                 ))
             }
         }
-        return NetworkLocationSnapshot(activeLocationID: activeID, services: services)
+        let global = SCDynamicStoreCopyValue(nil, PushedResolverReading.globalIPv4Key as CFString) as? [String: Any]
+        return NetworkLocationSnapshot(activeLocationID: activeID, services: services,
+                                       primaryServiceID: global?["PrimaryService"] as? String)
     }
 
     package func compareAndWrite(_ request: NetworkSettingsRequest) throws {

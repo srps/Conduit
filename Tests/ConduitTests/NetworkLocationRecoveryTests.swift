@@ -66,6 +66,22 @@ final class NetworkLocationRecoveryTests: XCTestCase {
         }
     }
 
+    /// The helper keeps four servers and a lookup asks three, so an unplugged service must not come before the one in use.
+    func testThePrimaryServicesManualServersComeFirst() throws {
+        try withRecovery { store, _, recovery, _ in
+            let unplugged = (1...4).map { "198.51.100.\($0)" }
+            store.edit {
+                $0.services.insert(.init(locationID: home, serviceID: "55555555-5555-5555-5555-555555555555", name: "Ethernet", enabled: true,
+                                         proxies: [:], dns: ["ServerAddresses": .list(unplugged)]), at: 0)
+                $0.primaryServiceID = homeService
+            }
+            XCTAssertEqual(recovery.manualDNSServers(), ["192.0.2.1"] + unplugged)
+            XCTAssertEqual(HelperDNSRelayStart(port: 5353, manualServers: recovery.manualDNSServers()).manualServers.first, "192.0.2.1")
+            store.edit { $0.primaryServiceID = nil }
+            XCTAssertEqual(recovery.manualDNSServers(), unplugged + ["192.0.2.1"], "with no network, every service in its order")
+        }
+    }
+
     /// A location that is not active still counts: switching to it later would point DNS at a relay that is gone.
     func testTheReleaseReadingFindsTheLoopbackResolverInEveryLocation() throws {
         try withRecovery { store, journal, recovery, _ in

@@ -88,7 +88,8 @@ The design is disproved if a lookup on port 53 hangs after the exit while the ne
 - The fallback is the VPN override's relay ([0049](0049-take-the-default-resolver-back-from-a-full-tunnel.md)) with one addition: it drops lookups for the reserved probe name (item 6).
 - [`DNSRelayRecordFile`](../../Sources/HelperSupport/DNSRelayRecord.swift) is the file of item 7, `dns-relay.json` beside the helper's caller pin. [`RootOwnedFile`](../../Sources/ConduitShared/RootOwnedFile.swift) reads and writes it, and refuses one that anyone but root could have changed. [`uninstall-helper.sh`](../../uninstall-helper.sh) removes it.
 - The file also holds the process ID and start time of the Conduit that started the relay, which item 7 does not list. A helper can restart while Conduit runs. Without them it would send lookups to the network although Conduit lives, against item 4. With them it goes back to Conduit.
-- In that case the helper also starts the VPN override's relay again. Conduit's health check finds port 53 answering and would no longer ask for it.
+- The manual servers of item 3 come from the active location. The primary service's are first, so the servers of an unplugged service cannot use up the four places. Conduit sends the list again after each network change. After a crash the list no longer changes, so a move from one service with manual servers to another can leave DNS down until Conduit starts.
+- When a helper restarts under a running Conduit, it also starts the VPN override's relay again. Conduit's health check finds port 53 answering and would no longer ask for it.
 
 Evidence:
 

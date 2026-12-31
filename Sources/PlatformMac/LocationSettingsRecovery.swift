@@ -126,13 +126,15 @@ package final class LocationSettingsRecovery: @unchecked Sendable {
     }
 
     /// The DNS servers set by hand on the active location's services, as they are without Conduit: from the record of a
-    /// service it wrote, or from the setting of one it has not.
+    /// service it wrote, or from the setting of one it has not. The primary service's come first: the helper keeps only a few,
+    /// and those of an unplugged service answer nothing.
     package func manualDNSServers() -> [String] {
         do {
             let snapshot = try store.snapshot()
             let records = journal.records(for: .systemDNS)
-            return try snapshot.services
-                .filter { $0.locationID == snapshot.activeLocationID && $0.enabled && $0.supportsDNS }
+            let active = snapshot.services.filter { $0.locationID == snapshot.activeLocationID && $0.enabled && $0.supportsDNS }
+            let isPrimary = { (service: LocationServiceSettings) in service.serviceID == snapshot.primaryServiceID }
+            return try (active.filter(isPrimary) + active.filter { !isPrimary($0) })
                 .flatMap { service -> [String] in
                     let record = records.first { $0.locationID == service.locationID && $0.serviceID == service.serviceID }
                     let own = try record.map { try unpack($0.priorValue) } ?? service.dns

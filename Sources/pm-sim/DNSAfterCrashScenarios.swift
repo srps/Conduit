@@ -211,7 +211,14 @@ enum DNSAfterCrashScenarios {
                 locationID: home, serviceID: "33333333-3333-3333-3333-333333333333", name: "Wi-Fi", enabled: true,
                 proxies: [:], dns: ["ServerAddresses": .list([manualServer])]
             )
-            let settings = FakeNetworkLocationStore(snapshot: .init(activeLocationID: home, services: [service]))
+            // Listed first, with as many servers as the helper keeps.
+            let unplugged = LocationServiceSettings(
+                locationID: home, serviceID: "44444444-4444-4444-4444-444444444444", name: "Ethernet", enabled: true,
+                proxies: [:], dns: ["ServerAddresses": .list((1...4).map { "203.0.113.20\($0)" })]
+            )
+            let settings = FakeNetworkLocationStore(snapshot: .init(
+                activeLocationID: home, services: [unplugged, service], primaryServiceID: service.serviceID
+            ))
             let journalFile = FileManager.default.temporaryDirectory.appendingPathComponent("pm-dns-after-crash-\(UUID().uuidString).json")
             defer {
                 do { try FileManager.default.removeItem(at: journalFile) } catch { fputs("journal kept at \(journalFile.path)\n", stderr) }
@@ -224,7 +231,7 @@ enum DNSAfterCrashScenarios {
                     locationRecovery: LocationSettingsRecovery(store: settings, journal: journal, emit: { _ in })
                 )
             }
-            func servers() throws -> NetworkSettingValue? { try settings.snapshot().services[0].dns["ServerAddresses"] }
+            func servers() throws -> NetworkSettingValue? { try settings.snapshot().services[1].dns["ServerAddresses"] }
 
             let owner = try Owner()
             rig.join("wired", servers: nil)
@@ -235,7 +242,7 @@ enum DNSAfterCrashScenarios {
             try launch().apply(forwarderPort: rig.conduit.port, logger: nil)
             await rig.conduit.stop()
             try rig.crash(owner)
-            check("after the crash the server set by hand answers", try await rig.bothAnswer(manualIP))
+            check("after the crash the server set by hand answers, not those of an unplugged service", try await rig.bothAnswer(manualIP))
 
             let next = try Owner()
             _ = rig.follow(next)
