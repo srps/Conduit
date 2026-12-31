@@ -2556,6 +2556,30 @@ final class DaemonRuntimeHostTests: XCTestCase {
         await host.stopRuntime()
     }
 
+    /// A VPN change asks for a pass at any moment, so also while the services are being put back.
+    @RuntimeActor func testAPassDuringASwitchOffNeverStopsTheRelay() async throws {
+        let (host, locations) = try await runDNSOnTheRelayWithRestoreRefused()
+        await host.deliveries.drain()
+        let (writing, writes) = AsyncStream<Void>.makeStream()
+        let gate = DispatchSemaphore(value: 0)
+        locations.beforeNextWrite {
+            writes.yield()
+            _ = gate.wait(timeout: .now() + 10)
+        }
+
+        let off = Task { try await harness.flip(PlatformIntegrationConfig(manageSystemDNS: false), on: host) }
+        for await _ in writing { break }
+        let pass = Task { await host.runDNSEntry(refresh: true) }
+        try await Task.sleep(for: .milliseconds(20))
+        gate.signal()
+        try await off.value
+        await pass.value
+        XCTAssertTrue(harness.machine.privilege.commands(matching: .stopDNSRelay).isEmpty, "Wi-Fi still asks 127.0.0.1")
+        XCTAssertTrue(harness.machine.dnsRelayRunning)
+        locations.refuseWrites(false)
+        await host.stopRuntime()
+    }
+
     /// The quit cannot keep the in-process forwarder, so it stops the relay with it whatever the restore came to.
     @RuntimeActor func testTheQuitStopsTheRelayEvenWhenTheRestoreFails() async throws {
         let (host, _) = try await runDNSOnTheRelayWithRestoreRefused()

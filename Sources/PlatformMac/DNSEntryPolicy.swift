@@ -5,6 +5,8 @@ import ProxyKernel
 /// What Conduit wants of the helper's DNS, as the last DNS Start, Stop or switch left it.
 package enum DNSServing: Hashable, Sendable {
     case off
+    /// A Stop or a switch-off is putting services back, and the relay answers them until it is done.
+    case ending
     case entry
     /// The relay alone, for services an older version left on 127.0.0.1 and a Stop could not put back (decisions 0053 and 0082).
     case relay
@@ -51,7 +53,7 @@ package enum DNSEntryPolicy {
     package static func ask(_ input: DNSEntryInputs) -> DNSEntryAsk? {
         guard let port = input.forwarderPort else { return nil }
         switch input.serving {
-        case .off: return nil
+        case .off, .ending: return nil
         case .relay: return .relay(port: port)
         case .entry: return .entry(port: port, tunnel: tunnel(input))
         }

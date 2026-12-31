@@ -18,7 +18,7 @@ extension RuntimeHost {
     /// 127.0.0.1 are put back first, while the relay still answers them. One that cannot be put back keeps the relay, when the forwarder
     /// `keepsServing` (0053). `stands` is checked before each step after a suspension: a newer owner of DNS asks for what it wants itself.
     func endSystemDNS(operation: String, keepsServing: Bool, stands: () -> Bool = { true }) async -> SystemDNSTeardownRestore {
-        setDNSServing(.off)
+        setDNSServing(.ending)
         let restoration = await restoreReplacedDNS()
         guard stands() else { return .notRestored }
         if keepsServing, case .remaining(let reason, let services) = restoration, services != 0 {
@@ -27,6 +27,7 @@ extension RuntimeHost {
             await runDNSEntry(refresh: true)
             return .relayKept
         }
+        setDNSServing(.off)
         let ended = await dnsEntry.stop(leftover: restoration != .nothingRecorded)
         if quit == nil {
             scheduleDNSEntryCheck() // Drops one a pass that ran beside the stop left.
