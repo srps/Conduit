@@ -133,7 +133,8 @@ final class RuntimeActorPlacementTests: XCTestCase {
         let name: String
         let platform: PlatformIntegrationConfig
         let dnsForwarderEnabled: Bool
-        let operation: PrivilegedOperation
+        /// Nil for the ask for the DNS entry, which is a query with a reply rather than an operation.
+        let operation: PrivilegedOperation?
         let trigger: Trigger
         let stop: ControlModule
         /// The tunnels the configuration names; a proxied one's resolver file is written by the tunnel start and removed by its Stop.
@@ -150,7 +151,7 @@ final class RuntimeActorPlacementTests: XCTestCase {
         HeldEffect(name: "system proxy apply", platform: PlatformIntegrationConfig(manageSystemProxy: true), dnsForwarderEnabled: false,
                    operation: .applySystemProxy, trigger: .start(.proxy), stop: .proxy),
         HeldEffect(name: "system DNS", platform: proxyAndDNS, dnsForwarderEnabled: true,
-                   operation: .setDNSServers, trigger: .start(.dns), stop: .dns),
+                   operation: nil, trigger: .start(.dns), stop: .dns),
         HeldEffect(name: "split-DNS entry file", platform: PlatformIntegrationConfig(manageSystemProxy: true, manageDNSResolvers: true),
                    dnsForwarderEnabled: false, operation: .applyDNS, trigger: .vpnConnected, stop: .proxy),
         HeldEffect(name: "tunnel resolver file", platform: PlatformIntegrationConfig(), dnsForwarderEnabled: false,
@@ -191,7 +192,7 @@ final class RuntimeActorPlacementTests: XCTestCase {
             let park = MainThreadPark()
             defer { park.release() }
             await park.park(limit: .seconds(60))
-            hold.arm(onQueueLabeled: ".platform-work", otherQueues: .recorded) { name, _ in name == effect.operation.rawValue }
+            hold.arm(onQueueLabeled: ".platform-work", otherQueues: .recorded) { name, _ in name == effect.operation?.rawValue ?? "serve-dns" }
             switch effect.trigger {
             case .start(let module):
                 let current = try await composed.control.readSnapshot(deadline: deadline())
@@ -218,8 +219,9 @@ final class RuntimeActorPlacementTests: XCTestCase {
             XCTAssertTrue(hold.isHolding, "\(effect.name): the Stop was admitted while it was held")
             hold.release()
             _ = try await settlement(of: stop, on: stream)
-            XCTAssertTrue(composed.harness.machine.privilege.commands.contains { $0.command == effect.operation },
-                          "\(effect.name): the held effect landed")
+            let privilege = composed.harness.machine.privilege
+            let landed = effect.operation.map { !privilege.commands(matching: $0).isEmpty } ?? !privilege.dnsEntryRequests.isEmpty
+            XCTAssertTrue(landed, "\(effect.name): the held effect landed")
             // The Stop admitted while a tunnel start's resolver write was held joins that start, then removes what it wrote.
             for tunnel in effect.tunnels where tunnel.proxied {
                 let host = tunnel.remoteHost

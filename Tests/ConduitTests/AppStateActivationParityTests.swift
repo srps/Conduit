@@ -1167,12 +1167,10 @@ final class RuntimeHostInteractiveRestartParityTests: XCTestCase {
     /// restore lands after it and gives the interfaces back the user's servers, the overtaken Start reports no started DNS and arms no health
     /// timer, and the saved intent is the Stop's disable.
     @RuntimeActor func testADNSStopWhileItsStartAppliesRestoresSystemDNSAndArmsNoHealthTimer() async throws {
-        let host = try await connect(platform: PlatformIntegrationConfig(manageSystemDNS: true)) { harness in
-            harness.machine.describe("Wi-Fi") { $0.dnsServers = ["192.0.2.53"] }
-        }
+        let host = try await connect(platform: PlatformIntegrationConfig(manageSystemDNS: true))
         let harness = try XCTUnwrap(self.harness)
-        // The relay start inside the system-DNS apply, after the capture and the forwarder's bind.
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.startDNSRelay.rawValue }
+        // The ask for the DNS entry, after the forwarder's bind.
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == "serve-dns" }
         let observed = try await snapshot().stamp.modules
         let modules = try XCTUnwrap(observed)
         let admittedStart = try await submit(.start(.dns, ifModuleRevision: modules.dns))
@@ -1191,12 +1189,12 @@ final class RuntimeHostInteractiveRestartParityTests: XCTestCase {
                            "an overtaken Start reports no started DNS: \(receipt.modules)")
         }
         XCTAssertFalse(harness.machine.dnsRelayRunning, "the Stop's restore landed after the Start's apply")
-        XCTAssertEqual(harness.machine.service("Wi-Fi").dnsServers, ["192.0.2.53"], "the interfaces have the user's servers back")
+        XCTAssertNil(harness.machine.dnsEntryStore.ownKey)
         XCTAssertNotEqual(host.orchestrator.snapshot.dnsRunState, .running)
-        XCTAssertNil(host.dnsHealthTimer, "the fenced Start armed no health timer")
+        XCTAssertNil(host.dnsEntryCheck, "the fenced Start scheduled no check")
         XCTAssertEqual(harness.savedDNSEnabled, false, "the saved intent is the Stop's disable")
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(host.dnsHealthTimer, "and nothing armed one after the Stop settled")
+        XCTAssertNil(host.dnsEntryCheck, "and nothing scheduled one after the Stop settled")
         XCTAssertFalse(harness.machine.dnsRelayRunning)
     }
 

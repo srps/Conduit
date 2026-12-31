@@ -513,7 +513,7 @@ FenceAtStop == TRUE
 Max(a, b) == IF a > b THEN a ELSE b
 
 \* RuntimeHostLifecycle.tearDown, its first turn: runtimeStarted = false. The DNS teardown
-\* follows (vpnDNSOverride.disarm, the system DNS restore on platformWork, orchestrator.stopDNS),
+\* follows (endSystemDNS, then orchestrator.stopDNS),
 \* and tunnels stop, each awaited, so the stop goes on in `HStopEnd`. In between the monitor
 \* still runs: its reports land with runtimeStarted false, and a helper retry may run.
 \* A Stop of the proxy alone (`whole` false), with DNS or tunnels staying up, keeps the monitor,

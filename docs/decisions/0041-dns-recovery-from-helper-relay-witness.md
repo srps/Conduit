@@ -87,20 +87,22 @@ crash that a reinstalled helper reports as anything but `refused`.
 
 ## Implementation evidence
 
+Since [0082](0082-one-temporary-dns-entry.md) Conduit writes no DNS servers, so a crash leaves none to restore. This recovery stays for servers that an older version replaced, now in [`ReplacedDNSSettings.swift`](../../Sources/PlatformMac/ReplacedDNSSettings.swift) with [`ReplacedDNSSettingsTests.swift`](../../Tests/ConduitTests/ReplacedDNSSettingsTests.swift). The relay that answers `dns-relay-status` is [`DNSFailoverRelay.swift`](../../Sources/ProxyKernel/Network/DNSFailoverRelay.swift). The rest of this section describes the code before 0082, and its links to removed files go to that code.
+
 The helper and contract side:
-[`UDPRelay.status`](../../Sources/ProxyKernel/Network/UDPRelay.swift),
+[`UDPRelay.status`](https://github.com/srps/Conduit/blob/9e1d9022/Sources/ProxyKernel/Network/UDPRelay.swift),
 [`HelperContract.swift`](../../Sources/ConduitShared/HelperContract.swift),
 [`HelperDaemon.swift`](../../Sources/ConduitHelper/HelperDaemon.swift) and
 `HelperToolPrivilegeClient.dnsRelayStatus` in
 [`HelperPrivilegeClient.swift`](../../Sources/PlatformMac/HelperPrivilegeClient.swift),
-with [`UDPRelayTests`](../../Tests/ConduitTests/UDPRelayTests.swift),
+with [`UDPRelayTests`](https://github.com/srps/Conduit/blob/9e1d9022/Tests/ConduitTests/UDPRelayTests.swift),
 [`HelperDNSRelayStatusTests`](../../Tests/ConduitTests/HelperDNSRelayStatusTests.swift)
 and [`pm-sim dns-relay-witness`](../../Sources/pm-sim/DNSRelayWitnessScenarios.swift).
 
 Launch recovery reads it in #270: `SurfaceOwnership` in
 [`LaunchRecovery.swift`](../../Sources/PlatformMac/LaunchRecovery.swift) and
 `SystemDNSManager.ownership` in
-[`SystemDNSManager.swift`](../../Sources/PlatformMac/SystemDNSManager.swift).
+[`SystemDNSManager.swift`](https://github.com/srps/Conduit/blob/9e1d9022/Sources/PlatformMac/SystemDNSManager.swift).
 A refused target is read again after half a second and must still refuse on
 the same port, because a live forwarder that rebinds its port reads refused
 for that moment; the writer lease (0017) would settle only same-root sessions,
@@ -117,7 +119,7 @@ tells a helper that predates the command from one that failed it. The ping's
 `features` decode strictly: a value that is not an array of strings breaks the
 frame, since only a foreign or broken helper sends one; unknown names in the
 array are dropped. Tests:
-[`SystemDNSManagerTests`](../../Tests/ConduitTests/SystemDNSManagerTests.swift)
+[`SystemDNSManagerTests`](https://github.com/srps/Conduit/blob/9e1d9022/Tests/ConduitTests/SystemDNSManagerTests.swift)
 `testLaunchRecoveryDecidesSystemDNSOwnershipFromTheRelayWitnessFirst` and
 `testAProbeDecisionNamesWhyTheWitnessDidNotDecide`,
 [`NetworkLocationRecoveryTests`](../../Tests/ConduitTests/NetworkLocationRecoveryTests.swift)

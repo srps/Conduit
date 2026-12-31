@@ -143,6 +143,8 @@ extension PushedResolverReading {
     package static let dnsKeyPattern = "State:/Network/Service/[^/]+/DNS"
     package static let ipv4KeyPattern = "State:/Network/Service/[^/]+/IPv4"
     package static let ipv6KeyPattern = "State:/Network/Service/[^/]+/IPv6"
+    /// Conduit's own entry (decision 0082), which is no VPN's and never read as one.
+    package static let dnsEntryKey = "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS"
     package static let globalIPv4Key = "State:/Network/Global/IPv4"
     /// The forwarder asks one per lookup; the rest serve when its circuit opens.
     package static let networkServerLimit = 4
@@ -164,7 +166,7 @@ extension PushedResolverReading {
     package static func parse(store: [String: Any]) -> PushedResolverReading {
         var reading = PushedResolverReading()
         // The helper's own key (decision 0049) names Conduit's relay; it is never a pushed resolver.
-        for serviceID in serviceIDs(in: store) where serviceID != HelperConstants.vpnDNSOverrideServiceID {
+        for serviceID in serviceIDs(in: store) where serviceID != HelperConstants.dnsEntryServiceID {
             let dns = store[servicePrefix + serviceID + "/DNS"] as? [String: Any] ?? [:]
             let addressing = ["IPv4", "IPv6"].compactMap { store[servicePrefix + serviceID + "/" + $0] as? [String: Any] }
             guard let interface = addressing.lazy.compactMap({ $0["InterfaceName"] as? String }).first else {
@@ -200,7 +202,7 @@ extension PushedResolverReading {
         var servers: [String] = []
         for case let server as String in listed
         where servers.count < networkServerLimit && IPAddressSyntax.isLiteral(server)
-            && !VPNDNSOverrideValidation.isLoopback(server) && !servers.contains(server) {
+            && !DNSEntryValidation.isLoopback(server) && !servers.contains(server) {
             servers.append(server)
         }
         return NetworkResolver(
@@ -297,7 +299,7 @@ extension PushedResolverReading {
         for server in strings("ServerAddresses", .invalidServer) {
             if !IPAddressSyntax.isLiteral(server) {
                 reject(.invalidServer, server)
-            } else if !VPNDNSOverrideValidation.isTunnelServer(server) {
+            } else if !DNSEntryValidation.isTunnelServer(server) {
                 selfReferential = true
                 reject(.selfReferential, server)
             } else if !servers.contains(server) {

@@ -164,9 +164,8 @@ enum NetworkTransitionScenarios {
     ///  * 20 identical updates after the first cause 0 resets, 0 PAC
     ///    refetches and 0 `network.path_changed`, and are reported as
     ///    coalesced `network.path_unchanged` events (counts 1, 2, 4, 8, 16)
-    ///  * each of those 20 still asks for the system DNS reconcile, which is
-    ///    what re-pins 127.0.0.1 after a VPN client rewrites service DNS with
-    ///    no material path change
+    ///  * each of those 20 still asks for the DNS entry again (decision 0082), as a VPN
+    ///    client can change the Mac's DNS with no material path change
     ///  * a Wi-Fi roam (same interface, new gateway) causes exactly 1 reset,
     ///    and its event names the field and carries the 20 it absorbed
     ///  * a system wake still resets, whatever the path did
@@ -211,7 +210,7 @@ enum NetworkTransitionScenarios {
                     acted += 1
                     await orchestrator.handleNetworkChange(change)
                 },
-                reconcileSystemDNS: { reconciles += 1 }
+                refreshDNSEntry: { reconciles += 1 }
             )
         }
 
@@ -273,7 +272,7 @@ enum NetworkTransitionScenarios {
             .init("DNS forwarder running, so resets are observable", dnsRunning),
             .init("20 identical updates: 0 resets, 0 PAC refetches",
                   churnActed == 0 && churnResets == 0 && churnPACRefetches == 0 && churnChanged.isEmpty && churnInvalidations == 0),
-            .init("20 identical updates: system DNS reconcile still asked for 20 times", churnReconciles == 20),
+            .init("20 identical updates: the DNS entry still asked for 20 times", churnReconciles == 20),
             .init("identical updates coalesced into path_unchanged",
                   unchangedCounts == ["count=1", "count=2", "count=4", "count=8", "count=16"]),
             .init("gateway change: 1 reset and a reconcile", roamActed && roamResets == 1 && reconciles == 1),

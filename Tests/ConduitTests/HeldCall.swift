@@ -257,16 +257,16 @@ final class HoldingPrivilegeClient: PrivilegeClient, @unchecked Sendable {
 
     private let base: any PrivilegeClient
     private let hold: HeldCall
-    private let vpnDNSOverrideClient: (any PrivilegeClient)?
 
-    init(base: any PrivilegeClient, hold: HeldCall, vpnDNSOverride: (any PrivilegeClient)? = nil) {
+    init(base: any PrivilegeClient, hold: HeldCall) {
         self.base = base
         self.hold = hold
-        self.vpnDNSOverrideClient = vpnDNSOverride
     }
 
-    func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply {
-        try vpnDNSOverrideClient?.vpnDNSOverride(request) ?? .unsupported
+    /// Offered to the hold as `("serve-dns", [port, service, servers…])`.
+    func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        hold.pass("serve-dns", [String(port)] + (tunnel.map { [$0.service] + $0.servers } ?? []))
+        return try base.serveDNS(port: port, tunnel: tunnel)
     }
 
     func execute(_ operation: PrivilegedOperation, values: [String]) throws {

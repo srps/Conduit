@@ -38,7 +38,7 @@ final class HelperRefusalHoldTests: XCTestCase {
             assertRefused { try hold.execute(.removeDNS, values: [domain]) }
         }
         assertRefused { _ = try hold.dnsRelayStatus() }
-        assertRefused { _ = try hold.vpnDNSOverride(.status) }
+        assertRefused { _ = try hold.serveDNS(port: 5_353, tunnel: nil) }
         XCTAssertEqual(base.commands.count, 1, "only the first remove-dns reached the helper")
         XCTAssertTrue(hold.isHolding)
         XCTAssertEqual(eventNames, ["auth.privilege_helper_refusal_held"])
@@ -74,14 +74,14 @@ final class HelperRefusalHoldTests: XCTestCase {
         let hold = makeHold()
         hold.observe(.callerNotAccepted(message: pinMessage))
         XCTAssertFalse(hold.isHolding, "only a refused command starts a hold")
-        assertRefused { try hold.execute(.setDNSServers, values: ["Wi-Fi", "127.0.0.1"]) }
+        assertRefused { try hold.execute(.startDNSRelay, values: ["5353"]) }
         XCTAssertTrue(hold.isHolding)
 
         base.refusingCaller = nil
         advance(HelperRefusalHold.recheckInterval)
-        try hold.execute(.setDNSServers, values: ["Wi-Fi", "127.0.0.1"])
+        try hold.execute(.startDNSRelay, values: ["5353"])
         XCTAssertFalse(hold.isHolding)
-        XCTAssertEqual(events.withLockedValue { $0.map(\.detail) }, ["command=set-dns-servers recheck_seconds=60", "trigger=answer"])
+        XCTAssertEqual(events.withLockedValue { $0.map(\.detail) }, ["command=start-dns-relay recheck_seconds=60", "trigger=answer"])
     }
 
     /// Refusing this user, not this build, ends with a console switch, not a reinstall.
@@ -89,7 +89,7 @@ final class HelperRefusalHoldTests: XCTestCase {
         base.refusingCaller = "peer is not the console user"
         let hold = makeHold()
         for _ in 0..<3 {
-            XCTAssertThrowsError(try hold.execute(.setDNSServers, values: ["Wi-Fi", "127.0.0.1"]))
+            XCTAssertThrowsError(try hold.execute(.startDNSRelay, values: ["5353"]))
         }
         hold.observe(.unauthorized)
         XCTAssertEqual(base.commands.count, 3)
@@ -108,7 +108,7 @@ final class HelperRefusalHoldTests: XCTestCase {
         base.atLoginwindow = true
         let hold = makeHold()
         for _ in 0..<3 {
-            XCTAssertThrowsError(try hold.execute(.setDNSServers, values: ["Wi-Fi", "127.0.0.1"]))
+            XCTAssertThrowsError(try hold.execute(.startDNSRelay, values: ["5353"]))
         }
         hold.observe(.waitingForConsoleUser)
         XCTAssertEqual(base.commands.count, 3, "every call asks: nobody at the console is a moment, not a verdict")

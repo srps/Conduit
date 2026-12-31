@@ -55,10 +55,12 @@ The option defaults to on and has no Settings control yet (#290), so only a hand
 
 ## Implementation evidence
 
+Since [0082](0082-one-temporary-dns-entry.md) the reading feeds the request for the DNS entry in [`RuntimeHostDNSEntry.swift`](../../Sources/ConduitRuntime/RuntimeHostDNSEntry.swift), tested in [`RuntimeHostDNSEntryTests.swift`](../../Tests/ConduitTests/RuntimeHostDNSEntryTests.swift). Links below to removed files go to the code before 0082.
+
 - [`LiveSplitDNSDetection.swift`](../../Sources/PlatformMac/LiveSplitDNSDetection.swift): `follow(_:)`, the one newest reading, `followedReading` for 0049, and `take()` returning the network with the policy's output.
 - [`RuntimeHostSplitDNSDetection.swift`](../../Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift): `reconcileSplitDNSDetection` runs the observer with the forwarder and sets following from the option; the store events' wording.
-- [`RuntimeHostVPNDNSOverride.swift`](../../Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift): the override reads `followedReading`.
-- Tests: [`RuntimeHostSplitDNSTests.swift`](../../Tests/ConduitTests/RuntimeHostSplitDNSTests.swift), [`RuntimeHostVPNDNSOverrideTests.swift`](../../Tests/ConduitTests/RuntimeHostVPNDNSOverrideTests.swift).
+- [`RuntimeHostVPNDNSOverride.swift`](https://github.com/srps/Conduit/blob/9e1d9022/Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift): the override reads `followedReading`.
+- Tests: [`RuntimeHostSplitDNSTests.swift`](../../Tests/ConduitTests/RuntimeHostSplitDNSTests.swift), [`RuntimeHostVPNDNSOverrideTests.swift`](https://github.com/srps/Conduit/blob/9e1d9022/Tests/ConduitTests/RuntimeHostVPNDNSOverrideTests.swift).
 - Scenarios: the `following:` variants in [`NetworkResolverScenarios.swift`](../../Sources/pm-sim/NetworkResolverScenarios.swift) and [`TrustedNetworkScenarios.swift`](../../Sources/pm-sim/TrustedNetworkScenarios.swift).
 - A reading on request (#387): `requestReconcile` in [`PushedResolverMonitor.swift`](../../Sources/PlatformMac/PushedResolverMonitor.swift), called from [`RuntimeHostWake.swift`](../../Sources/ConduitRuntime/RuntimeHostWake.swift) and `RuntimeHost.settleNetworkPath`. `PushedResolverMonitorTests` cover a request that reads an unnotified network change, a burst sharing one queued read and a request while stopped; `RuntimeHostSplitDNSTests.testATrustedMatchOnOneNetworkIsDroppedAfterWakingOnAnotherWithNoStoreNotification` and `testASettledPathChangeReadsTheNetworkAndMatchesItAfresh` cover the host, the first shown to fail with the wake's request removed. pm-sim `dns-trusted-network-refresh-on-wake` runs the real monitor over a store that never notifies in the actual host, and fails with the wake's request removed.
 

@@ -502,7 +502,7 @@ final class DNSForwarderHealthTests: XCTestCase {
         let elapsed = clock.now - started
 
         XCTAssertEqual(reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip, "198.51.100.7", "the fallback answers")
-        XCTAssertLessThan(elapsed, .seconds(UDPRelay.staleTimeoutSeconds), "inside the relay window")
+        XCTAssertLessThan(elapsed, .seconds(DNSFailoverRelay.queryLifetimeSeconds), "inside the relay window")
         XCTAssertEqual(servers.map(\.queryCount), [1, 1, 0, 0, 0, 0], "two 2 s attempts fit the 5 s budget; a third would not")
         XCTAssertEqual(
             events(named: "dns.split_dns_doh_fallback").map(\.detail),
@@ -550,7 +550,7 @@ final class DNSForwarderHealthTests: XCTestCase {
         let budget = Double(tuning.internalStageBudget.nanoseconds) / 1e9
         let attempt = Double(tuning.internalDomainTimeout.nanoseconds) / 1e9
         XCTAssertGreaterThanOrEqual(budget, 2 * attempt, "a silent first server still leaves room for a second")
-        XCTAssertLessThan(budget + DoHSessionFactory.requestTimeout, UDPRelay.staleTimeoutSeconds)
+        XCTAssertLessThan(budget + DoHSessionFactory.requestTimeout, DNSFailoverRelay.queryLifetimeSeconds)
     }
 
     // MARK: - Fixtures

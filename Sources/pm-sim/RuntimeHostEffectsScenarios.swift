@@ -769,12 +769,8 @@ enum RuntimeHostEffectsScenario {
                 return items.helper == .installed && !items.helperReadBusy
             }())
             let held = systemDNSRelease(try await settleThroughClient(clients.control, .checkSystemDNSRelease))
-            check("while DNS runs on the relay a release check names what the helper still serves", held.map {
-                $0.settingsRead && $0.recordsKept.rawValue > 0 && $0.loopbackServices.rawValue > 0
-            } ?? false)
-            let wifiDNS = try machine.run("/usr/sbin/networksetup", ["-getdnsservers", "Wi-Fi"]).standardOutput
-            check("the release check restores nothing",
-                  machine.dnsRelayRunning && wifiDNS.trimmingCharacters(in: .whitespacesAndNewlines) == "127.0.0.1")
+            check("while DNS runs through the entry a release check finds no setting to put back", held?.isReleased == true)
+            check("the release check stops nothing", machine.dnsRelayRunning && machine.dnsEntryStore.ownKey != nil)
             let credentials = try await settleThroughClient(clients.control, .credentialsChanged)
             check("a credentials notice through the framed client completes", {
                 guard case .completed(let completion)? = credentials else { return false }
@@ -1278,10 +1274,10 @@ enum RuntimeHostEffectsScenario {
     }
 
     /// System wake through the actual host, the twin of `AppState.handleSystemWake`, over the run's fakes and its own wake fake. The host
-    /// observes wake from open; a wake while stopped runs only the kernel's wake path; a wake while the forwarder runs re-pins the interface
-    /// a simulated VPN client rewrote; one whose re-pin fails is the host's DNS error and event until a later wake lands it (#398); a
-    /// module Stop keeps observing; the quit ends observation in its admission, and a wake already in
-    /// flight then does nothing. The kernel's wake path is read back from the owned events file after a confirmed flush.
+    /// observes wake from open; a wake while stopped runs only the kernel's wake path; a wake while the forwarder runs asks the helper for
+    /// the DNS entry again; an ask that fails is the host's DNS error and event until a later wake lands it (#398); a module Stop keeps
+    /// observing; the quit ends observation in its admission, and a wake already in flight then does nothing. The kernel's wake path is
+    /// read back from the owned events file after a confirmed flush.
     @RuntimeActor
     private static func exerciseWake(
         session: StateRootSession,
@@ -1321,9 +1317,7 @@ enum RuntimeHostEffectsScenario {
             check("the wake host opened over the saved configuration", false)
             return Shutdown(quiesced: true, assertions: assertions, notes: notes, pinnedHost: nil)
         }
-        func dnsServers() throws -> String {
-            try machine.run("/usr/sbin/networksetup", ["-getdnsservers", "Wi-Fi"]).standardOutput
-        }
+        func asks() -> Int { machine.privilege.dnsEntryRequests.count }
         func kernelWakes() throws -> Int {
             try recordedEvents(in: environment.eventsFile).dropFirst(earlier)
                 .filter { $0.event == "dns.transports_reset" && $0.detail == "source=system_wake" }.count
@@ -1339,36 +1333,32 @@ enum RuntimeHostEffectsScenario {
         do {
             check("the host observes wake from open", wake.isObserving && wake.startCount == 1)
 
-            let writesBefore = machine.privilege.commands(matching: .setDNSServers).count
+            let before = asks()
             wake.emitWake()
             check("a wake while stopped settles and flushes", await settledAndFlushed())
             check("a wake while stopped runs the kernel's wake path", try kernelWakes() == 1)
-            check("a wake while stopped writes no DNS", machine.privilege.commands(matching: .setDNSServers).count == writesBefore)
+            check("a wake while stopped asks the helper for nothing", asks() == before)
 
             try await host.startRuntime()
-            check("the start pins the interface to the forwarder", try dnsServers() == "127.0.0.1")
-            // A VPN client re-asserts its own resolvers over sleep, through the machine's own DNS write.
-            try machine.execute(.setDNSServers, values: ["Wi-Fi", "10.9.9.9"])
+            check("the start publishes the DNS entry", machine.dnsEntryStore.ownKey != nil && machine.dnsRelayRunning)
+            let started = asks()
             wake.emitWake()
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while try dnsServers() != "127.0.0.1", ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            check("a wake while the forwarder runs re-pins the rewritten interface", try dnsServers() == "127.0.0.1")
+            while asks() == started, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+            check("a wake while the forwarder runs asks for it again", asks() == started + 1)
 
-            try machine.execute(.setDNSServers, values: ["Wi-Fi", "10.9.9.9"])
             let clients = try host.makeInMemoryControlClient(
                 limits: try controlProfile(), clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
             )
-            machine.privilege.failing = [.setDNSServers]
+            machine.privilege.failsDNSEntry = true
             wake.emitWake()
-            check("a wake whose re-pin fails shows as the DNS error", try await dnsError(readBy: clients.control, becomes: true))
+            check("a wake whose ask fails shows as the DNS error", try await dnsError(readBy: clients.control, becomes: true))
             _ = await host.flushEvents()
-            check("the failed re-pin is recorded with its reason", try notApplied(in: environment.eventsFile, after: earlier) == 1)
-            machine.privilege.failing = []
+            check("the failed ask is recorded with its reason", try entryFailures(in: environment.eventsFile, after: earlier) == 1)
+            machine.privilege.failsDNSEntry = false
             wake.emitWake()
-            check("the next wake's repair clears the DNS error", try await dnsError(readBy: clients.control, becomes: false))
-            check("and re-pins the interface", try dnsServers() == "127.0.0.1")
+            check("the next wake clears the DNS error", try await dnsError(readBy: clients.control, becomes: false))
+            check("and the entry is there", machine.dnsEntryStore.ownKey != nil)
 
             await host.stopRuntime()
             check("a Stop that leaves every module down keeps observing wake", wake.isObserving && wake.stopCount == 0)
@@ -1376,14 +1366,14 @@ enum RuntimeHostEffectsScenario {
             let inFlight = wake.pendingWake()
             await host.shutdown()
             check("the quit ends wake observation once", !wake.isObserving && wake.stopCount == 1)
-            let writesAtQuit = machine.privilege.commands(matching: .setDNSServers).count
+            let atQuit = asks()
             inFlight?()
             wake.emitWake()
             quiesced = await settledAndFlushed()
             check("the wake host settles and its observability flush is confirmed", quiesced)
             check("the kernel's wake path ran once while stopped and three times while running, and not after the quit",
                   try kernelWakes() == 4)
-            check("a wake in flight at the quit writes no DNS", machine.privilege.commands(matching: .setDNSServers).count == writesAtQuit)
+            check("a wake in flight at the quit asks for nothing", asks() == atQuit)
         } catch {
             check("the wake exercise completed without error", false)
             // The error path joins the host's work before anything is released: quit, settle, then flush, then judge.
@@ -1407,17 +1397,14 @@ enum RuntimeHostEffectsScenario {
         return false
     }
 
-    /// The failed system DNS writes the host recorded after its first `earlier` records.
-    private static func notApplied(in file: URL, after earlier: Int) throws -> Int {
-        try recordedEvents(in: file).dropFirst(earlier).filter {
-            $0.event == "platform.surface_not_applied" && $0.detail?.hasPrefix("surface=system_dns reason=failed error=") == true
-        }.count
+    /// The failed asks for the DNS entry the host recorded after its first `earlier` records.
+    private static func entryFailures(in file: URL, after earlier: Int) throws -> Int {
+        try recordedEvents(in: file).dropFirst(earlier).filter { $0.event == "dns.entry_failed" }.count
     }
 
-    /// First, a wake whose repair the location store refuses is the host's DNS error and event until a later wake lands it (#398). Then a
-    /// DNS Stop whose restore the location store refuses, through the actual host over a location store. The service is still on
-    /// 127.0.0.1, so the relay and the forwarder keep serving it, the host says why, and the record stays. A DNS Start then takes the
-    /// forwarder's run back, so the health probe's failed reading restarts the relay. The next Stop restores the service and stops both.
+    /// A Mac that a version before 0082 left on 127.0.0.1, whose location store refuses the restore, through the actual host. DNS works
+    /// through the entry. A DNS Stop cannot give the service its servers back, so the relay and the forwarder keep serving it, the host
+    /// says why, and the record stays. A DNS Start then publishes the entry again. The next Stop restores the service and stops both.
     @RuntimeActor
     private static func exerciseDNSStopKeepsServing(
         session: StateRootSession,
@@ -1442,8 +1429,6 @@ enum RuntimeHostEffectsScenario {
         config.localPACEnabled = false
         config.pacRoutingEnabled = false
         config.upstreams = [fakes.upstream.proxy]
-        let probe = FakeDNSProbe(answering: [53])
-        let wake = FakeSystemWakeObserver()
         let files = HeldStateFileWrite()
         let host: RuntimeHost
         let earlier: Int
@@ -1451,14 +1436,16 @@ enum RuntimeHostEffectsScenario {
             earlier = try recordedEvents(in: environment.eventsFile).count
             try ProxyConfigPersistence.save(config, in: environment)
             try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: true), in: environment)
+            try LocationSettingsRecovery(store: locations, journal: PlatformStateJournal(fileURL: environment.platformStateFile), emit: { _ in })
+                .apply(kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])], config: config)
+            locations.refuseWrites(true)
             host = try await RuntimeHost.open(
                 stateSession: session,
                 logger: DiscardingLogSink(),
                 startupAllowsMissing: false,
                 startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                 terminalExit: {},
-                effects: effects(fakes, home: home, wake: wake, locations: locations, dnsProbe: probe.liveness(onPort:), stateFiles: files),
-                dnsHealthProbeInterval: .milliseconds(20)
+                effects: effects(fakes, home: home, locations: locations, dnsProbe: FakeDNSProbe(answering: [53]).liveness(onPort:), stateFiles: files)
             )
         } catch {
             notes.append("kept-serving host did not open: \(error.localizedDescription)")
@@ -1475,32 +1462,12 @@ enum RuntimeHostEffectsScenario {
             return try recordedEvents(in: environment.eventsFile).dropFirst(earlier)
                 .filter { $0.event == "platform.dns_restore_kept_serving" }.compactMap(\.detail)
         }
-        func probeRestartedTheRelay() async throws -> Bool {
-            _ = await host.flushEvents()
-            return try recordedEvents(in: environment.eventsFile).dropFirst(earlier).contains {
-                ($0.event == "dns.pipeline_unresponsive" || $0.event == "dns.relay_restarted") && $0.detail == "source=health_timer"
-            }
-        }
 
         var quiesced = false
         do {
             _ = try await host.startDNS()
-            check("DNS runs on the relay for the location's service",
-                  serviceDNS() == .list(["127.0.0.1"]) && fakes.machine.dnsRelayRunning && host.status().dnsRunState == "running")
-            let clients = try host.makeInMemoryControlClient(
-                limits: try controlProfile(), clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
-            )
-            locations.edit { $0.services[0].dns["ServerAddresses"] = own }
-            locations.refuseWrites(true)
-            wake.emitWake()
-            check("a wake whose repair the location store refuses shows as the DNS error", try await dnsError(readBy: clients.control, becomes: true))
-            _ = await host.flushEvents()
-            check("the refused repair is recorded with its reason", try notApplied(in: environment.eventsFile, after: earlier) == 1)
-            locations.refuseWrites(false)
-            wake.emitWake()
-            check("the next wake's repair clears the DNS error and lands",
-                  try await dnsError(readBy: clients.control, becomes: false) && serviceDNS() == .list(["127.0.0.1"]))
-            locations.refuseWrites(true)
+            check("DNS runs through the entry while the service still waits for its own servers",
+                  serviceDNS() == .list(["127.0.0.1"]) && fakes.machine.dnsEntryStore.ownKey != nil && host.status().dnsRunState == "running")
             // Two facade Stops join one physical restore. Only the newer admission may save the result (#463).
             let writes = files.writes
             let restore = HeldPlatformWrite()
@@ -1521,8 +1488,8 @@ enum RuntimeHostEffectsScenario {
                   overlapped && !restore.timedOut && older.keptServing == [.dns] && older.dnsSave == .owed && files.writes == writes)
             check("a Stop whose restore is refused leaves DNS serving the service on 127.0.0.1",
                   refused.keptServing == [.dns] && !refused.stopped.contains(.dns) && serviceDNS() == .list(["127.0.0.1"]))
-            check("the relay and the forwarder stay up together",
-                  fakes.machine.dnsRelayRunning && host.status().dnsRunState == "running")
+            check("the relay and the forwarder stay up together, without the entry",
+                  fakes.machine.dnsRelayRunning && fakes.machine.dnsEntryStore.ownKey == nil && host.status().dnsRunState == "running")
             let kept = try await keptEvents()
             check("the host says it kept them serving and why",
                   kept.count == 1 && kept.first?.hasPrefix("operation=stop loopback_services=1 reason=") == true)
@@ -1530,14 +1497,7 @@ enum RuntimeHostEffectsScenario {
             check("the kept Stop leaves DNS enabled in the saved settings, so a relaunch serves DNS again",
                   refused.dnsSave == .saved && (try? ProxyConfigPersistence.load(in: environment, allowMissing: false))?.dnsForwarderEnabled == true)
             _ = try await host.startDNS()
-            probe.setAnswering([])
-            var restarted = false
-            for _ in 0..<200 where !restarted {
-                try await Task.sleep(for: .milliseconds(25))
-                restarted = try await probeRestartedTheRelay()
-            }
-            check("a DNS Start over the kept forwarder takes its run back, so a failed probe restarts the relay", restarted)
-            probe.setAnswering([53])
+            check("a DNS Start over the kept forwarder publishes the entry again", fakes.machine.dnsEntryStore.ownKey != nil)
             locations.refuseWrites(false)
             let retried = await host.stopDNS()
             check("the next Stop restores the service and stops both",
@@ -1627,13 +1587,11 @@ enum RuntimeHostEffectsScenario {
         do {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             var reported = try await withheld()
-            while reported.count < 2, ContinuousClock.now < deadline {
+            while reported.isEmpty, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
                 reported = try await withheld()
             }
-            check("the first location report withholds both declined restores with an event", reported == [
-                "surface=proxies reason=launch_recovery_declined", "surface=dns reason=launch_recovery_declined",
-            ])
+            check("the first location report withholds the declined proxy restore with an event", reported == ["surface=proxies reason=launch_recovery_declined"])
             check("the declined settings stay as the crashed run left them", try locations.snapshot() == crashed)
             let nextLaunchJournal = PlatformStateJournal(fileURL: environment.platformStateFile)
             check("the declined records stay for the user or a later launch",

@@ -584,89 +584,83 @@ final class AppStateHarnessTests: XCTestCase {
         }
     }
 
-    private func leaveACrashedRunsDNS(_ harness: AppStateHarness) {
-        harness.journal.recordPrior(surface: .systemDNS, scope: "Wi-Fi", value: ["servers": "192.0.2.1"])
-        harness.journal.markApplied(surface: .systemDNS)
-        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["127.0.0.1"] }
-        harness.dnsProbe = FakeDNSProbe(timingOut: [53])
+    /// What a crash of a version before decision 0082 left: the active location's Wi-Fi on 127.0.0.1, behind a relay that answers slowly.
+    private func leaveACrashedRunsDNS(_ harness: AppStateHarness) throws -> FakeNetworkLocationStore {
+        try leaveACrashedRunsLocationSettingsBehindASlowListener(harness, kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])])
     }
 
-    func testADeclinedSystemDNSRecoveryIsShownUntilAStartRepointsTheRelay() async throws {
+    private func homeServers(_ locations: FakeNetworkLocationStore) -> NetworkSettingValue? {
+        homeService(locations)?.dns["ServerAddresses"]
+    }
+
+    func testADeclinedSystemDNSRecoveryIsShownUntilADNSStartPutsTheServersBack() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         let state = await harness.ready()
         await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
-        XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"], "a timed-out probe restores nothing")
+        XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]), "a timed-out probe restores nothing")
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
-        XCTAssertTrue(harness.machine.privilege.commands(matching: .startDNSRelay).isEmpty)
+        XCTAssertEqual(harness.machine.privilege.dnsEntryRequests, [])
 
         state.startDNSAfterDeclinedRecovery()
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
-        let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
-        XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"])
-
-        state.toggleDNS()
-        await harness.settle("DNS stops") { state.runtime.dnsRunState == .stopped }
-        await harness.settle("the Stop restores and releases the record") {
-            self.wifi.dnsServers == ["192.0.2.1"] && !harness.journal.hasRecords(for: .systemDNS)
-        }
+        XCTAssertEqual(homeServers(locations), .list(["192.0.2.1"]))
+        XCTAssertFalse(harness.journal.hasRecords(for: .systemDNS))
+        XCTAssertNotNil(harness.machine.dnsEntryStore.ownKey, "and DNS goes through Conduit")
     }
 
     func testRestoringAfterADeclinedSystemDNSRecoveryPutsTheRecordedServersBack() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         let state = await harness.ready()
         await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
 
         state.restoreSystemDNSByStoppingDNS()
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
-        XCTAssertEqual(wifi.dnsServers, ["192.0.2.1"], "the recorded servers are back")
+        XCTAssertEqual(homeServers(locations), .list(["192.0.2.1"]), "the recorded servers are back")
         XCTAssertFalse(harness.journal.hasRecords(for: .systemDNS))
         XCTAssertFalse(harness.machine.dnsRelayRunning, "the relay is stopped")
         XCTAssertEqual(state.runtime.dnsRunState, .stopped, "nothing was started")
     }
 
-    /// A Start whose relay fails runs DNS on the old relay, so the decline stays and the notice offers only the restore: a second Start
-    /// would have nothing to do.
-    func testADeclinedRecoveryWhoseRelayStartFailedOffersOnlyTheRestore() async throws {
+    /// A Start whose ask of the helper fails says nothing of what holds, so the decline stays and the notice offers only the restore: a
+    /// second Start would have nothing to do.
+    func testADeclinedRecoveryWhoseEntryFailedOffersOnlyTheRestore() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         let state = await harness.ready()
         await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
         XCTAssertTrue(state.mayStartDNSAfterDeclinedRecovery)
 
-        harness.machine.privilege.failing = [.startDNSRelay]
+        harness.machine.privilege.failsDNSEntry = true
         state.startDNSAfterDeclinedRecovery()
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        XCTAssertTrue(state.runtime.systemDNSRecoveryDeclined, "the relay still forwards to the crashed run")
+        XCTAssertTrue(state.runtime.systemDNSRecoveryDeclined)
         XCTAssertFalse(state.mayStartDNSAfterDeclinedRecovery, "Start DNS is not offered while DNS runs")
 
-        harness.machine.privilege.failing = []
         state.restoreSystemDNSByStoppingDNS()
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
-        XCTAssertEqual(wifi.dnsServers, ["192.0.2.1"])
+        XCTAssertEqual(homeServers(locations), .list(["192.0.2.1"]))
     }
 
     /// Management saved off before the crash's teardown: DNS starts without touching system DNS, so the decline stays, and turning
-    /// management on writes system DNS and clears it.
+    /// management on puts the servers back and clears it.
     func testTurningSystemDNSManagementOnClearsADeclinedRecovery() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: false))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         let state = await harness.ready()
         await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
 
         state.startDNSAfterDeclinedRecovery()
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        XCTAssertTrue(state.runtime.systemDNSRecoveryDeclined, "an unmanaged Start writes no system DNS")
+        XCTAssertTrue(state.runtime.systemDNSRecoveryDeclined, "an unmanaged Start puts nothing back")
 
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: true), in: harness.environment)
         state.reloadConfigurationFromDisk()
         await state.reloadTask?.value
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
-        let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
+        XCTAssertEqual(homeServers(locations), .list(["192.0.2.1"]))
     }
 
     private func leaveACrashedRunsRelay(_ harness: AppStateHarness, target: DNSRelayTargetVerdict) {
@@ -682,10 +676,10 @@ final class AppStateHarnessTests: XCTestCase {
 
     func testACrashedRunsSystemDNSIsRestoredAtLaunchWhenTheHelperFindsItsRelayTargetRefused() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         leaveACrashedRunsRelay(harness, target: .refused)
         let state = await harness.ready()
-        await harness.settle("the crashed run's servers are back") { self.wifi.dnsServers == ["192.0.2.1"] }
+        await harness.settle("the crashed run's servers are back") { self.homeServers(locations) == .list(["192.0.2.1"]) }
         await harness.settle("launch recovery decided") { self.launchRecoveryEvent(harness, surface: .systemDNS) != nil }
 
         XCTAssertFalse(harness.journal.hasRecords(for: .systemDNS))
@@ -695,31 +689,16 @@ final class AppStateHarnessTests: XCTestCase {
                        launchRecoveryEvent(harness, surface: .systemDNS) ?? "no event")
     }
 
-    func testALocationScopedCrashIsRestoredAtLaunchWhenTheHelperFindsItsRelayTargetRefused() async throws {
-        let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        let locations = try leaveACrashedRunsLocationSettingsBehindASlowListener(harness, kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])])
-        leaveACrashedRunsRelay(harness, target: .refused)
-        let state = await harness.ready()
-        await harness.settle("the crashed run's servers are back") {
-            self.homeService(locations)?.dns["ServerAddresses"] == .list(["192.0.2.1"])
-        }
-        await harness.settle("launch recovery decided") { self.launchRecoveryEvent(harness, surface: .systemDNS) != nil }
-
-        XCTAssertFalse(harness.journal.hasRecords(for: .systemDNS))
-        XCTAssertFalse(harness.machine.dnsRelayRunning, "the orphaned relay is stopped")
-        XCTAssertFalse(state.runtime.systemDNSRecoveryDeclined)
-    }
-
     func testARefusalThatTheSecondReadingContradictsDeclinesAsALiveListener() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         leaveACrashedRunsRelay(harness, target: .refused)
         let machine = harness.machine
         harness.relayRecheckPause = { _ in machine.relayTarget = .answered }
         let state = await harness.ready()
         await harness.settle("launch recovery decided") { self.launchRecoveryEvent(harness, surface: .systemDNS) != nil }
 
-        XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"], "a session still serves it")
+        XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]), "a session still serves it")
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
         XCTAssertTrue(harness.machine.dnsRelayRunning)
         XCTAssertFalse(state.runtime.systemDNSRecoveryDeclined, "a live listener needs nothing from the user")
@@ -729,12 +708,12 @@ final class AppStateHarnessTests: XCTestCase {
 
     func testARelayTargetThatAnswersDeclinesAsALiveListener() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         leaveACrashedRunsRelay(harness, target: .answered)
         let state = await harness.ready()
         await harness.settle("launch recovery decided") { self.launchRecoveryEvent(harness, surface: .systemDNS) != nil }
 
-        XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"])
+        XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]))
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
         XCTAssertFalse(state.runtime.systemDNSRecoveryDeclined)
         XCTAssertEqual(launchRecoveryEvent(harness, surface: .systemDNS)?.contains("reason=live_listener evidence=relay_target_answered"), true)
@@ -743,7 +722,7 @@ final class AppStateHarnessTests: XCTestCase {
     func testWithoutAWitnessASilentRelayKeepsTheNotice() async throws {
         for (failure, witness) in [(nil, "no_status"), (PrivilegeClientError.timedOut("busy") as Error?, "helper_unavailable")] {
             let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-            leaveACrashedRunsDNS(harness)
+            let locations = try leaveACrashedRunsDNS(harness)
             harness.machine.leaveRelayRunning(targetPort: 53_531)
             harness.machine.relayStatusFailure = failure
             let state = await harness.ready()
@@ -752,7 +731,7 @@ final class AppStateHarnessTests: XCTestCase {
                 state.runtime.systemDNSRecoveryDeclined && self.launchRecoveryEvent(harness, surface: .systemDNS) != nil
             }
 
-            XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"])
+            XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]))
             XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
             XCTAssertEqual(launchRecoveryEvent(harness, surface: .systemDNS)?.contains("reason=probe_inconclusive witness=\(witness)"), true,
                            launchRecoveryEvent(harness, surface: .systemDNS) ?? "no event")
@@ -761,7 +740,7 @@ final class AppStateHarnessTests: XCTestCase {
 
     func testASilentRelayTargetKeepsTheNotice() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        leaveACrashedRunsDNS(harness)
+        let locations = try leaveACrashedRunsDNS(harness)
         leaveACrashedRunsRelay(harness, target: .silent)
         let state = await harness.ready()
         // The notice can show before its event is in the log.
@@ -801,7 +780,8 @@ final class AppStateHarnessTests: XCTestCase {
         let locations = try leaveACrashedRunsLocationSettingsBehindASlowListener(harness, kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])])
         let state = await harness.ready()
         await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
-        await settleTheFirstLocationReconcile(harness, kind: .dns)
+        harness.locationObserver.emit(NetworkLocationFixture.home)
+        try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertEqual(homeService(locations)?.dns["ServerAddresses"], .list(["127.0.0.1"]), "a timed-out probe restores nothing")
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
@@ -813,32 +793,16 @@ final class AppStateHarnessTests: XCTestCase {
         XCTAssertFalse(harness.journal.hasRecords(for: .systemDNS))
     }
 
-    func testALocationReconcileThatRepointsTheRelayClearsADeclinedSystemDNSRecovery() async throws {
-        let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        let locations = try leaveACrashedRunsLocationSettingsBehindASlowListener(harness, kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])])
-        let state = await harness.ready()
-        await harness.settle("the decline is shown") { state.runtime.systemDNSRecoveryDeclined }
-        harness.machine.privilege.failing = [.startDNSRelay]
-        state.startDNSAfterDeclinedRecovery()
-        await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        XCTAssertTrue(state.runtime.systemDNSRecoveryDeclined, "the relay still forwards to the crashed run")
-
-        harness.machine.privilege.failing = []
-        locations.edit { $0.activeLocationID = NetworkLocationFixture.office }
-        harness.locationObserver.emit(NetworkLocationFixture.office)
-        await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
-        let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
-    }
-
     func testTheFirstLocationReportKeepsSystemDNSThatALiveListenerServes() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
-        let locations = try leaveACrashedRunsLocationSettingsBehindASlowListener(harness, kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])])
+        let locations = try leaveACrashedRunsDNS(harness)
         harness.dnsProbe = FakeDNSProbe(answering: [53])
         let state = await harness.ready()
-        await settleTheFirstLocationReconcile(harness, kind: .dns)
+        await harness.settle("launch recovery decided") { self.launchRecoveryEvent(harness, surface: .systemDNS) != nil }
+        harness.locationObserver.emit(NetworkLocationFixture.home)
+        try await Task.sleep(for: .milliseconds(100))
 
-        XCTAssertEqual(homeService(locations)?.dns["ServerAddresses"], .list(["127.0.0.1"]), "another session serves it")
+        XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]), "another session serves it")
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
         XCTAssertFalse(state.runtime.systemDNSRecoveryDeclined, "a live listener needs nothing from the user")
     }
@@ -1457,16 +1421,23 @@ final class AppStateHarnessTests: XCTestCase {
         XCTAssertEqual(state.lastErrorMessage, FakeHelperLifecycle.Refused().localizedDescription)
     }
 
-    /// DNS managed through the helper's relay, on the home location's Wi-Fi.
+    /// DNS managed on an install from before decision 0082, whose restore is refused, so the home location's Wi-Fi still uses the relay.
     private func runManagedSystemDNS() async throws -> (AppState, FakeNetworkLocationStore) {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
         let locations = NetworkLocationFixture.store()
         harness.locationStore = locations
+        try NetworkLocationFixture.replaceDNSAsBefore0082(in: locations, environment: harness.environment)
+        locations.refuseWrites(true)
         let state = await harness.ready()
         state.toggleDNS()
-        await harness.settle("DNS runs on the relay") {
-            state.runtime.dnsRunState == .running && self.homeService(locations)?.dns["ServerAddresses"] == .list(["127.0.0.1"])
+        await harness.settle("DNS runs through the entry") {
+            state.runtime.dnsRunState == .running && harness.machine.dnsEntryStore.ownKey != nil
         }
+        // The start tries to put the servers back once the entry is up. A caller that allows writes must not let that try land.
+        await harness.settle("the restore was refused") {
+            self.harness.hostEventsText.components(separatedBy: "dns.entry_published").dropFirst().last?.contains("platform.location_failed") == true
+        }
+        XCTAssertEqual(homeServers(locations), .list(["127.0.0.1"]))
         return (state, locations)
     }
 
@@ -1474,6 +1445,7 @@ final class AppStateHarnessTests: XCTestCase {
     /// DNS Settings sends, before the helper is removed.
     func testHelperUninstallRestoresSystemDNSBeforeRemovingTheHelper() async throws {
         let (state, locations) = try await runManagedSystemDNS()
+        locations.refuseWrites(false)
         let journal = harness.journal
         let witness = UninstallWitness()
         harness.helper.observeUninstall = {
@@ -1499,7 +1471,6 @@ final class AppStateHarnessTests: XCTestCase {
     /// what is left, and the host's event names the location and service.
     func testHelperUninstallIsRefusedWhileAServiceStillUsesTheRelay() async throws {
         let (state, locations) = try await runManagedSystemDNS()
-        locations.refuseWrites(true)
 
         state.uninstallHelper()
         await harness.settle("the uninstall was refused") { state.eventLog.events.contains { $0.event == "helper.uninstall_refused" } }
@@ -1524,8 +1495,7 @@ final class AppStateHarnessTests: XCTestCase {
 
     /// A DNS Stop whose restore fails leaves DNS running for the service still on 127.0.0.1, and says so.
     func testADNSStopWhoseRestoreFailsShowsDNSStillRunning() async throws {
-        let (state, locations) = try await runManagedSystemDNS()
-        locations.refuseWrites(true)
+        let (state, _) = try await runManagedSystemDNS()
 
         state.toggleDNS()
         await harness.settle("the Stop was reported") { state.lastErrorMessage == AppState.dnsKeptServingMessage }
@@ -1587,7 +1557,7 @@ final class AppStateHarnessTests: XCTestCase {
     /// The refusal tells the user how much the event log names, and how a resolver of their own on 127.0.0.1 gets the helper removed.
     func testTheRefusalSaysWhatTheLogNamesAndHowToRemoveTheHelperAnyway() throws {
         let release = ControlSystemDNSRelease(
-            settingsRead: true, recordsKept: try ControlCount(0), loopbackServices: try ControlCount(17), appliesSystemDNS: false
+            settingsRead: true, recordsKept: try ControlCount(0), loopbackServices: try ControlCount(17)
         )
         let message = AppState.helperUninstallRefusedMessage(release)
         XCTAssertTrue(message.contains("names up to \(ControlSystemDNSRelease.maximumNamedServices) of those services"), message)
@@ -1596,110 +1566,31 @@ final class AppStateHarnessTests: XCTestCase {
         XCTAssertTrue(message.contains("sudo ./uninstall-helper.sh --force"), message)
     }
 
-    /// While the removal waits, for the password prompt in production, nothing the app sends points a service back at the relay the
-    /// helper serves: a Start that may bring DNS up, a reload and a Settings save are refused.
-    func testNothingTheAppSendsDuringTheRemovalPointsAServiceAtTheRelay() async throws {
-        let harness = try makeHarness()
-        let locations = NetworkLocationFixture.store()
-        harness.locationStore = locations
-        let state = await harness.ready()
-        state.toggleDNS()
-        await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        let removal = HeldRemoval()
-        let witness = UninstallWitness()
-        harness.helper.observeUninstall = {
-            removal.hold()
-            var dns: NetworkSettingValue?
-            locations.edit { dns = $0.services.first { $0.locationID == NetworkLocationFixture.home }?.dns["ServerAddresses"] }
-            witness.record(dns: dns, records: false)
-        }
-
-        state.uninstallHelper()
-        await harness.settle("the removal is out") { removal.isHeld }
-        state.platformConfig.manageSystemDNS = true
-        state.saveConfig()
-        state.toggleProxy()
-        state.reloadConfigurationFromDisk()
-        func fenced(_ detail: String) -> Bool {
-            state.eventLog.events.contains { $0.event == "helper.uninstall_fenced" && $0.detail == detail }
-        }
-        await harness.settle("each writer was held") {
-            fenced("command=apply reason=settings_save outcome=refused") && fenced("command=start reason=dns_companion outcome=refused")
-                && fenced("command=reload reason=reload outcome=refused")
-        }
-        XCTAssertEqual(state.lastErrorMessage, AppState.helperUninstallFencedMessage)
-        removal.release()
-        await harness.settle("the helper was removed") { state.eventLog.events.contains { $0.event == "helper.uninstalled" } }
-
-        XCTAssertEqual(witness.seen?.dns, .list(["192.0.2.1"]), "no service pointed at the relay when the helper went")
-        XCTAssertEqual(try harness.savedPlatform.manageSystemDNS, false, "the refused save was not saved")
-        XCTAssertTrue(state.platformConfig.manageSystemDNS, "it stays in the editor")
-    }
-
-    /// A reload already out when Uninstall Helper is clicked is joined before the last check: one that adopts Manage system DNS from disk
-    /// points the service at the relay, and the uninstall then restores it before the helper goes.
-    func testUninstallJoinsAReloadStartedBeforeTheClick() async throws {
-        let harness = try makeHarness()
-        let held = HeldStateFileRead()
-        harness.stateFiles = held
-        let locations = NetworkLocationFixture.store()
-        harness.locationStore = locations
-        let state = await harness.ready()
-        state.toggleDNS()
-        await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: true), in: harness.environment)
-        let witness = UninstallWitness()
-        harness.helper.observeUninstall = {
-            var dns: NetworkSettingValue?
-            locations.edit { dns = $0.services.first { $0.locationID == NetworkLocationFixture.home }?.dns["ServerAddresses"] }
-            witness.record(dns: dns, records: false)
-        }
-
-        held.hold.arm(onQueueLabeled: ".configuration-store") { name, _ in name == "read" }
-        state.reloadConfigurationFromDisk()
-        await held.hold.waitUntilReached()
-        state.uninstallHelper()
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(harness.helper.uninstalls, 0, "the uninstall waits for the reload")
-        held.hold.release()
-        await harness.settle("the uninstall ended") {
-            state.eventLog.events.contains { $0.event == "helper.uninstalled" || $0.event == "helper.uninstall_refused" }
-        }
-        await state.reloadTask?.value
-
-        XCTAssertEqual(harness.helper.uninstalls, 1)
-        XCTAssertEqual(witness.seen?.dns, .list(["192.0.2.1"]), "no service pointed at the relay when the helper went")
-        XCTAssertEqual(homeService(locations)?.dns["ServerAddresses"], .list(["192.0.2.1"]), "nor after it")
-    }
-
-    /// A service that becomes eligible while the removal waits for the password is not pointed at the relay: with Manage system DNS on,
-    /// the uninstall stops DNS before its last check, so no notification finds a forwarder to apply.
-    func testAServiceThatBecomesEligibleDuringTheRemovalIsNotPointedAtTheRelay() async throws {
+    /// With nothing in the network settings, the entry goes with the helper: DNS keeps running, macOS asks its own servers, and the status
+    /// says what is missing.
+    func testHelperUninstallUnderTheEntryRemovesTheHelperAndSaysSystemDNSIsNotApplied() async throws {
         let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
         let locations = NetworkLocationFixture.store()
-        locations.edit { $0.services[0].enabled = false }
         harness.locationStore = locations
         let state = await harness.ready()
         state.toggleDNS()
-        await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
-        XCTAssertEqual(homeService(locations)?.dns["ServerAddresses"], .list(["192.0.2.1"]), "no service was eligible")
-        let removal = HeldRemoval()
-        harness.helper.observeUninstall = { removal.hold() }
+        await harness.settle("the entry is up") { harness.machine.dnsEntryStore.ownKey != nil }
+        let machine = harness.machine
+        harness.helper.observeUninstall = {
+            machine.stopHelper()
+            machine.privilege.dnsEntryReply = .helperMissing
+        }
 
         state.uninstallHelper()
-        await harness.settle("the removal is out") { removal.isHeld }
-        locations.edit { $0.services[0].enabled = true }
-        harness.locationObserver.emit(NetworkLocationFixture.home)
-        try await Task.sleep(for: .milliseconds(200))
-        removal.release()
         await harness.settle("the helper was removed") { state.eventLog.events.contains { $0.event == "helper.uninstalled" } }
-
-        XCTAssertEqual(homeService(locations)?.dns["ServerAddresses"], .list(["192.0.2.1"]), "the newly eligible service keeps its own DNS")
+        XCTAssertFalse(state.eventLog.events.contains { $0.event == "helper.uninstall_restoring_dns" })
+        XCTAssertNil(harness.machine.dnsEntryStore.ownKey)
+        XCTAssertEqual(state.runtime.dnsRunState, .running)
+        XCTAssertEqual(homeServers(locations), .list(["192.0.2.1"]))
     }
 
-    /// A Settings save while Uninstall Helper runs is refused with a message that it can be saved once the uninstall ends. The draft
-    /// stays in the editor, and saving it then succeeds.
-    func testASettingsSaveDuringTheUninstallIsRefusedAndSavesOnceItEnds() async throws {
+    /// Nothing the app sends points a service at the helper's relay, so a Settings save while Uninstall Helper runs is saved.
+    func testASettingsSaveDuringTheUninstallIsSaved() async throws {
         let harness = try makeHarness()
         let state = await harness.ready()
         let removal = HeldRemoval()
@@ -1709,19 +1600,9 @@ final class AppStateHarnessTests: XCTestCase {
         await harness.settle("the removal is out") { removal.isHeld }
         state.config.profileName = "Edited"
         state.saveConfig()
-        await harness.settle("the save was refused") {
-            state.eventLog.events.contains {
-                $0.event == "helper.uninstall_fenced" && $0.detail == "command=apply reason=settings_save outcome=refused"
-            }
-        }
-        XCTAssertTrue(state.lastErrorMessage?.contains("save them again once Uninstall Helper ends") ?? false, state.lastErrorMessage ?? "")
+        await harness.settle("the save landed") { (try? harness.savedConfig.profileName) == "Edited" }
         removal.release()
         await harness.settle("the helper was removed") { state.eventLog.events.contains { $0.event == "helper.uninstalled" } }
-        XCTAssertEqual(state.config.profileName, "Edited", "the draft stays in the editor")
-        XCTAssertNotEqual(try harness.savedConfig.profileName, "Edited")
-
-        state.saveConfig()
-        await harness.settle("the save after the uninstall landed") { (try? harness.savedConfig.profileName) == "Edited" }
     }
 
     /// A busy reading keeps the held verdict and asks for one more read; a conclusive one ends the re-read.
@@ -1942,7 +1823,6 @@ final class AppStateHarnessTests: XCTestCase {
         let pinMessage = HelperCallerRefusal.notPinned(identifier: "io.github.srps.Conduit").message
         harness.helper.status = .callerNotAccepted(message: pinMessage)
         harness.machine.privilege.refusingCaller = pinMessage
-        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["192.0.2.1"] }
         let state = await harness.ready()
         await harness.settle("the refusal is the helper's status") { state.helperStatus == .callerNotAccepted(message: "") }
         XCTAssertEqual(HelperStatusPresentation.label(for: state.helperStatus), "Installed for a different build")
@@ -1952,14 +1832,12 @@ final class AppStateHarnessTests: XCTestCase {
         state.toggleDNS()
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
         await harness.settle("DNS says system DNS was not applied") {
-            state.runtime.dnsError == SurfaceNotApplied.helperRefused.systemDNSError
+            state.runtime.dnsError == "System DNS not applied: the helper refuses this build. Reinstall it in Settings."
         }
-        XCTAssertEqual(wifi.dnsServers, ["192.0.2.1"], "system DNS was never pointed at the relay")
-        XCTAssertEqual(harness.machine.privilege.commands.map(\.command), [.startDNSRelay],
-                       "the first refused command holds the refusal; nothing after it asks the helper")
+        XCTAssertEqual(harness.machine.privilege.dnsEntryRequests.count, 1, "the first refusal is held; nothing after it asks the helper")
+        XCTAssertEqual(harness.machine.privilege.commands.count, 0)
         await harness.settle("the host reported why") {
-            self.harness.hostEventsText.contains("platform.surface_not_applied")
-                && self.harness.hostEventsText.contains("surface=system_dns reason=helper_refused")
+            self.harness.hostEventsText.contains("dns.entry_failed")
                 && self.harness.hostEventsText.contains("auth.privilege_helper_refusal_held")
         }
 
@@ -1969,11 +1847,7 @@ final class AppStateHarnessTests: XCTestCase {
         await harness.settle("the reinstall's status read released the hold") {
             self.harness.hostEventsText.contains("auth.privilege_helper_refusal_released")
         }
-        state.toggleDNS()
-        await harness.settle("DNS stops") { state.runtime.dnsRunState == .stopped }
-        state.toggleDNS()
-        await harness.settle("DNS runs again") { state.runtime.dnsRunState == .running }
-        await harness.settle("system DNS points at the relay") { self.wifi.dnsServers == ["127.0.0.1"] }
+        await harness.settle("the entry comes without a restart") { self.harness.machine.dnsEntryStore.ownKey != nil }
         await harness.settle("the DNS error cleared") { state.runtime.dnsError == nil }
     }
 

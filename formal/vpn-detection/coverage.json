@@ -24,31 +24,29 @@
     "Sources/ConduitRuntime/RuntimeHostWake.swift": ["startWakeObserver", "repairAfterWake"]
   },
   "override": {
-    "Sources/HelperSupport/VPNDNSOverridePublisher.swift": "*",
-    "Sources/HelperSupport/VPNDNSOverrideExpiry.swift": "*",
-    "Sources/ConduitShared/VPNDNSOverrideValidation.swift": "*",
+    "Sources/HelperSupport/DNSEntryPublisher.swift": "*",
+    "Sources/HelperSupport/DNSEntryExpiry.swift": "*",
+    "Sources/ConduitShared/DNSEntryValidation.swift": "*",
+    "Sources/ConduitShared/DNSEntryReason.swift": "*",
     "Sources/HelperSupport/VPNDNSOverrideLegacyCheck.swift": "*",
     "Sources/ConduitHelper/HelperDaemon.swift": [
-      "processRequest", "armVPNDNSOverride", "followOwner", "startDNSRelay", "startFailoverRelay", "stopDNSRelay",
-      "restartDeadFailoverHalves", "run"
+      "processRequest", "serveDNS", "followOwner", "startDNSRelay", "stopDNSRelay", "run"
     ],
     "Sources/ConduitHelper/HelperEventLoop.swift": "*",
-    "Sources/ConduitHelper/VPNDNSOverrideAdapters.swift": "*",
+    "Sources/ConduitHelper/DNSEntryAdapters.swift": "*",
     "Sources/ProxyKernel/Network/DNSFailoverRelay.swift": "*",
-    "Sources/PlatformMac/VPNResolverOverridePolicy.swift": "*",
-    "Sources/PlatformMac/VPNResolverOverrideController.swift": "*",
+    "Sources/PlatformMac/DNSEntryPolicy.swift": "*",
+    "Sources/PlatformMac/DNSEntryController.swift": "*",
     "Sources/PlatformMac/ResolverOrder.swift": "*",
     "Sources/PlatformMac/PushedResolver.swift": "*",
     "Sources/PlatformMac/PushedResolverMonitor.swift": "*",
-    "Sources/ConduitRuntime/RuntimeHostVPNDNSOverride.swift": "*",
+    "Sources/ConduitRuntime/RuntimeHostDNSEntry.swift": "*",
     "Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift": [
       "applyPendingSplitDNSDetection", "networkReadLanded", "reconcileSplitDNSDetection"
     ],
-    "Sources/ConduitRuntime/RuntimeHost.swift": [
-      "handleDNSHealthResult", "startDNSHealthTimer", "stopDNSHealthTimer", "applyConfigChange"
-    ],
+    "Sources/ConduitRuntime/RuntimeHost.swift": ["applyConfigChange"],
     "Sources/ConduitRuntime/RuntimeHostLifecycle.swift": ["startDNSModule", "tearDownDNS"],
     "Sources/ProxyKernel/Proxy/ProxyOrchestrator.swift": ["applyConfigChange", "restartDNS"],
-    "Sources/PlatformMac/SystemDNSManager.swift": ["clear", "performRestore", "relayKept", "startRelay", "stopRelay"]
+    "Sources/PlatformMac/ReplacedDNSSettings.swift": "*"
   }
 }

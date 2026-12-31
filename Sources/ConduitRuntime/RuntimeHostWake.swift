@@ -3,8 +3,8 @@ import NIOConcurrencyHelpers
 import PlatformMac
 
 /// The repairs a system wake asks for: the trusted-network hold (decision 0061), the system proxy reconcile (guarded by its switch
-/// and a running proxy), the kernel's wake path (PAC refresh and connectivity probe), and the system DNS reconcile (guarded by its
-/// switch and a running forwarder).
+/// and a running proxy), the kernel's wake path (PAC refresh and connectivity probe), and a new request for the DNS entry
+/// (guarded by what DNS serves).
 enum SystemWakeRepair {
     case networkTrust
     case systemProxy
@@ -61,7 +61,7 @@ extension RuntimeHost {
         case .kernel:
             withholdNetworkTrustOwedByWake()
             await orchestrator.handleSystemWake()
-        case .systemDNS: await reconcileSystemDNSIfRunning()
+        case .systemDNS: await runDNSEntry(refresh: true)
         }
     }
 

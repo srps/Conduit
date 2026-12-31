@@ -99,7 +99,7 @@ package final class RuntimeHost {
     /// The stale-listener probe the system proxy manager asks; the effects supply it, so no manager reaches the real port by default.
     private let loopbackPortProbe: @Sendable (Int) -> LoopbackLiveness
     /// Whether a resolver answers on a local port, from `effects`, so launch recovery never waits on the real port 53 under test.
-    private let dnsProbe: @Sendable (Int) -> LoopbackLiveness
+    let dnsProbe: @Sendable (Int) -> LoopbackLiveness
     private let relayRecheckPause: @Sendable (TimeInterval) -> Void
     private let homeDirectory: URL
     private let resolverDirectory: String
@@ -148,14 +148,13 @@ package final class RuntimeHost {
         journal: platformStateJournal,
         eventSink: { [eventLog = orchestrator.eventLog] event in eventLog.append(event) }
     )
-    lazy var systemDNSManager = SystemDNSManager(
+    lazy var replacedDNS = ReplacedDNSSettings(
+        settings: locationRecovery,
         privilegeClient: auditedPrivilegeClient,
         journal: platformStateJournal,
         legacySnapshotFile: environment.legacySavedDNSFile,
-        commandRunner: commandRunner,
         resolverLiveness: dnsProbe,
         relayRecheckPause: relayRecheckPause,
-        locationRecovery: locationRecovery,
         configProvider: orchestrator.configSnapshotProvider
     )
     private let networkLocationStoreFactory: @Sendable (any PrivilegeClient) -> (any NetworkLocationStoring)?
@@ -236,29 +235,19 @@ package final class RuntimeHost {
     /// Stop's clear lands after the apply of a Start it overtook. The
     /// orchestrator's TCP relay commands run here too (`init`).
     let platformWork: PlatformWork
-    private var dnsRelayRestartInFlight = false
-    private var dnsReconcileInFlight = false
-    private var dnsReconcileWanted = false
     let vpnStatusMonitor: VPNStatusObserving
     private let vpnFlapWindowBox: NIOLockedValueBox<RuntimeVPNFlapWindowConfig>
-    /// Internal for the host's tests: whether the health probe runs beside the DNS module it watches.
-    private(set) var dnsHealthTimer: DispatchSourceTimer?
-    /// The DNS lane operation the armed timer reads for. `adoptDNSHealthTimer` moves it to a later operation that left the forwarder
-    /// running.
-    private var dnsHealthTimerRun: NIOLockedValueBox<LifecycleLane.Token>?
-    /// Advanced whenever the timer is armed or stopped, so a reading or a restart names the timer that asked for it.
-    private var dnsHealthTimerGeneration: UInt64 = 0
-    private let dnsHealthProbeInterval: Duration
-    /// The health timer's one observation: the relay restart for the run that armed it found the pipeline still unresponsive. Control
-    /// snapshots project it as the DNS error while the kernel runs the forwarder and reports no error of its own (`snapshot()`).
-    private(set) var dnsRelayUnresponsive = false {
-        didSet { if dnsRelayUnresponsive != oldValue { onControlStateChange?() } }
+    /// What DNS asks of the helper, set by a DNS Start, Stop or switch (`RuntimeHostDNSEntry.swift`).
+    var dnsServing = DNSServing.off {
+        didSet { if dnsServing != oldValue { onControlStateChange?() } }
     }
-    /// Why the last write of system DNS for the running forwarder did not land; `nil` once one did. Projected as the DNS error while
-    /// management is on and the forwarder runs, so the app never reads system DNS as on when it was never applied.
-    private(set) var systemDNSNotApplied: SurfaceNotApplied? {
-        didSet { if systemDNSNotApplied != oldValue { onControlStateChange?() } }
-    }
+    let dnsEntryCheckInterval: Duration
+    /// The one pending look at the entry, while DNS asks for something.
+    var dnsEntryCheck: Task<Void, Never>?
+    /// Whether this DNS run has yet to put back the DNS servers an older version replaced.
+    var replacedDNSDue = false
+    /// After an attempt with something to put back: whether services still use the relay.
+    var replacedDNSOnRelay: Bool?
     private(set) var declinedLaunchRecovery: [PlatformSurface: LaunchRecoveryOutcome] = [:] {
         didSet {
             if systemDNSRecoveryDeclined != Self.isUndecided(oldValue[.systemDNS]) { onControlStateChange?() }
@@ -334,13 +323,16 @@ package final class RuntimeHost {
     let networkReadsLanded = NIOLockedValueBox<UInt64>(0)
     /// One delivery to the owner for a burst of ended reads while a hold waits.
     let networkReadLandings = CoalescedObserverDelivery()
-    let vpnDNSOverride: VPNResolverOverrideController
-    var vpnDNSOverrideHeldSet: LiveSplitDNSDetection.DetectedSet?
+    let dnsEntry: DNSEntryController
+    var dnsEntryHeldSet: LiveSplitDNSDetection.DetectedSet?
     /// The hold mark a reading satisfied while a set was held for the 0049 pass; the hold opens when that set is applied.
     var networkTrustOpensWithHeldSet: UInt64?
-    var vpnDNSOverrideRunning = false
-    var vpnDNSOverrideWanted = false
-    var vpnDNSOverridePoll = false
+    var dnsEntryRunning = false
+    var dnsEntryWanted = false
+    var dnsEntryRefresh = false
+    /// The entry's comings and goings in the store: one hop to the owner at a time.
+    private let dnsEntrySightings = CoalescedObserverDelivery()
+    private let dnsEntryLastSeen = NIOLockedValueBox(false)
     /// A failed entry-file write or removal, retried once the helper is
     /// seen available (#165).
     var splitDNSRepair = SplitDNSEntryFileRepair()
@@ -408,7 +400,7 @@ package final class RuntimeHost {
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
-        dnsHealthProbeInterval: Duration = .seconds(30),
+        dnsEntryCheckInterval: Duration = .seconds(30),
         storeWait: Duration = .seconds(5)
     ) async throws -> RuntimeHost {
         let store = ConfigurationStore(
@@ -445,7 +437,7 @@ package final class RuntimeHost {
             splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
             networkPathSettle: networkPathSettle,
             dnsForwarderTuning: dnsForwarderTuning,
-            dnsHealthProbeInterval: dnsHealthProbeInterval
+            dnsEntryCheckInterval: dnsEntryCheckInterval
         )
         host.emitConfigurationEvents(opened.events)
         return host
@@ -480,7 +472,7 @@ package final class RuntimeHost {
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
-        dnsHealthProbeInterval: Duration = .seconds(30)
+        dnsEntryCheckInterval: Duration = .seconds(30)
     ) {
         self.incarnation = incarnation
         self.startedAt = startedAt
@@ -489,7 +481,7 @@ package final class RuntimeHost {
         self.relayRecheckPause = effects.relayRecheckPause
         self.environmentDriftInterval = environmentDriftInterval
         self.memoryCheckSchedule = memoryCheck
-        self.dnsHealthProbeInterval = dnsHealthProbeInterval
+        self.dnsEntryCheckInterval = dnsEntryCheckInterval
         self.reapplyRetrySchedule = reapplyRetrySchedule
         self.networkPathObserver = effects.networkPath
         self.pushedResolverObserver = effects.pushedResolvers
@@ -564,13 +556,16 @@ package final class RuntimeHost {
         // DNS module's slot orders the relay's, and the tunnel lifecycle the resolver's, so their place in the queue only delays them.
         let platformWork = PlatformWork(label: "io.github.srps.Conduit.daemon.platform-work")
         self.platformWork = platformWork
-        self.vpnDNSOverride = VPNResolverOverrideController(
+        let entryChange = NIOLockedValueBox<(@RuntimeActor @Sendable () -> Void)?>(nil)
+        self.dnsEntry = DNSEntryController(
             client: auditedPrivilegeClient, work: platformWork,
-            resolverOrder: ScutilResolverOrder(run: effects.commandRunner)
-        ) { [logger] event, level in
-            diagnosticsEventLog.append(event)
-            logger.log(level, "VPN DNS override: \(event.event) \(event.detail ?? "")", category: .system)
-        }
+            resolverOrder: ScutilResolverOrder(run: effects.commandRunner),
+            emit: { [logger] event, level in
+                diagnosticsEventLog.append(event)
+                logger.log(level, "System DNS: \(event.event) \(event.detail ?? "")", category: .system)
+            },
+            onChange: { entryChange.withLockedValue { $0 }?() }
+        )
         let tunnelResolverManager = TunnelResolverManager(
             privilegeClient: auditedPrivilegeClient,
             logger: logger,
@@ -691,6 +686,11 @@ package final class RuntimeHost {
             guard networkTrustHoldMark.withLockedValue({ $0 }) != nil else { return }
             networkReadLandings.deliver(using: deliveries) { self?.networkReadLanded() }
         }
+        self.pushedResolverObserver.setOnEntry { [weak self, deliveries, dnsEntrySightings, dnsEntryLastSeen] present in
+            dnsEntryLastSeen.withLockedValue { $0 = present }
+            dnsEntrySightings.deliver(using: deliveries) { await self?.dnsEntrySeen(dnsEntryLastSeen.withLockedValue { $0 }) }
+        }
+        entryChange.withLockedValue { $0 = { [weak self] in self?.onControlStateChange?() } }
         self.pushedResolverObserver.setOnEvent { [diagnosticsEventLog, logger] event, level in
             diagnosticsEventLog.append(event)
             logger.log(level, "Network DNS: \(event.event) \(event.detail ?? "")", category: .network)
@@ -708,7 +708,7 @@ package final class RuntimeHost {
         // `recoverWithoutConfiguration` instead, which skips only the
         // resolver-file ownership inference, so the scan here always has a
         // config.
-        let dnsRecovery = systemDNSManager
+        let dnsRecovery = replacedDNS
         let proxyRecovery = systemConduit
         let resolverRecovery = dnsManager
         let legacyResolvers = LaunchRecovery.LegacyResolverInput(
@@ -778,7 +778,7 @@ package final class RuntimeHost {
     /// `performReload`. Every other path that touches a surface is
     /// reachable only after one of those has run: the reconciler's passes
     /// are queued by `performReload` alone, the network and VPN
-    /// monitors and the DNS health timer are started by `startRuntime` (or
+    /// monitors and the DNS entry's check are started by `startRuntime` (or
     /// by a reload's `.applySystemDNS`), after its join. The VPN handler in
     /// particular must not join: two transitions suspended on the join could
     /// resume out of order, and `SplitDNSVPNGate` acts on the latest one.
@@ -800,24 +800,6 @@ package final class RuntimeHost {
 
     func surfaceWritten(_ surface: PlatformSurface) {
         declinedLaunchRecovery[surface] = nil
-    }
-
-    /// The outcome of a write that points system DNS at the running forwarder. A failure is reported every time it happens.
-    func recordSystemDNSApply(failure: (any Error)?) {
-        guard let failure else {
-            systemDNSNotApplied = nil
-            return
-        }
-        let event = SurfaceNotApplied.event(surface: "system_dns", error: failure)
-        systemDNSNotApplied = SurfaceNotApplied(failure)
-        recordLifecycle(event, level: .warning)
-    }
-
-    /// The relay system DNS points at answers this run. A reading that lands after management went off stopped its timer and relay,
-    /// so it says nothing about the machine.
-    private func relayAnswered() {
-        guard dnsHealthTimer != nil else { return }
-        surfaceWritten(.systemDNS)
     }
 
     /// Publishes readiness: `daemon.ready`, `daemon-ready.json` and a
@@ -891,7 +873,7 @@ package final class RuntimeHost {
                     do {
                         try systemProxy.apply(config: config, mode: platform.systemProxyMode, logger: logger, endpoints: endpoints)
                     } catch {
-                        let event = SurfaceNotApplied.event(surface: "system_proxy", error: error)
+                        let event = SurfaceNotApplied.event(error: error)
                         events.append(event)
                         logger.log(.warning, "Lifecycle: \(event.event) \(event.detail ?? "")", category: .system)
                     }
@@ -1284,55 +1266,30 @@ package final class RuntimeHost {
         repeat {
             locationReconcileWanted = false
             await awaitLaunchRecovery()
-            // A location switch touches both modules' surfaces, so it waits for both lanes and each surface checks its own module.
-            await waitUntilIdle([.proxy, .dns])
-            let state = runtimeState()
-            let proxyToken = lanes.proxy.observationToken
-            let dnsToken = lanes.dns.observationToken
-            let proxy = systemConduit, dns = systemDNSManager
+            await waitUntilIdle([.proxy])
+            let token = lanes.proxy.observationToken
+            let proxy = systemConduit
             let config = heldRuntimeConfig, platform = platformConfig
             let endpoints = clientEndpoints(for: config)
-            let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
             let events = orchestrator.eventLog, logger = logger
-            let applyProxy = platform.manageSystemProxy && state.proxyIsUp
-            // A Stop's fence over a running forwarder is a Stop whose restore kept it: it serves the services already on the relay only.
-            let applyDNS = platform.manageSystemDNS && state.dnsIsUp && !workflow.dnsIntent.fenced
-            let withholdProxyRestore = !applyProxy && declinedLaunchRecovery[.systemProxy] != nil
-            let withholdDNSRestore = !applyDNS && declinedLaunchRecovery[.systemDNS] != nil
-            for (kind, withheld) in [(NetworkSettingsKind.proxies, withholdProxyRestore), (.dns, withholdDNSRestore)] where withheld {
+            let apply = platform.manageSystemProxy && runtimeState().proxyIsUp
+            if !apply, declinedLaunchRecovery[.systemProxy] != nil {
                 recordLifecycle(RuntimeEvent(kind: .config, event: "platform.location_restore_withheld",
-                                             detail: "surface=\(kind.rawValue) reason=launch_recovery_declined"))
+                                             detail: "surface=\(NetworkSettingsKind.proxies.rawValue) reason=launch_recovery_declined"))
+                continue
             }
-            let (proxyRetry, systemDNSApplied, dnsFailure) = await platformWork.run { () -> (Duration?, Bool, (any Error)?) in
-                var retry: Duration?
-                var systemDNSApplied = false
-                var dnsFailure: (any Error)?
+            let retry = await platformWork.run { () -> Duration? in
+                guard !token.isSuperseded else { return nil }
                 do {
-                    if !proxyToken.isSuperseded && !withholdProxyRestore {
-                        retry = try proxy.reconcileLocation(config: config, mode: platform.systemProxyMode, endpoints: endpoints,
-                                                            apply: applyProxy)
-                    }
+                    return try proxy.reconcileLocation(config: config, mode: platform.systemProxyMode, endpoints: endpoints, apply: apply)
                 } catch {
                     let event = RuntimeEvent(kind: .config, event: "platform.location_failed", detail: "operation=reconcile surface=systemProxy reason=\(error.localizedDescription)")
                     events.append(event)
                     logger.log(.warning, "Network location: \(event.detail ?? "")", category: .system)
+                    return nil
                 }
-                do {
-                    if !dnsToken.isSuperseded && !withholdDNSRestore {
-                        systemDNSApplied = try dns.reconcileLocation(apply: applyDNS, forwarderPort: forwarderPort, logger: logger)
-                    }
-                } catch {
-                    if applyDNS { dnsFailure = error }
-                    let event = RuntimeEvent(kind: .config, event: "platform.location_failed", detail: "operation=reconcile surface=systemDNS reason=\(error.localizedDescription)")
-                    events.append(event)
-                    logger.log(.warning, "Network location: \(event.detail ?? "")", category: .system)
-                }
-                return (retry, systemDNSApplied, dnsFailure)
             }
-            // The apply restarted the relay at this run's forwarder before writing, so the machine is this run's.
-            if systemDNSApplied { surfaceWritten(.systemDNS) }
-            if systemDNSApplied || dnsFailure != nil { recordSystemDNSApply(failure: dnsFailure) }
-            if let proxyRetry { scheduleProxyRepairRetry(after: proxyRetry) }
+            if let retry { scheduleProxyRepairRetry(after: retry) }
         } while locationReconcileWanted
     }
 
@@ -1396,7 +1353,7 @@ package final class RuntimeHost {
         await NetworkPathReports.receive(
             path, orchestrator: orchestrator,
             act: { [orchestrator] change in await orchestrator.handleNetworkChange(change) },
-            reconcileSystemDNS: { [weak self] in await self?.reconcileSystemDNSIfRunning() },
+            refreshDNSEntry: { [weak self] in await self?.runDNSEntry(refresh: true) },
             reconcileSystemProxy: { [weak self] in
                 self?.deliveries.deliver { [weak self] in await self?.reconcileSystemProxyIfRunning() }
             }
@@ -1434,7 +1391,7 @@ package final class RuntimeHost {
         }
         // The orchestrator hears of the transition after its entry files landed, as it did when they were written inline.
         await orchestrator.handleVPNStateChange(state, interfaceName: interfaceName, sequence: sequence)
-        await reconcileSystemDNSIfRunning()
+        await runDNSEntry(refresh: true)
     }
 
     /// The one stop of the VPN monitor, and the verdict goes with it. The gate and detection go back to the cold start's `.unknown`, which
@@ -1792,177 +1749,6 @@ package final class RuntimeHost {
         }
     }
 
-    /// The system DNS reconcile, without a debounce: off the main
-    /// actor, because it is one `networksetup` read per interface and a
-    /// helper round trip for each that drifted. Nothing follows it in either
-    /// caller, so the suspension lets nothing in that was not already let in
-    /// by the orchestrator call before it.
-    ///
-    /// One in flight, one wanted. Every path and VPN notification is its own
-    /// delivery, and while a helper is held each would otherwise add a pass
-    /// to the queue, to drain later as so many stale ones. A trigger that
-    /// finds a pass out asks for one more after it, since that pass may have
-    /// read the machine before the change behind this trigger.
-    func reconcileSystemDNSIfRunning() async {
-        guard systemDNSReconcileIsDue else { return }
-        guard !dnsReconcileInFlight else {
-            dnsReconcileWanted = true
-            return
-        }
-        dnsReconcileInFlight = true
-        defer { dnsReconcileInFlight = false }
-        let manager = systemDNSManager
-        repeat {
-            dnsReconcileWanted = false
-            await waitUntilIdle([.dns])
-            guard systemDNSReconcileIsDue else { break }
-            let token = lanes.dns.observationToken
-            let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-            let outcome = await platformWork.run { [logger] () -> SystemDNSReconcileOutcome in
-                guard !token.isSuperseded else { return .inconclusive }
-                return manager.reconcile(logger: logger, forwarderPort: forwarderPort)
-            }
-            // A Start, a Stop or a switch-off that began meanwhile owns the state now, and records its own write.
-            guard !token.isSuperseded, systemDNSReconcileIsDue else { continue }
-            switch outcome {
-            case .applied: recordSystemDNSApply(failure: nil)
-            case .failed(let error): recordSystemDNSApply(failure: error)
-            case .inconclusive: break
-            }
-        } while dnsReconcileWanted && systemDNSReconcileIsDue
-        dnsReconcileWanted = false
-    }
-
-    var vpnDNSOverrideRelayServing: Bool {
-        dnsHealthTimer != nil && orchestrator.snapshot.dnsRunState == .running && !dnsRelayUnresponsive
-            && !dnsRelayRestartInFlight
-    }
-
-    var systemDNSReconcileIsDue: Bool {
-        platformConfig.manageSystemDNS && orchestrator.snapshot.dnsRunState == .running && !workflow.dnsIntent.fenced
-    }
-
-    /// Arms the probe for the DNS run that holds the lane now, and starts its observation clear.
-    func startDNSHealthTimer() {
-        stopDNSHealthTimer()
-        let armed = dnsHealthTimerGeneration
-        let manager = systemDNSManager
-        let run = NIOLockedValueBox(lanes.dns.observationToken)
-        // One reading on its way to the owner at a time: a tick while the last one has not landed adds nothing. Sendable, so the
-        // handler assumes no actor on the global queue it fires on.
-        let hopPending = NIOLockedValueBox(false)
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        let interval = DispatchTimeInterval.nanoseconds(Int(dnsHealthProbeInterval / .nanoseconds(1)))
-        timer.schedule(deadline: .now() + interval, repeating: interval)
-        timer.setEventHandler { @Sendable [weak self, manager] in
-            guard hopPending.withLockedValue({ pending in defer { pending = true }; return !pending }) else { return }
-            // Read when the tick begins, not when its probe completes: a probe still out when a Stop or a newer Start begins names the
-            // run that asked for it, so its reading is never taken for the newer run's.
-            let token = run.withLockedValue { $0 }
-            let alive = manager.probeLiveness()
-            Task { @RuntimeActor [weak self] in
-                hopPending.withLockedValue { $0 = false }
-                // Manage system DNS going off and on again takes no lane, so the token alone cannot tell the two timers apart (#451).
-                guard let self, self.dnsHealthTimerGeneration == armed else { return }
-                self.handleDNSHealthResult(alive: alive, armedBy: token)
-            }
-        }
-        dnsHealthTimer = timer
-        dnsHealthTimerRun = run
-        timer.resume()
-    }
-
-    /// An operation that ends holding DNS's lane while the timer runs, such as a Start that found the forwarder running, takes over the
-    /// timer's readings; the observation stands, since the pipeline did not change. Returns whether the timer read for an earlier one.
-    func adoptDNSHealthTimer(_ token: LifecycleLane.Token) -> Bool {
-        guard let run = dnsHealthTimerRun, !token.isSuperseded else { return false }
-        return run.withLockedValue { current in
-            guard current.generation != token.generation else { return false }
-            current = token
-            return true
-        }
-    }
-
-    func stopDNSHealthTimer() {
-        dnsHealthTimerGeneration &+= 1
-        dnsHealthTimer?.cancel()
-        dnsHealthTimer = nil
-        dnsHealthTimerRun = nil
-        dnsRelayUnresponsive = false
-    }
-
-    /// One probe reading for the run whose timer `token` armed. Internal so the host's tests can report a reading; the probe itself asks
-    /// port 53 through the injected effect. A reading for a run a Stop or newer Start superseded, or taken while the kernel no longer
-    /// runs the forwarder, describes no current pipeline and is dropped.
-    func handleDNSHealthResult(alive: Bool, armedBy token: LifecycleLane.Token) {
-        // The port the forwarder is bound to now: a DNS edit can have moved it since the timer was armed (#451).
-        guard !token.isSuperseded, orchestrator.snapshot.dnsRunState == .running,
-              let forwarderPort = orchestrator.snapshot.bindings.dnsPort else { return }
-        if alive {
-            dnsRelayUnresponsive = false
-            relayAnswered()
-            requestVPNDNSOverrideRun(pollStatus: true)
-            return
-        }
-        // The restart and the probe after it run off the owner, one at a time.
-        guard !dnsRelayRestartInFlight else { return }
-        dnsRelayRestartInFlight = true
-
-        logger.log(.warning, "DNS liveness probe failed. Attempting relay restart.", category: .system)
-        let manager = systemDNSManager
-        let timer = dnsHealthTimerGeneration
-        deliveries.deliver { [weak self, platformWork, logger] in
-            let outcome = await platformWork.run {
-                manager.restartRelayIfManaged(forwarderPort: forwarderPort, logger: logger)
-            }
-            self?.finishDNSRelayRestart(outcome, armedBy: token, timer: timer)
-        }
-    }
-
-    /// The restart's own final probe is the reading. It is reported whatever happened since, and it sets the observation only for the
-    /// run and the timer that asked for it, while the kernel still runs the forwarder.
-    private func finishDNSRelayRestart(
-        _ outcome: SystemDNSManager.RelayRestart, armedBy token: LifecycleLane.Token, timer: UInt64
-    ) {
-        dnsRelayRestartInFlight = false
-        switch outcome {
-        case .notManaged:
-            // A stop finished while the restart was out.
-            return
-        case .restarted:
-            orchestrator.eventLog.append(RuntimeEvent(kind: .health, event: "dns.relay_restarted", detail: "source=health_timer"))
-        case .unresponsive:
-            orchestrator.eventLog.append(RuntimeEvent(kind: .health, event: "dns.pipeline_unresponsive", detail: "source=health_timer"))
-        }
-        guard !token.isSuperseded, timer == dnsHealthTimerGeneration, orchestrator.snapshot.dnsRunState == .running else { return }
-        dnsRelayUnresponsive = outcome == .unresponsive
-        if outcome == .restarted { relayAnswered() }
-        requestVPNDNSOverrideRun(pollStatus: true)
-    }
-
-    /// Points the relay at the port a DNS edit's rebind left the forwarder on (#451). The armed timer says the relay is wanted, for a
-    /// kept Stop or switch-off too, whose services may have no journal record (decision 0053). A failed move is retried by the timer.
-    private func followForwarderWithRelay() async {
-        guard dnsHealthTimer != nil, orchestrator.snapshot.dnsRunState == .running,
-              let port = orchestrator.snapshot.bindings.dnsPort else { return }
-        let manager = systemDNSManager, logger = self.logger, events = orchestrator.eventLog
-        let token = lanes.dns.observationToken
-        let failure = await platformWork.run { () -> (any Error)? in
-            manager.serialized {
-                guard !token.isSuperseded, manager.startedRelayTarget != port else { return nil }
-                events.append(RuntimeEvent(kind: .config, event: "dns.relay_retargeted", detail: "port=\(port) reason=forwarder_rebound"))
-                do {
-                    try manager.startRelay(forwarderPort: port, logger: logger)
-                    return nil
-                } catch {
-                    return error
-                }
-            }
-        }
-        guard let failure, !token.isSuperseded else { return }
-        recordSystemDNSApply(failure: failure)
-    }
-
     /// The status is read and encoded on the owner, in this turn. The directory and the atomic replacement run on `platformWork`, so
     /// the owner never waits on the file system, and the failure, if any, is reported back here.
     private func writeReadyFile() async {
@@ -2047,14 +1833,13 @@ extension RuntimeHost {
             LocationSettingsRecovery(store: $0, journal: journal,
                                      witness: FileProxyEndpointWitness(fileURL: environment.proxyEndpointWitnessFile), emit: emit)
         }
-        let systemDNS = SystemDNSManager(
+        let replacedDNS = ReplacedDNSSettings(
+            settings: locationRecovery,
             privilegeClient: audited,
             journal: journal,
             legacySnapshotFile: environment.legacySavedDNSFile,
-            commandRunner: runner,
             resolverLiveness: effects.dnsProbe,
-            relayRecheckPause: effects.relayRecheckPause,
-            locationRecovery: locationRecovery
+            relayRecheckPause: effects.relayRecheckPause
         )
         let systemProxy = SystemProxyManager(
             privilegeClient: audited,
@@ -2066,7 +1851,7 @@ extension RuntimeHost {
         // No host exists to lend its platform queue, so this one call has a worker of its own.
         let recovery = LaunchRecovery(on: PlatformWork(label: "io.github.srps.Conduit.configless-recovery")) {
             LaunchRecovery.recoverPlatformSurfaces(
-                systemDNS: systemDNS,
+                systemDNS: replacedDNS,
                 systemProxy: systemProxy,
                 resolvers: nil,
                 legacyResolvers: nil,
@@ -2091,9 +1876,9 @@ extension RuntimeHost: RuntimeReconcilerHost {
     package func applyConfigChange(_ new: ProxyConfig, from old: ProxyConfig) async -> RuntimeConfigApplication {
         await orchestrator.applyConfigChange(new, from: old)
         reconcileSplitDNSDetection()
-        // A pass during a DNS edit's rebind disarms, since the forwarder is not running; nothing else asks for one once it runs.
+        // The relay follows the forwarder to the port a DNS edit's rebind left it on (decision 0073).
         if ConfigDiff(old: old, new: new).dnsChanged {
-            requestVPNDNSOverrideRun(pollStatus: false)
+            requestDNSEntry(refresh: false)
         }
         if new.dns.importCiscoTrustedNetworks != old.dns.importCiscoTrustedNetworks {
             applyTrustedNetworkSources()
@@ -2129,7 +1914,6 @@ extension RuntimeHost: RuntimeReconcilerHost {
         let new = pass.new
         let platform = pass.platform
 
-        if pass.diff.dnsChanged { await followForwarderWithRelay() }
         if pass.diff.dnsChanged, platform.manageDNSResolvers, !pass.resolversFollowTheirFlag,
            pass.runtime.proxyIsUp || pass.runtime.dnsIsUp {
             // With the tunnel up the reconcile writes the new entries; either
@@ -2369,54 +2153,11 @@ extension RuntimeHost: RuntimeReconcilerHost {
             await recordSplitDNS(observed, source: .switchOff, startedAt: entryPlace)
             return cleared
         case .applySystemDNS:
-            // The same three steps as `startRuntime`, in the same order: the
-            // prior state is captured before the interfaces are pointed at
-            // the relay, and the health timer runs whether or not the apply
-            // succeeded, because its relay restart is the retry. A DNS Stop
-            // begun while the apply was out tears down after this settles
-            // (`quiesceEffects`), so it stops the timer armed here.
-            let systemDNS = systemDNSManager
-            let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-            let (saved, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
-                let saved = attemptFlagStep("Could not save current DNS state (non-fatal)", logger: logger) {
-                    try systemDNS.saveCurrentDNS(logger: logger)
-                }
-                do {
-                    try systemDNS.apply(forwarderPort: forwarderPort, logger: logger)
-                    return (saved, nil)
-                } catch {
-                    return (saved, error)
-                }
-            }
-            let landed = saved && applyFailure == nil
-            recordSystemDNSApply(failure: applyFailure)
-            startDNSHealthTimer()
-            if landed { surfaceWritten(.systemDNS) }
-            requestVPNDNSOverrideRun(pollStatus: true)
-            return landed
+            // A DNS Stop begun while the ask was out tears down after this settles (`quiesceEffects`), so it ends what this asked for.
+            await serveSystemDNS()
+            return dnsEntry.state.isAnswer
         case .clearSystemDNS:
-            // Timer first: left running, its 30 s probe would restart the
-            // relay the user just asked to remove.
-            stopDNSHealthTimer()
-            // The VPN's DNS goes back before the interfaces' does, whatever the clear below finds.
-            await vpnDNSOverride.disarm(.manageOff)
-            let systemDNS = systemDNSManager
-            let keepsServing = Self.forwarderServes(orchestrator.snapshot.dnsRunState)
-            let restore = await platformWork.run { () -> SystemDNSTeardownRestore in
-                var kept: SystemDNSClearOutcome = .relayStopped
-                let cleared = attemptFlagStep("Could not restore system DNS after the setting changed", logger: logger) {
-                    kept = try systemDNS.clear(logger: logger, keepingRelayWhileInUse: keepsServing)
-                }
-                if case .relayKept(let reason, let services) = kept { return .relayKept(reason: reason, loopbackServices: services) }
-                return cleared && !systemDNS.hasSavedState() ? .restored : .notRestored
-            }
-            if case .relayKept(let reason, let services) = restore {
-                // The probe's relay restart keeps the relay that still serves those services up.
-                keptServing(operation: "switch_off", reason: reason, loopbackServices: services)
-                if orchestrator.snapshot.bindings.dnsPort != nil { startDNSHealthTimer() }
-            }
-            if restore == .restored { surfaceWritten(.systemDNS) }
-            return restore == .restored
+            return await endSystemDNS(operation: "switch_off", keepsServing: Self.forwarderServes(orchestrator.snapshot.dnsRunState)) == .restored
         case .setLaunchAtLogin:
             return performImmediate(action, platform: platform, previousPlatform: previousPlatform)
         }

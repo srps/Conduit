@@ -14,9 +14,9 @@ package struct VPNDNSOverrideLegacyRecord: Codable, Equatable, Sendable {
     }
 
     package var isValid: Bool {
-        VPNDNSOverrideValidation.isServiceID(serviceID)
-            && (1...VPNDNSOverrideValidation.maximumServers).contains(originals.count)
-            && originals.allSatisfy(VPNDNSOverrideValidation.isTunnelServer)
+        DNSEntryValidation.isServiceID(serviceID)
+            && (1...DNSEntryValidation.maximumServers).contains(originals.count)
+            && originals.allSatisfy(DNSEntryValidation.isTunnelServer)
     }
 }
 

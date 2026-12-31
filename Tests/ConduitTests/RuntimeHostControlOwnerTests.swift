@@ -2271,7 +2271,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         defer { stream.cancel() }
         guard case .baseline = try await stream.next(deadline()) else { return XCTFail("a stream opens with its baseline") }
 
-        composed.harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.setDNSServers.rawValue }
+        composed.harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
         let revisionBefore = composed.host.workflow.revisions.dns
         let admission = try await composed.client.submit(
             .stop(.dns), requestID: ControlRequestID(rawValue: UUID()),

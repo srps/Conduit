@@ -21,7 +21,7 @@ import Darwin
 /// `isIPv6` and `isLiteral` arrived with the change that pointed
 /// `HelperInputValidator.validateIPAddress` and `DNSManager.validateServer`
 /// here — two DNS-server validators whose callers do ask "either family",
-/// because `networksetup -setdnsservers` takes both. Each caller still names
+/// because the system's DNS settings take both. Each caller still names
 /// the family it means; `isLiteral` is for the ones that mean both.
 ///
 /// `inet_pton` reads a C string, so it stops at the first NUL and would

@@ -16,19 +16,15 @@ public enum HelperAdmission {
     public static func isTeardownOnly(_ command: HelperCommand) -> Bool {
         switch command {
         case .ping, .dnsRelayStatus, .removeDNS, .clearSystemProxy, .disableAutoproxy,
-             .stopDNSRelay, .stopTCPRelay, .vpnDNSOverrideStatus, .vpnDNSOverrideDisarm:
+             .stopDNSRelay, .stopTCPRelay:
             return true
         case .applyDNS, .applySystemProxy, .startDNSRelay, .startTCPRelay,
              .setWebProxyEndpoint, .setAutoproxyURL, .setAutoproxy,
-             .setProxyBypass, .setDNSServers, .compareNetworkSettings, .vpnDNSOverrideArm:
+             .setProxyBypass, .compareNetworkSettings, .serveDNS:
             return false
         }
     }
 
-    /// `set-dns-servers <service> Empty` returns a service to DHCP. It is the
-    /// only value-carrying form admitted at the loginwindow: system-DNS
-    /// teardown stops the relay first, and a service left on 127.0.0.1 after
-    /// that has no resolver at all.
     package enum ScopedSettingsAdmission: Equatable {
         case invalidArguments
         case cleanup
@@ -46,12 +42,10 @@ public enum HelperAdmission {
         }
     }
 
-    public static func isDNSReset(_ command: HelperCommand, values: [String]) -> Bool {
-        if command == .compareNetworkSettings {
-            return scopedSettingsAdmission(values: values) == .cleanup
-        }
-        return command == .setDNSServers && values.count == 2
-            && values[1].caseInsensitiveCompare(HelperInputValidator.emptyListSentinel) == .orderedSame
+    /// A compare-and-replace that only gives settings back. The one value-carrying request admitted at the loginwindow: a proxy or a DNS server
+    /// left on 127.0.0.1 after Conduit is gone answers nothing.
+    public static func isSettingsCleanup(_ command: HelperCommand, values: [String]) -> Bool {
+        command == .compareNetworkSettings && scopedSettingsAdmission(values: values) == .cleanup
     }
 
     /// The refusal that no command could change, or `nil` if the verdict needs
@@ -87,7 +81,7 @@ public enum HelperAdmission {
             return peerUID == consoleUID ? nil : .unauthorized
         }
         if let lastConsoleUID, peerUID == lastConsoleUID, let command,
-           isTeardownOnly(command) || isDNSReset(command, values: values) {
+           isTeardownOnly(command) || isSettingsCleanup(command, values: values) {
             return nil
         }
         return .noConsoleUser

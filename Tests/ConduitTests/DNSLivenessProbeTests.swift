@@ -26,7 +26,7 @@ final class DNSLivenessProbeTests: XCTestCase {
         addTeardownBlock { await forwarder.stop() }
         let port = try XCTUnwrap(forwarder.listeningPort)
 
-        let liveness = await Task.detached { SystemDNSManager.dnsLiveness(onPort: port, timeoutMilliseconds: 500) }.value
+        let liveness = await Task.detached { DNSLiveness.ask(port: port, timeoutMilliseconds: 500) }.value
 
         XCTAssertEqual(liveness, .live)
         XCTAssertEqual(doh.requestCount(), 0, "the probe never reached an upstream")

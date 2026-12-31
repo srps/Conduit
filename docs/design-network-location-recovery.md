@@ -1,6 +1,6 @@
 # Network-location-safe recovery
 
-Design for roadmap #110. Location selection and profile automation remain later work.
+Design for roadmap #110. Since [0082](decisions/0082-one-temporary-dns-entry.md) Conduit writes no DNS servers, so for DNS only the restore below remains, for servers an older version replaced. Location selection and profile automation remain later work.
 
 ## Mutation contract
 
