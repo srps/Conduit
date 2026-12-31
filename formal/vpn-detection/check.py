@@ -235,7 +235,7 @@ OVERRIDE_CLIENT = dict(OVERRIDE_NONE, MaxVersions=3, MaxDisconnects=1, MaxGateFl
                        MaxLoopbackLists=1, MaxConfigdRestarts=1, MaxDNSStops=1)
 OVERRIDE_PROCESS = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxIPv4Flaps=1, MaxOwnerExits=1,
                         MaxHelperCrashes=1, MaxDNSStops=1, MaxLostReplies=1, MaxRemovalRefusals=1)
-OVERRIDE_RELAY = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxLoopbackLists=1,
+OVERRIDE_RELAY = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxGateFlaps=1, MaxLoopbackLists=1,
                       MaxRelayDeaths=1, MaxForwarderFaults=1, MaxDNSStops=1)
 OVERRIDE_LIVE = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxIPv4Flaps=1, MaxConfigdRestarts=1,
                      MaxOwnerExits=1, MaxRelayDeaths=1, MaxForwarderFaults=1)
@@ -250,21 +250,15 @@ CHECKS += [
     Check("override-safety-process", OVERRIDE_PROCESS, invariants=OVERRIDE_SAFETY,
           full=dict(OVERRIDE_PROCESS, MaxVersions=3, MaxConfigdRestarts=1), spec=OVERRIDE),
     Check("override-safety-relay", OVERRIDE_RELAY, invariants=OVERRIDE_SAFETY,
-          full=dict(OVERRIDE_RELAY, MaxGateFlaps=1, MaxOwnerExits=1), spec=OVERRIDE, full_shard="relay-safety"),
+          full=dict(OVERRIDE_RELAY, MaxVersions=3, MaxOwnerExits=1), spec=OVERRIDE, full_shard="relay-safety"),
     Check("override-liveness", OVERRIDE_LIVE, invariants=["TypeOK"], properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_LIVE, MaxGateFlaps=1), spec=OVERRIDE, shard="liveness"),
-    # The second fault of the full tier apart, here and in the next two: with both, each search passed 40M states, and
-    # the largest liveness search TLC has finished on a hosted runner has 27M.
-    Check("override-liveness-lost-reply", None, invariants=["TypeOK"], properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_LIVE, MaxLostReplies=1), spec=OVERRIDE, shard="liveness"),
+          full=dict(OVERRIDE_LIVE, MaxGateFlaps=1, MaxLostReplies=1), spec=OVERRIDE, shard="liveness"),
     Check("override-helper-faults", OVERRIDE_HELPER_FAULTS, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_HELPER_FAULTS, MaxRelayDeaths=1), spec=OVERRIDE, shard="helper-faults"),
-    Check("override-helper-faults-ipv4-flap", None, invariants=OVERRIDE_SAFETY, properties=OVERRIDE_LIVENESS,
-          full=dict(OVERRIDE_HELPER_FAULTS, MaxIPv4Flaps=1), spec=OVERRIDE, shard="helper-faults"),
+          full=dict(OVERRIDE_HELPER_FAULTS, MaxRelayDeaths=1, MaxIPv4Flaps=1), spec=OVERRIDE,
+          shard="helper-faults"),
     Check("override-dns-edit", OVERRIDE_DNS_EDIT, invariants=OVERRIDE_SAFETY,
-          full=dict(OVERRIDE_DNS_EDIT, MaxDisconnects=1), spec=OVERRIDE),
-    Check("override-dns-edit-forwarder-fault", None, invariants=OVERRIDE_SAFETY,
-          full=dict(OVERRIDE_DNS_EDIT, MaxForwarderFaults=1), spec=OVERRIDE),
+          full=dict(OVERRIDE_DNS_EDIT, MaxDisconnects=1, MaxForwarderFaults=1),
+          spec=OVERRIDE),
 ]
 
 CHECK_NAMED = {check.name: check for check in CHECKS}
