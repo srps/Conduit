@@ -1648,7 +1648,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         /// No wait, so each path report a scenario emits settles at once, as one burst of its own. The burst scenario holds it.
         var networkPathSettle = NetworkPathSettle(interval: .zero)
         /// How long a saved Start waits for the store's slot; a test that holds the slot names a short one before `makeHost()`.
-        var startStoreWait: Duration = .seconds(5)
+        var storeWait: Duration = .seconds(5)
         var memoryCheck: MemoryCheckSchedule = .standard
         private let stateDirectory: URL
         /// The scratch home the host edits shell profiles in.
@@ -1731,7 +1731,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
                 reapplyRetrySchedule: reapplyRetrySchedule,
                 splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
                 networkPathSettle: networkPathSettle,
-                startStoreWait: startStoreWait
+                storeWait: storeWait
             )
         }
 
@@ -1859,7 +1859,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
     /// Ephemeral ports, one split-DNS entry: the same config the app
     /// scenarios run on.
     @RuntimeActor private func launch(
-        platform: PlatformIntegrationConfig, dnsForwarderEnabled: Bool = false, startStoreWait: Duration = .seconds(5)
+        platform: PlatformIntegrationConfig, dnsForwarderEnabled: Bool = false, storeWait: Duration = .seconds(5)
     ) async throws -> RuntimeHost {
         var config = GenericDefaults.shared.makeConfig()
         config.localPort = 0
@@ -1867,7 +1867,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         config.dnsForwarderEnabled = dnsForwarderEnabled
         config.dnsEntries = [DomainDNSEntry(domain: "corp.example", servers: ["10.0.0.53"])]
         harness = try DaemonHarness(config: config, platformConfig: platform)
-        harness.startStoreWait = startStoreWait
+        harness.storeWait = storeWait
         return try await harness.makeHost()
     }
 
@@ -3874,7 +3874,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
     /// The older Start still holds the lane and its receipts, but the owner check stops it at its next step and it tears down what it
     /// activated: nothing is left running and no permission is resurrected.
     @RuntimeActor func testANewerStartHeldBeforeTheLaneEndsTheAuthorizedStartItSuperseded() async throws {
-        let host = try await launch(platform: PlatformIntegrationConfig(manageSystemProxy: true, manageEnvironmentVariables: true), startStoreWait: .zero)
+        let host = try await launch(platform: PlatformIntegrationConfig(manageSystemProxy: true, manageEnvironmentVariables: true), storeWait: .zero)
         await host.awaitLaunchRecovery()
         harness.hold.arm(onQueueLabeled: ".platform-work") { name, arguments in
             name == "/usr/sbin/networksetup" && arguments.first == "-listallnetworkservices"

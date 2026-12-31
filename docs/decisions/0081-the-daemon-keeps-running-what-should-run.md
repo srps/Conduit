@@ -73,6 +73,7 @@ The design is disproved if the loop ever starts a part that a person stopped, or
 - [`ConduitDaemon`](../../Sources/ConduitDaemon/ConduitDaemon.swift) runs the loop with `--start-runtime`. Without it the daemon starts nothing by itself, so it neither reads nor writes the record.
 - A failed start no longer loses its reason. The host used to stop the failed part once more, which replaced the reason with "stopped". `pmctl status`, and the app's menu, now go on showing it (item 6).
 - The settings file is the person's. A reload that turned DNS off while a Start was under way was forgotten, and the next Start wrote DNS on again. `observeDurableDNS` now keeps the newer value. The fault is older than this decision, and starting the parts one by one made it likely.
+- A Stop of DNS is kept in the settings file, not in the record. When another part's Start was saving at that moment, the Stop's save was given up, and DNS was back at the next launch ([run 52971962056](https://github.com/srps/Conduit/actions/runs/52971962056)). The save now waits up to 5 seconds, as a Start does ([0065](0065-a-start-waits-for-the-store.md)). If it still cannot save, the Stop says so.
 
 Evidence:
 
