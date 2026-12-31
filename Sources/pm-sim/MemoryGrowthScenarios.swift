@@ -9,7 +9,9 @@ import ProxyKernel
 /// `pm-sim memory-growth`: repeated work leaves no memory behind.
 ///
 /// All the work runs once to fill pools and caches, then again, and the live heap blocks before and after are compared. A
-/// count is the lowest of several, because CFNetwork frees a finished session seconds after it is invalidated.
+/// round past the limit is followed by another, up to `maximumRounds`: a leak grows in each, while a pool that the first run
+/// left partly empty fills once. A count is the lowest of several, because CFNetwork frees a finished session seconds after
+/// it is invalidated.
 ///
 /// It counts the whole process, so it is not part of `all`: run it in a process of its own. DNS over HTTPS runs here over
 /// plain HTTP on loopback, so a leak that needs TLS, a real network or a real Kerberos library does not show.
@@ -20,6 +22,7 @@ enum MemoryGrowthScenarios {
     /// blocks, so the operation counts below are enough to pass this. They stay small because every connection holds one of
     /// the machine's 16,384 ephemeral ports for 30 seconds after it closes, and the running Conduit needs those too.
     private static let maximumGrowth = 3000
+    private static let maximumRounds = 3
     private static let publicIP = "198.51.100.30"
 
     private struct Work {
@@ -104,19 +107,24 @@ enum MemoryGrowthScenarios {
         ]
 
         for work in works { try await work.run() }
-        let before = try await settledBlocks()
+        var before = try await settledBlocks()
         var notes: [String] = []
-        for work in works {
-            let began = ContinuousClock.now
-            try await work.run()
-            notes.append("\(work.operations) \(work.name) in \(began.duration(to: .now))")
+        var kept = true
+        for round in 1...maximumRounds where kept {
+            for work in works {
+                let began = ContinuousClock.now
+                try await work.run()
+                notes.append("\(work.operations) \(work.name) in \(began.duration(to: .now))")
+            }
+            let after = try await settledBlocks()
+            let growth = Int(after) - Int(before)
+            notes.append("round \(round), live heap blocks: \(before) before, growth \(growth), limit \(maximumGrowth)")
+            kept = growth > maximumGrowth
+            before = after
         }
-        let growth = Int(try await settledBlocks()) - Int(before)
-        notes.append("live heap blocks: \(before) before, growth \(growth), limit \(maximumGrowth)")
-        let kept = growth > maximumGrowth
         if kept {
             notes.append(
-                "Repeated work left memory behind. Conduit runs for weeks, so this grows without limit. To find what is kept, run "
+                "Repeated work left memory behind in each of \(maximumRounds) rounds. Conduit runs for weeks, so this grows without limit. To find what is kept, run "
                     + "this scenario with fewer kinds of work and compare `heap <pid>` before and after. If the new memory is a cache, "
                     + "give it a bound and make the first run here fill it. The reason for this check is in #424.")
         }

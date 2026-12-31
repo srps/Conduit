@@ -28,6 +28,8 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   Conduit looks up the destination and opens the tunnel (#436).
 - Restarting a tunnel gives the new listener its own connection limit
   and health history. Late results from the old listener stay with it (#437).
+- A tunnel that does not answer its health check no longer delays the
+  checks of the other tunnels by more than 2 seconds.
 
 ### Network settings and DNS
 

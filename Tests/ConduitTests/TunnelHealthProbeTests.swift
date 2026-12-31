@@ -84,49 +84,51 @@ final class TunnelHealthProbeTests: XCTestCase {
 
     func testHealthProberDetectsListeningPort() throws {
         let prober = TunnelHealthProber()
-        let expectation = XCTestExpectation(description: "probe runs")
-
-        let serverFD = socket(AF_INET, SOCK_STREAM, 0)
-        guard serverFD >= 0 else { throw XCTSkip("Cannot create socket") }
-        defer { close(serverFD) }
-
-        var one: Int32 = 1
-        setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(serverFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bindResult == 0 else { throw XCTSkip("Cannot bind") }
-        listen(serverFD, 1)
-
-        var bound = sockaddr_in()
-        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &bound) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                getsockname(serverFD, sockPtr, &len)
-            }
-        }
-        let port = Int(UInt16(bigEndian: bound.sin_port))
-        let probeID = UUID()
-
-        prober.start(interval: 0.1, tunnels: {
-            [(id: probeID, host: "127.0.0.1", port: port)]
-        }, onResult: { results in
-            if let healthy = results[probeID] {
-                XCTAssertTrue(healthy, "Listening port should be healthy")
-                expectation.fulfill()
-            }
+        let listener = try HeldTCPListener()
+        let port = listener.port
+        let id = UUID()
+        let probed = expectation(description: "the listening port is healthy")
+        // Stopped at the first result: nothing accepts, so later probes would fill the backlog and fail.
+        prober.start(interval: 0.01, tunnels: { [(id, "127.0.0.1", port)] }, onResult: { results in
+            prober.stop()
+            XCTAssertEqual(results, [id: true])
+            probed.fulfill()
         })
+        wait(for: [probed], timeout: 5)
+        withExtendedLifetime(listener) {}
+    }
 
-        wait(for: [expectation], timeout: 3)
-        prober.stop()
+    /// A listener with a full backlog neither accepts nor refuses.
+    func testAProbeThatGetsNoAnswerEndsWithinItsLimit() throws {
+        let prober = TunnelHealthProber()
+        let listener = try HeldTCPListener()
+        let port = listener.port
+        var waiting: [Int32] = []
+        defer { waiting.forEach { close($0) } }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        for _ in 0..<16 {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { break }
+            waiting.append(fd)
+            _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+            _ = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+        }
+        let id = UUID()
+        let began = ContinuousClock.now
+        let probed = expectation(description: "the probe gave up")
+        prober.start(interval: 0.01, tunnels: { [(id, "127.0.0.1", port)] }, onResult: { results in
+            prober.stop()
+            XCTAssertEqual(results, [id: false])
+            XCTAssertLessThan(began.duration(to: .now), .seconds(5), "the limit is 2 s, and the system's own is more than 7 s")
+            probed.fulfill()
+        })
+        wait(for: [probed], timeout: 20)
+        withExtendedLifetime(listener) {}
     }
 
     func testHealthProberDetectsClosedPort() {
