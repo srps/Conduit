@@ -15,6 +15,7 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     private let changed: @Sendable () -> Void
     private let lock = NSLock()
     private var _store: SCDynamicStore?
+    private var _openFailed = false
 
     /// `changed` runs on a private queue for every notification, the store's own key's included.
     init(changed: @escaping @Sendable () -> Void) {
@@ -35,7 +36,12 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
             },
             &context
         ) else {
-            HelperLog.error("dns-entry: SCDynamicStoreCreateWithOptions failed: \(Self.lastError)")
+            let failure = Self.lastError
+            let first = lock.withLock { () -> Bool in
+                defer { _openFailed = true }
+                return !_openFailed
+            }
+            if first { HelperLog.error("dns-entry: SCDynamicStoreCreateWithOptions failed: \(failure); tried again at each reading") }
             return
         }
         if !SCDynamicStoreSetNotificationKeys(created, Self.notificationKeys as CFArray, Self.notificationPatterns as CFArray) {
@@ -44,7 +50,10 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         if !SCDynamicStoreSetDispatchQueue(created, queue) {
             HelperLog.error("dns-entry: notifications not scheduled: \(Self.lastError); only the ticks re-read the store")
         }
-        lock.withLock { _store = created }
+        lock.withLock {
+            _store = created
+            _openFailed = false
+        }
     }
 
     func closeSession() {
@@ -85,18 +94,29 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         }
     }
 
+    func networkServers(service: String) -> [String] {
+        for domain in ["Setup:", "State:"] {
+            if case .value(let dns) = read("\(domain)/Network/Service/\(service)/DNS"),
+               let servers = dns["ServerAddresses"] as? [String], !DNSEntryValidation.failoverServers(servers).isEmpty { return servers }
+        }
+        return []
+    }
+
+    /// Every reading of the network starts here, so a session that could not be opened is tried again here.
     func primary() -> DNSEntryPrimary {
-        switch read("State:/Network/Global/IPv4") {
-        case .absent: return .none
-        case .unreadable(let reason): return .unreadable(reason)
-        case .value(let global):
-            guard let service = global["PrimaryService"] as? String else { return .none }
-            switch read("State:/Network/Service/\(service)/IPv4") {
-            case .absent: return .service(service)
-            case .unreadable(let reason): return .unreadable(reason)
-            case .value(let ipv4):
-                return (ipv4["OverridePrimary"] as? NSNumber)?.intValue == 1 ? .fullTunnel(service) : .service(service)
-            }
+        if lock.withLock({ _store == nil }) { open() }
+        return switch read("State:/Network/Global/IPv4") {
+        case .absent: .none
+        case .unreadable(let reason): .unreadable(reason)
+        case .value(let global): (global["PrimaryService"] as? String).map { kind(of: $0) } ?? .none
+        }
+    }
+
+    private func kind(of service: String) -> DNSEntryPrimary {
+        switch read("State:/Network/Service/\(service)/IPv4") {
+        case .absent: .service(service)
+        case .unreadable(let reason): .unreadable(reason)
+        case .value(let ipv4): (ipv4["OverridePrimary"] as? NSNumber)?.intValue == 1 ? .fullTunnel(service) : .service(service)
         }
     }
 

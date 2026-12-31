@@ -52,6 +52,8 @@ package enum DNSEntryPrimary: Equatable, Sendable {
 package protocol DNSEntryStore: AnyObject {
     func primary() -> DNSEntryPrimary
     func dns(service: String) -> DNSEntryVPNRead
+    /// The DNS servers macOS asks for `service` without this entry: those set by hand, otherwise those the network gave.
+    func networkServers(service: String) -> [String]
     func ownKeyState() -> DNSEntryKeyState
     /// A temporary value of this store's session, which configd removes when the session ends.
     func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult
@@ -495,17 +497,19 @@ package final class DNSEntryPublisher {
             store.closeSession()
             published = false
             if store.ownKeyState() != .absent {
-                // The key that should be gone still names the relay: under a full tunnel its lookups go where they would without it.
-                relay.setMode(.vpn)
                 if !cleanupPending || pendingReason != reason { report(.cleanupPending(service: service, reason: reason)) }
                 cleanupPending = true
                 pendingReason = reason
+                turnToNetwork()
                 return
             }
         }
         let shown = cleanupPending ? pendingReason : reason
         published = false
-        cleanupPending = false
+        if cleanupPending {
+            cleanupPending = false
+            turnToNetwork()
+        }
         report(.withdrawn(service: service, reason: shown))
         if relayStopPending {
             relayStopPending = false
@@ -520,7 +524,7 @@ package final class DNSEntryPublisher {
         let primary = store.primary()
         if case .unreadable(let reason) = primary {
             keepServers(reason: reason)
-            route = .withheld(.vpnUnreadable, service: route.service)
+            route = .withheld(.networkUnreadable, service: route.service)
             return
         }
         if let lastPrimary, lastPrimary != primary { relay.renewServerSockets() }
@@ -532,8 +536,8 @@ package final class DNSEntryPublisher {
         }
         guard case .fullTunnel(let service) = primary else {
             serversUnreadable = false
-            relay.setFailoverServers([])
             route = .direct
+            turnToNetwork()
             return
         }
         switch store.dns(service: service) {
@@ -542,8 +546,8 @@ package final class DNSEntryPublisher {
             var servers: [String] = []
             if case .strings(let listed)? = dns["ServerAddresses"] { servers = DNSEntryValidation.failoverServers(listed) }
             relay.setFailoverServers(servers)
-            // Servers that come after Conduit missed probes or lost lookups are turned to at once, not at the next tick.
-            if consecutiveRefused > 0 || consecutiveSilent > 0 || !failing.isEmpty { relay.setMode(.vpn) }
+            // Servers that come after Conduit missed probes or lost lookups, or to a key that should be gone, are turned to at once.
+            if cleanupPending || consecutiveRefused > 0 || consecutiveSilent > 0 || !failing.isEmpty { relay.setMode(.vpn) }
             let matchesAllNames = dns["SupplementalMatchDomains"].map { $0 == .strings([]) } ?? true
             // Without a usable server the key makes no tunnel, and a request that names none must not match it.
             let tunnel = DNSEntryTunnel(service: service, servers: servers)
@@ -556,6 +560,16 @@ package final class DNSEntryPublisher {
             keepServers(reason: reason)
             route = .withheld(.vpnUnreadable, service: service)
         }
+    }
+
+    /// A key that should be gone still names the relay, so its lookups go where they would without it: to the VPN's servers, or without a
+    /// full tunnel to the network's own. While the key is wanted, the relay without a full tunnel knows only Conduit.
+    private func turnToNetwork() {
+        if route == .direct {
+            guard cleanupPending, case .service(let service)? = lastPrimary else { return relay.setFailoverServers([]) }
+            relay.setFailoverServers(DNSEntryValidation.failoverServers(store.networkServers(service: service)))
+        }
+        if cleanupPending { relay.setMode(.vpn) }
     }
 
     private func keepServers(reason: String) {

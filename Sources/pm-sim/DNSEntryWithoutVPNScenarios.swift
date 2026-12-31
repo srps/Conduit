@@ -144,6 +144,27 @@ enum DNSEntryWithoutVPNScenarios {
         }
     }
 
+    /// The store will not let go of the entry of a Conduit that is gone, so the relay behind it asks the network's own servers.
+    static func removalRefused() async throws -> ScenarioResult {
+        try await run("dns-entry-removal-refused") { rig, check, _ in
+            let owner = try Owner(), store = rig.machine.dnsEntryStore
+            store.networkServers = ["203.0.113.53"]
+            check("the entry is published", try rig.serve(as: owner) == .published)
+            check("and lookups go through Conduit", try await rig.bothAnswer(conduitIP))
+            store.failsRemove = true
+            store.closeLeavesKey = true
+            await rig.conduit.stop()
+            try owner.crash()
+            rig.machine.ownerExited(owner.pid)
+            check("the entry stays, with its relay", rig.published && rig.relay.listeningPort != nil)
+            check("and the network's own server answers behind it", try await rig.bothAnswer(networkIP))
+            store.failsRemove = false
+            rig.machine.tickHelper()
+            check("the next tick takes both", !rig.published && rig.relay.listeningPort == nil)
+            check("and the network's own server answers", try await rig.bothAnswer(networkIP))
+        }
+    }
+
     private static func run(
         _ name: String, _ body: (Rig, (String, Bool) -> Void, inout [String]) async throws -> Void
     ) async throws -> ScenarioResult {
@@ -159,7 +180,7 @@ enum DNSEntryWithoutVPNScenarios {
             return server
         }
         let conduit = try await server(conduitIP), network = try await server(networkIP)
-        // The relay must know no server here. One it asked anyway would be the network's, so the count shows it.
+        // The relay must know no server here while the entry is wanted. One it asked anyway would be the network's, so the count shows it.
         let networkPort = network.port
         let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 64, serverEndpoint: { _ in
             DNSFailoverEndpoint(host: "127.0.0.1", port: networkPort)

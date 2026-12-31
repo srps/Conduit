@@ -189,12 +189,50 @@ final class DNSEntryPublisherTests: XCTestCase {
             rig.store.failsPrimaryRead = true
             rig.publisher.sync()
             XCTAssertNil(rig.store.ownKey, "whether a VPN came is unknown")
-            XCTAssertEqual(rig.publisher.status().reason, "vpn_unreadable")
+            XCTAssertEqual(rig.publisher.status().reason, "network_unreadable")
             XCTAssertEqual(rig.relay.servers, vpn ? servers : [])
             rig.store.failsPrimaryRead = false
             rig.publisher.sync()
             XCTAssertEqual(rig.store.ownKey, key)
         }
+    }
+
+    /// Nobody can take the key away, and Conduit is gone or going: its lookups go where they would without it.
+    func testWithoutAVPNALingeringKeyIsServedByTheNetworksOwnServersUntilItIsGone() {
+        for ends in [{ (rig: Rig) in _ = rig.publisher.stopRelay() }, { [owner] rig in rig.publisher.ownerExited(owner) }] {
+            let rig = asked(rig(vpn: false), vpn: false)
+            rig.store.networkServers = ["127.0.0.1", "203.0.113.53"]
+            rig.publisher.sync()
+            XCTAssertEqual(rig.relay.servers, [], "not while the entry is wanted")
+            rig.store.failsRemove = true
+            rig.store.closeLeavesKey = true
+            ends(rig)
+            XCTAssertNotNil(rig.store.ownKey)
+            XCTAssertEqual(rig.relay.servers, ["203.0.113.53"])
+            XCTAssertEqual(rig.relay.mode, .vpn)
+            rig.store.networkServers = ["203.0.113.54"]
+            rig.tick()
+            XCTAssertEqual(rig.relay.servers, ["203.0.113.54"], "and follows a change of network")
+            rig.store.failsRemove = false
+            rig.tick()
+            XCTAssertNil(rig.store.ownKey)
+            XCTAssertNil(rig.relay.listeningPort)
+        }
+    }
+
+    func testWithoutAVPNARequestAfterALingeringKeyKnowsOnlyConduitAgain() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.store.networkServers = ["203.0.113.53"]
+        rig.store.failsRemove = true
+        rig.store.closeLeavesKey = true
+        rig.publisher.withdraw(.stopped)
+        _ = asked(rig, vpn: false)
+        XCTAssertEqual(rig.relay.servers, ["203.0.113.53"])
+        rig.store.failsRemove = false
+        rig.publisher.sync()
+        XCTAssertTrue(rig.publisher.published)
+        XCTAssertEqual(rig.relay.servers, [])
+        XCTAssertEqual(rig.relay.mode, .conduit)
     }
 
     // MARK: - Under a full tunnel
@@ -549,6 +587,7 @@ final class DNSEntryPublisherTests: XCTestCase {
 
         func dns(service: String) -> DNSEntryVPNRead { store.dns(service: service) }
         func primary() -> DNSEntryPrimary { store.primary() }
+        func networkServers(service: String) -> [String] { store.networkServers(service: service) }
         func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult { store.publishOwnKey(value) }
         func removeOwnKey() -> Bool { store.removeOwnKey() }
         func closeSession() { store.closeSession() }

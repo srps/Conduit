@@ -684,6 +684,7 @@ package final class FakeDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     private var _failsVPNRead = false
     private var _failsPrimaryRead = false
     private var _closeLeavesKey = false
+    private var _networkServers: [String] = []
     private var _sessionsClosed = 0
     private var _onChange: (@Sendable () -> Void)?
 
@@ -785,6 +786,16 @@ package final class FakeDNSEntryStore: DNSEntryStore, @unchecked Sendable {
             guard !_failsVPNRead else { return .unreadable("read failed") }
             return _services[service]?.dns.map(DNSEntryVPNRead.value) ?? .absent
         }
+    }
+
+    /// What the Mac's own network uses for DNS.
+    package var networkServers: [String] {
+        get { lock.withLock { _networkServers } }
+        set { changed { _networkServers = newValue } }
+    }
+
+    package func networkServers(service: String) -> [String] {
+        lock.withLock { service == Self.physicalService ? _networkServers : [] }
     }
 
     package func primary() -> DNSEntryPrimary {

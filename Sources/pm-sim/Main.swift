@@ -143,6 +143,7 @@ enum PMSim {
               dns-entry-without-vpn   DNS: with no VPN Conduit is the Mac's DNS through the helper's entry; a Stop removes it (0082)
               dns-entry-conduit-gone  DNS: after a crash the entry goes and the network's own server answers within a second (0082)
               dns-entry-conduit-hung  DNS: a slow Conduit keeps the entry; one that answers nothing loses it in three ticks (0082)
+              dns-entry-removal-refused DNS: an entry the store will not remove after a crash is served by the network's own servers (0082)
               dns-entry-older-helper  DNS: a helper from before 0082 gets no entry, and the status says to reinstall it (0082)
               dns-entry-not-possible  DNS: no helper, or another program's key: nothing is taken over and the status says why (0082)
               dns-entry-puts-servers-back DNS: servers an older version replaced go back in every location, also after a crash on the way (0082)
@@ -416,6 +417,7 @@ enum PMSim {
         "dns-entry-without-vpn",
         "dns-entry-conduit-gone",
         "dns-entry-conduit-hung",
+        "dns-entry-removal-refused",
         "dns-entry-older-helper",
         "dns-entry-not-possible",
         "dns-entry-puts-servers-back",
@@ -739,6 +741,8 @@ enum PMSim {
             return [try await DNSEntryWithoutVPNScenarios.conduitGone()]
         case "dns-entry-conduit-hung":
             return [try await DNSEntryWithoutVPNScenarios.conduitHung()]
+        case "dns-entry-removal-refused":
+            return [try await DNSEntryWithoutVPNScenarios.removalRefused()]
         case "dns-entry-puts-servers-back":
             return [try await DNSEntryWithoutVPNScenarios.putsReplacedServersBack()]
         case "dns-vpn-override-publishes":

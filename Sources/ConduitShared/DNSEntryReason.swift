@@ -13,6 +13,8 @@ package enum DNSEntryReason: String, Sendable, CaseIterable {
     case vpnChanged = "vpn_changed"
     /// The VPN's DNS key could not be read, so whether it still matches is unknown.
     case vpnUnreadable = "vpn_unreadable"
+    /// The helper cannot read which network service is primary, so whether a VPN is up is unknown.
+    case networkUnreadable = "network_unreadable"
     case relayStopped = "relay_stopped"
     /// Another program's entry holds Conduit's place in the store.
     case publishCollision = "publish_collision"

@@ -153,6 +153,11 @@ caller named. The entry goes when the caller's process exits, when the helper st
 nothing answers on the forwarder's port. A same-user program that the caller pin does not exclude could
 still ask for it, and so answer the Mac's lookups while it runs, as it could change DNS settings before.
 No command writes DNS servers by service name any more.
+If macOS refuses to remove the entry without a VPN, the relay asks the network's own DNS servers until the
+entry is gone, as the Mac would without it.
+Residual: the helper knows the forwarder by its loopback port. If Conduit keeps running and its forwarder
+dies, another local program can take that port, answer the probe and so answer the Mac's lookups. It has to
+run on the Mac already, and the entry goes when Conduit stops its DNS, starts it on another port or exits.
 
 Caller identity (#46). The console-user uid says whose process is asking, not which program. When `install-helper.sh` finds `/Applications/Conduit.app` signed with a real certificate (the self-signed "Conduit Local Signing" identity from `scripts/create-signing-identity.sh`), it writes `/Library/Application Support/io.github.srps.Conduit/helper-callers.req`, root:wheel 0644 in a root:wheel 0755 directory: `certificate leaf = H"<sha1>" and (identifier "io.github.srps.Conduit" or identifier "io.github.srps.Conduit.Daemon")`. The helper reads it once at start, without following links, and checks owner and mode on the descriptor it reads. For every connection, before the request is read, it takes the peer's audit token from the socket (`LOCAL_PEERTOKEN`), resolves the code with `SecCodeCopyGuestWithAttributes`, and checks it with `SecCodeCheckValidity` against the pin; the program must also be signed with the hardened runtime, because a same-uid process could otherwise start the genuine app with `DYLD_INSERT_LIBRARIES`. The audit token carries the pid version, so a recycled pid cannot stand in for the caller. Nothing the peer sends is used to identify it. A refusal is `unauthorized`, with a message naming the rule and the fix; the wire contract is unchanged.
 
