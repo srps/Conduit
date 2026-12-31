@@ -467,7 +467,7 @@ MUTANTS += [
         "KeyWithdrawn"),
     override_mutant(
         "ov-no-note-exit",
-        "HelperDaemon.run: delete `loop.watchOwner(...)`, so the key outlives an owner that exited",
+        "HelperDaemon.followOwners: delete `loop.watchOwner(...)`, so the key outlives an owner that exited",
         [("WatchOwner == TRUE", "WatchOwner == FALSE")],
         "KeyWithdrawn"),
     override_mutant(

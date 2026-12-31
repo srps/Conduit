@@ -81,16 +81,17 @@ HFresh(up, seen) == [up |-> up, pub |-> FALSE, armN |-> NONE, owner |-> 0, seen 
                      probeOK |-> FALSE, refused |-> 0, silent |-> 0, unverified |-> 0,
                      pending |-> FALSE, sockFails |-> FALSE, failing |-> {}, stopPending |-> FALSE,
                      busy |-> FALSE, wdOff |-> FALSE]
+\* `recorded`: the helper's record of the port 53 relay names this Conduit as its owner (0077). It outlives the helper.
 FreshApp(id, dns) == [alive |-> TRUE, id |-> id, dns |-> dns, view |-> NONE, snap |-> NEVER,
                       live |-> NONE, held |-> NOHELD, taken |-> NONE, known |-> NONE, unArm |-> NONE,
                       req |-> "none", reqN |-> NONE, follow |-> TRUE, restarting |-> FALSE,
-                      due |-> FALSE, ended |-> FALSE]
+                      due |-> FALSE, ended |-> FALSE, recorded |-> FALSE]
 
 Init ==
     /\ vkey = 1 /\ svc = TRUE /\ ver = 1 /\ vgate = TRUE /\ okey = FALSE
     /\ h = HFresh(TRUE, <<1, TRUE>>) /\ watch = FALSE
     /\ relay = "conduit" /\ rwant = TRUE /\ fwd = "answers"
-    /\ app = FreshApp(1, "on")
+    /\ app = [FreshApp(1, "on") EXCEPT !.recorded = TRUE]
     /\ budget = [disc |-> MaxDisconnects, flaps |-> MaxGateFlaps, v4flaps |-> MaxIPv4Flaps, inflap |-> FALSE,
                  lb |-> MaxLoopbackLists, cfg |-> MaxConfigdRestarts, exits |-> MaxOwnerExits,
                  crashes |-> MaxHelperCrashes, relay |-> MaxRelayDeaths, fwd |-> MaxForwarderFaults,
@@ -325,7 +326,7 @@ HAccept(lost) ==
               \* A Start supersedes a stop deferred for a pending cleanup.
               /\ relay' = IF (h.armN # NONE /\ h.owner # app.id) \/ h.pending \/ h.failing # {} THEN Failover ELSE "conduit"
               /\ h' = IF StopsBeforePublish THEN [h EXCEPT !.stopPending = FALSE] ELSE h
-              /\ rwant' = TRUE /\ app' = Done(app)
+              /\ rwant' = TRUE /\ app' = Done([app EXCEPT !.recorded = TRUE])
               /\ UNCHANGED <<okey, watch, fwd, budget>>
          [] app.req = "stopRelay" ->
               \* A key whose cleanup is pending keeps the relay up on the VPN's servers until the cleanup completes.
@@ -334,7 +335,7 @@ HAccept(lost) ==
                       IN /\ h' = [Removed(h, r) EXCEPT !.stopPending = kept]
                          /\ relay' = IF kept THEN (IF relay = "dead" THEN "dead" ELSE Failover) ELSE "off"
                    /\ okey' = r /\ budget' = Spend(r)
-              /\ rwant' = FALSE /\ app' = RelayStopped(app) /\ fwd' = "refuses" /\ watch' = FALSE
+              /\ rwant' = FALSE /\ app' = RelayStopped([app EXCEPT !.recorded = FALSE]) /\ fwd' = "refuses" /\ watch' = FALSE
     /\ UNCHANGED <<vkey, svc, ver, vgate, ghost>>
 
 \* A store notification, or any event that changes Ready: publish, republish or withdraw the own key.
@@ -412,10 +413,14 @@ HOwnerExit ==
        ELSE UNCHANGED <<h, okey, relay, budget>>
     /\ UNCHANGED <<vkey, svc, ver, vgate, rwant, fwd, app, ghost>>
 
+\* The Conduit the record names finds the relay as it left it, with no start of its own (0077). Its arm is gone with the
+\* helper that held it, so nothing is published before the next one.
 HStart ==
     /\ ~h.up
     /\ h' = HFresh(TRUE, <<vkey, svc>>)
-    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, watch, relay, rwant, fwd, app, budget, ghost>>
+    /\ rwant' = (app.alive /\ app.recorded)
+    /\ relay' = IF rwant' THEN "conduit" ELSE "off"
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, watch, fwd, app, budget, ghost>>
 
 -----------------------------------------------------------------------------
 
@@ -575,7 +580,7 @@ TypeOK ==
     /\ app.dns \in {"on", "stop_disarm", "stop_wait_disarm", "stop_relay", "stop_wait_relay", "kept", "off"}
     /\ app.req \in {"none", "arm", "disarm", "startRelay", "stopRelay"}
     /\ app.follow \in BOOLEAN /\ app.restarting \in BOOLEAN
-    /\ app.due \in BOOLEAN /\ app.ended \in BOOLEAN
+    /\ app.due \in BOOLEAN /\ app.ended \in BOOLEAN /\ app.recorded \in BOOLEAN
 
 \* Whenever the own key is in the store, the helper and its relay run and the VPN publishes servers,
 \* every lookup is answered by Conduit or by the VPN's servers. A dead relay is the helper's fault, like a crash.

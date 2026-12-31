@@ -29,10 +29,11 @@
     "Sources/ConduitShared/VPNDNSOverrideValidation.swift": "*",
     "Sources/HelperSupport/VPNDNSOverrideLegacyCheck.swift": "*",
     "Sources/ConduitHelper/HelperDaemon.swift": [
-      "processRequest", "armVPNDNSOverride", "followOwner", "startDNSRelay", "startFailoverRelay", "stopDNSRelay",
+      "processRequest", "armVPNDNSOverride", "followOwners", "ownerExited", "startDNSRelay", "resumeDNSRelay", "startFailoverRelay", "stopDNSRelay",
       "restartDeadFailoverHalves", "run"
     ],
     "Sources/ConduitHelper/HelperEventLoop.swift": "*",
+    "Sources/HelperSupport/OwnerExitWatch.swift": "*",
     "Sources/ConduitHelper/VPNDNSOverrideAdapters.swift": "*",
     "Sources/ProxyKernel/Network/DNSFailoverRelay.swift": "*",
     "Sources/PlatformMac/VPNResolverOverridePolicy.swift": "*",

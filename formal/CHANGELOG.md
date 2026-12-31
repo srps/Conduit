@@ -30,6 +30,22 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-31: a restarted helper brings its relay back (#274)
+
+- Intent: decision [0077](../docs/decisions/0077-dns-keeps-answering-after-a-crash.md)
+  lets a helper that restarts under a running Conduit start its relay again,
+  with no start from Conduit. The override must still publish nothing before
+  the next arm, and still answer and withdraw its key.
+- Change: `HStart` in `VPNDNSOverride.tla` starts the relay when the new
+  `app.recorded` says the helper's record names the running Conduit.
+  Properties, bounds and mutants are unchanged. `OwnerExitWatch.swift`,
+  `resumeDNSRelay` and `ownerExited` joined the coverage record.
+- Evidence: `check.py --full=override --mutants` passed on tlx, from 11.1M
+  (`override-safety-process`) to 84.7M (`override-safety-relay`) distinct
+  states, and every mutant was caught.
+- Limits: the relay on port 53 and its fallback are not modelled. Unit tests
+  and the `dns-after-crash` scenarios of pm-sim cover them.
+
 ## 2026-12-30: silence counts only against an upstream that answers nobody (#579)
 
 - Intent: a site that a proxy blocks by not replying must not move other requests off that proxy, and a proxy that hangs must still step back.
