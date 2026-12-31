@@ -42,7 +42,7 @@ private struct RuntimeOperationRecord {
     }
 }
 
-/// A stop module's slots: at most one running effect and one queued launch. `launchQueued` dedupes the launch hop.
+/// A stop scope's slots: at most one running effect and one queued launch. `launchQueued` dedupes the launch hop.
 private struct RuntimeStopSlots {
     var active: ControlOperationID?
     var queued: ControlOperationID?
@@ -119,7 +119,7 @@ enum RuntimePageSource {
 ///
 /// - `aliasTable` (`RuntimeAliasTable`): request aliases, retention policy only.
 /// - the operation table: one record per operation until its physical effect quiesces, the stop slots, and the
-///   logical pending candidate of each module. Its bookkeeping is in this file, behind `submit`, `launch`, `quiesce` and
+///   logical pending candidate of each stop scope. Its bookkeeping is in this file, behind `submit`, `launch`, `quiesce` and
 ///   `dropQueuedStop`.
 /// - the observation log, subscribers, parked waits and collection captures.
 ///
@@ -144,9 +144,9 @@ package final class RuntimeServiceCore {
 
     private var aliasTable: RuntimeAliasTable
     private var operations: [ControlOperationID: RuntimeOperationRecord] = [:]
-    private var stopSlots: [ControlModule: RuntimeStopSlots] = [:]
-    /// The logically pending stop of each module. The owner decides a join or a supersession against it.
-    private var candidates: [ControlModule: ControlOperationID] = [:]
+    private var stopSlots: [RuntimeStopScope: RuntimeStopSlots] = [:]
+    /// The logically pending stop of each scope. The owner decides a join or a supersession against it.
+    private var candidates: [RuntimeStopScope: ControlOperationID] = [:]
     /// Ordinary operations admitted and not yet quiesced. Their capacity returns only at quiescence, not at settlement.
     private var ordinaryUnquiesced = 0
     private var outcomes: [ControlOperationID: RuntimeOutcomeEntry] = [:]
@@ -238,12 +238,10 @@ package final class RuntimeServiceCore {
             }
         }
         let partition = RuntimePartition.of(request.command)
-        var stopModule: ControlModule?
+        let stopScope = partition.stopScope
         var ordinaryNext: Int?
-        if case .stop(let module) = request.command {
-            stopModule = module
-        } else if partition != .quit {
-            // The quit's partition holds at most the one quit the host's latch admits, so it never waits on ordinary capacity.
+        if partition == .ordinary {
+            // Neither a Stop nor the quit, whose partition holds at most the one the host's latch admits, waits on ordinary capacity.
             // The ordinary capacity is checked before any owner turn, so a refusal changes nothing and is not recorded.
             guard ordinaryUnquiesced < limits.ordinaryPendingCapacity,
                   let next = RuntimeCounter.successor(ordinaryUnquiesced)
@@ -253,7 +251,7 @@ package final class RuntimeServiceCore {
             ordinaryNext = next
         }
         let operation = makeOperationID()
-        let candidate = stopModule.flatMap { candidates[$0] }
+        let candidate = stopScope.flatMap { candidates[$0] }
         switch owner.fence(request.command, request: request.requestID, operation: operation, candidate: candidate) {
         case .rejected(let code):
             recordAlias(request, fingerprint: fingerprint, partition: partition, admission: .rejected(code))
@@ -270,13 +268,13 @@ package final class RuntimeServiceCore {
         case .admitted:
             // A superseded candidate's fault is held until the replacement is installed, so the owner sees the new stop.
             var supersessionFault: ControlServiceFault?
-            if let module = stopModule {
+            if let scope = stopScope {
                 if let candidate {
                     supersessionFault = settleLogically(candidate, .superseded(by: operation))
                 }
-                dropQueuedStop(module)
-                stopSlots[module, default: RuntimeStopSlots()].queued = operation
-                candidates[module] = operation
+                dropQueuedStop(scope)
+                stopSlots[scope, default: RuntimeStopSlots()].queued = operation
+                candidates[scope] = operation
             } else if let ordinaryNext {
                 ordinaryUnquiesced = ordinaryNext
             }
@@ -288,7 +286,7 @@ package final class RuntimeServiceCore {
             recordAlias(request, fingerprint: fingerprint, partition: partition, admission: .accepted(operation))
             switch partition {
             case .ordinary, .quit: scheduleOrdinaryLaunch(operation)
-            case .stop(let module): scheduleStopLaunch(module)
+            case .stop(let scope): scheduleStopLaunch(scope)
             }
             sweepRetention()
             deliver(supersessionFault)
@@ -711,9 +709,9 @@ package final class RuntimeServiceCore {
         collections.proof(kind, revision: revision)?.total
     }
 
-    /// Whether a module's stop slots hold an active effect, and whether one is queued behind it.
-    func stopSlotState(_ module: ControlModule) -> (active: Bool, queued: Bool) {
-        let slots = stopSlots[module, default: RuntimeStopSlots()]
+    /// Whether a scope's stop slots hold an active effect, and whether one is queued behind it.
+    func stopSlotState(_ scope: RuntimeStopScope) -> (active: Bool, queued: Bool) {
+        let slots = stopSlots[scope, default: RuntimeStopSlots()]
         return (slots.active != nil, slots.queued != nil)
     }
 
@@ -828,8 +826,8 @@ package final class RuntimeServiceCore {
         let staged = stageRetained(outcome: outcome, operation: operation)
         record.logical = .settled
         operations[operation] = record
-        if let module = record.partition.stopModule, candidates[module] == operation {
-            candidates.removeValue(forKey: module)
+        if let scope = record.partition.stopScope, candidates[scope] == operation {
+            candidates.removeValue(forKey: scope)
         }
         storeOutcome(operation, staged.outcome, bytes: staged.bytes)
         observation.appendControl(staged.finished, bytes: staged.finishedBytes)
@@ -865,11 +863,11 @@ package final class RuntimeServiceCore {
                 assertionFailure("an ordinary quiescence found no unquiesced operation")
                 accountingFault = .quiescenceAccountingMismatch
             }
-        case .stop(let module):
-            if stopSlots[module, default: RuntimeStopSlots()].active == operation {
-                stopSlots[module, default: RuntimeStopSlots()].active = nil
-                if stopSlots[module, default: RuntimeStopSlots()].queued != nil {
-                    scheduleStopLaunch(module)
+        case .stop(let scope):
+            if stopSlots[scope, default: RuntimeStopSlots()].active == operation {
+                stopSlots[scope, default: RuntimeStopSlots()].active = nil
+                if stopSlots[scope, default: RuntimeStopSlots()].queued != nil {
+                    scheduleStopLaunch(scope)
                 }
             }
         case .quit:
@@ -882,11 +880,11 @@ package final class RuntimeServiceCore {
         deliver(accountingFault)
     }
 
-    /// Drops the module's queued stop, if any. It has not launched, so no effect is ever started for it. Its command is
+    /// Drops the scope's queued stop, if any. It has not launched, so no effect is ever started for it. Its command is
     /// released with its operation record, and nothing is orphaned.
-    private func dropQueuedStop(_ module: ControlModule) {
-        guard let queued = stopSlots[module, default: RuntimeStopSlots()].queued else { return }
-        stopSlots[module, default: RuntimeStopSlots()].queued = nil
+    private func dropQueuedStop(_ scope: RuntimeStopScope) {
+        guard let queued = stopSlots[scope, default: RuntimeStopSlots()].queued else { return }
+        stopSlots[scope, default: RuntimeStopSlots()].queued = nil
         if operations[queued]?.isQueued == true {
             operations.removeValue(forKey: queued)
         }
@@ -906,23 +904,23 @@ package final class RuntimeServiceCore {
         launch(operation)
     }
 
-    /// Queues one stop launch hop for a module, at most one at a time. The hop launches whichever operation is queued when
+    /// Queues one stop launch hop for a scope, at most one at a time. The hop launches whichever operation is queued when
     /// it runs, so a superseded launch is never started.
-    private func scheduleStopLaunch(_ module: ControlModule) {
-        guard stopSlots[module, default: RuntimeStopSlots()].launchQueued == false else { return }
-        stopSlots[module, default: RuntimeStopSlots()].launchQueued = true
-        // Strong, as an ordinary launch: a fenced Stop launches even when its caller has gone. At most one hop per module.
+    private func scheduleStopLaunch(_ scope: RuntimeStopScope) {
+        guard stopSlots[scope, default: RuntimeStopSlots()].launchQueued == false else { return }
+        stopSlots[scope, default: RuntimeStopSlots()].launchQueued = true
+        // Strong, as an ordinary launch: a fenced Stop launches even when its caller has gone. At most one hop per scope.
         scheduling.hop { [self] in
-            launchStop(module)
+            launchStop(scope)
         }
     }
 
-    private func launchStop(_ module: ControlModule) {
-        stopSlots[module, default: RuntimeStopSlots()].launchQueued = false
-        let slots = stopSlots[module, default: RuntimeStopSlots()]
+    private func launchStop(_ scope: RuntimeStopScope) {
+        stopSlots[scope, default: RuntimeStopSlots()].launchQueued = false
+        let slots = stopSlots[scope, default: RuntimeStopSlots()]
         guard slots.active == nil, let operation = slots.queued else { return }
-        stopSlots[module, default: RuntimeStopSlots()].queued = nil
-        stopSlots[module, default: RuntimeStopSlots()].active = operation
+        stopSlots[scope, default: RuntimeStopSlots()].queued = nil
+        stopSlots[scope, default: RuntimeStopSlots()].active = operation
         launch(operation)
     }
 

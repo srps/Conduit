@@ -117,7 +117,7 @@ Required daemon commands:
 
 - `status`: return the latest `ControlRuntimeSnapshot`.
 - `start`: start runtime and apply configured platform side effects.
-- `stop`: stop runtime and clear configured platform side effects.
+- `stop`: stop runtime, clear configured platform side effects and leave the saved settings alone. The daemon keeps running.
 - `reload`: reload persisted config and apply `ConfigDiff` by subsystem.
 - `set-profile <name>`: switch active profile, persist, reload.
 - `test-upstream <name>`: run a bounded reachability/auth probe.
@@ -202,9 +202,8 @@ The daemon therefore saves the NTLM hash itself, sent by the app over a private 
 
 ### Step 4: Serve the Control Socket
 
-- Serve the host's control service with `RuntimeSocketServer`.
-- Implement `status`, `start`, `stop`, `reload`, and `events`.
-- Point `pmctl status/reload/stop/events` at the live daemon.
+- Done: the daemon serves `status`, `start`, `stop`, `reload` and upstream tests to `pmctl` ([0080](decisions/0080-stop-and-start-everything.md)).
+- `pmctl events` still reads the event file.
 
 ### Step 5: LaunchAgent Lifecycle
 

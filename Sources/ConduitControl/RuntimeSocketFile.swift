@@ -65,8 +65,9 @@ final class RuntimeSocketFile {
     private let lock: Int32
     private var released = false
 
-    /// Connections the kernel holds while the server is at its limit. The next one is refused, and its client reports that nothing was sent.
-    private static let backlog: Int32 = 16
+    /// Connections the kernel holds while the server is at its limit or has no processor. The next one is refused, and its client tries
+    /// again for a while. It is the most macOS allows by default (`kern.ipc.somaxconn`).
+    private static let backlog: Int32 = 128
 
     /// Each step leaves a state the next start can clear, wherever a crash lands. The socket is made under a second name, recorded, and
     /// then moved to its path, so an unrecorded socket is never at the path.

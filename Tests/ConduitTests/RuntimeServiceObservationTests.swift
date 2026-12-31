@@ -421,7 +421,7 @@ final class RuntimeServiceObservationTests: XCTestCase {
         }
         XCTAssertNil(transport.lanes.reserve(.read, onQuiesced: nil), "the read lane is full")
         for module in ControlModule.allCases {
-            XCTAssertNotNil(transport.lanes.reserve(.stop(module), onQuiesced: nil), "a stop lane is independent of the read lane")
+            XCTAssertNotNil(transport.lanes.reserve(.stop(.module(module)), onQuiesced: nil), "a stop lane is independent of the read lane")
         }
         XCTAssertNotNil(transport.lanes.reserve(.ordinary, onQuiesced: nil))
     }

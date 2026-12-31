@@ -66,14 +66,14 @@ final class RuntimeServiceProfilePressureTests: XCTestCase {
     @RuntimeActor func testCandidateStopLanePerModuleHoldsItsReservationsWhileOtherModulesStayAdmitted() async throws {
         let limits = try RuntimeServiceProfileCandidate.limits()
         try await RuntimeServicePressure.run(limits: limits) { fixture in
-            let stopLane = limits.stopLaneCapacityPerModule
+            let stopLane = limits.stopLaneCapacityPerScope
             let attempts = stopLane + 1
             let dns = RuntimeServicePressure.Tally()
             for n in 0..<attempts {
                 try fixture.launch(900 + n, .submit(RuntimeServiceFixtures.request(900 + n, .stop(.dns))), tally: dns)
             }
             let reserved = await awaitState {
-                fixture.transport.lanes.inFlight(.stop(.dns)) == stopLane && dns.laneBusy == attempts - stopLane
+                fixture.transport.lanes.inFlight(.stop(.module(.dns))) == stopLane && dns.laneBusy == attempts - stopLane
             }
             XCTAssertTrue(reserved, "the dns Stop lane holds exactly its own reservations, and refuses the one beyond them")
 
@@ -82,7 +82,7 @@ final class RuntimeServiceProfilePressureTests: XCTestCase {
                 try fixture.launch(950 + index, .submit(RuntimeServiceFixtures.request(950 + index, .stop(module))), tally: others)
             }
             let othersReserved = await awaitState {
-                fixture.transport.lanes.inFlight(.stop(.proxy)) == 1 && fixture.transport.lanes.inFlight(.stop(.tunnels)) == 1
+                fixture.transport.lanes.inFlight(.stop(.module(.proxy))) == 1 && fixture.transport.lanes.inFlight(.stop(.module(.tunnels))) == 1
             }
             XCTAssertTrue(othersReserved, "the other modules' Stops are admitted while dns holds its lane")
             try await fixture.drain(rounds: stopLane + 2, stage: "stop-lane")

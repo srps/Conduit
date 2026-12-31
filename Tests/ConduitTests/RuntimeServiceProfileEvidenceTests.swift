@@ -29,7 +29,7 @@ enum RuntimeServiceProfileCandidate {
             ordinaryLaneCapacity: 8,
             readLaneCapacity: 8,
             streamLaneCapacity: 8,
-            stopLaneCapacityPerModule: 2,
+            stopLaneCapacityPerScope: 2,
             subscriberLimit: 8,
             ringCapacity: 512,
             ringByteCapacity: 1_048_576,
@@ -360,6 +360,8 @@ final class RuntimeServiceProfileEvidenceTests: XCTestCase {
         )
         let commands: [(label: String, command: ControlRuntimeCommand)] = [
             ("submit-stop", .stop(.tunnels)),
+            ("submit-stop-runtime", .stopRuntime),
+            ("submit-start-runtime", .startRuntime(ifLifecycleRevision: lifecycle)),
             ("submit-restart", .restart(.tunnels, ifLifecycleRevision: lifecycle)),
             // Only a proxy Restart may name the companion's DNS revision, so this is the widest Restart now (decision 0036).
             ("submit-restart-companion", .restart(.proxy, ifLifecycleRevision: lifecycle, conditionalDNSRevision: lifecycle)),
@@ -539,6 +541,7 @@ final class RuntimeServiceProfileEvidenceTests: XCTestCase {
             ("preferences-receipt", .preferencesSettled(preferences)),
             ("stop-dns-disable", try completed(.stop, .dnsDisable(disable))),
             ("stop-settled", try completed(.stop, .settled)),
+            ("stop-runtime-settled", try completed(.stopRuntime, .settled)),
             ("credentials-changed", try completed(.credentialsChanged, .settled)),
             ("quit-settled", try completed(.quit, .settled)),
             ("test-dns", try completed(.testDNS, .dnsLiveness(ControlDNSLivenessProbe(port: try ControlPort(65_535), answered: false)))),

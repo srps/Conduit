@@ -40,15 +40,15 @@ final class RuntimeServiceWorkTests: XCTestCase {
         harness.scheduling.drainAll()
 
         XCTAssertEqual(harness.owner.startedOperations, [stopA, restart], "only the running stop and the restart launch, never the superseded queued stop")
-        XCTAssertEqual(harness.core.stopSlotState(.dns).active, true, "the old effect still holds the module's active slot")
-        XCTAssertEqual(harness.core.stopSlotState(.dns).queued, true, "only the newest stop waits behind it")
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).active, true, "the old effect still holds the module's active slot")
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).queued, true, "only the newest stop waits behind it")
         XCTAssertEqual(harness.core.runningOperationCount, 2, "the old stop and the restart are still physically running")
 
         harness.owner.quiesce(stopA)
         harness.scheduling.drainAll()
         XCTAssertEqual(harness.owner.startedOperations, [stopA, restart, stopC], "the newest stop launches after the old one quiesces")
-        XCTAssertEqual(harness.core.stopSlotState(.dns).queued, false)
-        XCTAssertEqual(harness.core.stopSlotState(.dns).active, true)
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).queued, false)
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).active, true)
     }
 
     @RuntimeActor func testAStopFloodNeverRunsMoreThanOneActiveAndOneQueuedPerModule() async throws {
@@ -66,7 +66,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
         XCTAssertEqual(harness.owner.startedOperations, [first], "only the running stop has started")
         XCTAssertEqual(harness.owner.fenceLog.count, 41, "every fresh stop reached the owner")
         XCTAssertEqual(harness.core.liveOperationCount, 2, "the running stop and the newest queued stop, and nothing else")
-        XCTAssertEqual(harness.core.stopSlotState(.dns).queued, true)
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).queued, true)
     }
 
     @RuntimeActor func testAnUnstartedSupersededStopNeverStarts() async throws {
@@ -160,7 +160,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
 
         harness.owner.settle(first, with: .failed(.effectFailed))
         XCTAssertEqual(RuntimeServiceFixtures.lookup(harness.core, first), .finished(.superseded(by: second)))
-        XCTAssertEqual(harness.core.stopSlotState(.dns).queued, true, "the newest stop still waits, untouched by the late report")
+        XCTAssertEqual(harness.core.stopSlotState(.module(.dns)).queued, true, "the newest stop still waits, untouched by the late report")
     }
 
     // MARK: - Alias floods never pin, and never block a fence
@@ -287,7 +287,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
         harness.owner.onFault = { [weak core] _ in
             guard let core else { return }
             pendingInCallback = core.pendingOperationCount
-            queuedInCallback = core.stopSlotState(.dns).queued
+            queuedInCallback = core.stopSlotState(.module(.dns)).queued
             liveInCallback = core.liveOperationCount
         }
 
@@ -413,7 +413,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
             ordinaryLaneCapacity: 1,
             readLaneCapacity: 1,
             streamLaneCapacity: 1,
-            stopLaneCapacityPerModule: 1,
+            stopLaneCapacityPerScope: 1,
             subscriberLimit: 1,
             ringCapacity: 1,
             ringByteCapacity: 4096,
@@ -441,14 +441,15 @@ final class RuntimeServiceWorkTests: XCTestCase {
     /// The budget is the exact sum of every term it names, computed here independently from the limit values.
     @RuntimeActor func testTheRetainedByteBudgetIsTheExactSumOfEveryTerm() async throws {
         let limits = try RuntimeServiceFixtures.limits()
-        let modules = ControlModule.allCases.count
-        // Ordinary, the quit's, and one per stop module.
-        let partitions = 2 + modules
+        // Each module's Stop, and the whole runtime's.
+        let stopScopes = ControlModule.allCases.count + 1
+        // Ordinary, the quit's, and one per stop scope.
+        let partitions = 2 + stopScopes
         let collectionKinds = ControlCollectionKind.allCases.count
-        // Two slots per stop module, and the quit with its configuration and preferences final saves.
-        let operations = limits.ordinaryPendingCapacity + 2 * modules + 3
+        // Two slots per stop scope, and the quit with its configuration and preferences final saves.
+        let operations = limits.ordinaryPendingCapacity + 2 * stopScopes + 3
         // The quit's own lane holds one ordinary-frame reservation.
-        let laneCount = limits.ordinaryLaneCapacity + limits.readLaneCapacity + limits.streamLaneCapacity + limits.stopLaneCapacityPerModule * modules + 1
+        let laneCount = limits.ordinaryLaneCapacity + limits.readLaneCapacity + limits.streamLaneCapacity + limits.stopLaneCapacityPerScope * stopScopes + 1
         XCTAssertEqual(limits.operationCapacity, operations)
         XCTAssertEqual(limits.laneCount, laneCount)
         XCTAssertEqual(limits.laneRetainedBytes, laneCount * (2 * limits.maxRequestBytes + 2 * limits.maxReplyBytes))
@@ -468,7 +469,7 @@ final class RuntimeServiceWorkTests: XCTestCase {
     /// its reserved final saves, and the private custody's terms at the private frame caps, which stay outside the ordinary budget.
     @RuntimeActor func testTheStructuralTermsComeFromTheTableTheQuitAndThePrivateCustody() async throws {
         let limits = try RuntimeServiceFixtures.limits()
-        XCTAssertEqual(RuntimePartition.all.count, ControlModule.allCases.count + 2)
+        XCTAssertEqual(RuntimePartition.all.count, ControlModule.allCases.count + 3)
         XCTAssertTrue(RuntimePartition.all.contains(.quit))
         XCTAssertEqual(RuntimeServiceLimits.quitPartitionOperations, 1 + ControlQuitFlush.Part.allCases.count)
         XCTAssertEqual(

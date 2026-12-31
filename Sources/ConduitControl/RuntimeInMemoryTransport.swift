@@ -820,12 +820,12 @@ package struct RuntimeInMemoryTransport: ControlRuntimeTransport {
         }
     }
 
-    /// Ordinary commands, each module's stop, the quit and reads each have their own lane.
+    /// Ordinary commands, each scope's stop, the quit and reads each have their own lane.
     private func laneOf(_ envelope: ControlRuntimeRequest) -> RuntimeLane {
         switch envelope.call {
         case .submit(let submit):
             switch RuntimePartition.of(submit.command) {
-            case .stop(let module): return .stop(module)
+            case .stop(let scope): return .stop(scope)
             case .quit: return .quit
             case .ordinary: return .ordinary
             }

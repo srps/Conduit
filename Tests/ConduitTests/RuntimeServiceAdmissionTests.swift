@@ -79,6 +79,28 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
         }
     }
 
+    /// `pmctl stop` must work on a host that is busy or stuck, and no module's Stops may take its place (decision 0080).
+    @RuntimeActor func testTheRuntimeStopIsAdmittedWithEveryOtherPlaceTaken() async throws {
+        let harness = try RuntimeServiceHarness(ordinaryPending: 1)
+        defer { harness.finishOwnerHops() }
+        _ = harness.core.submit(try RuntimeServiceFixtures.request(1, .restart(.proxy, ifLifecycleRevision: lifecycle)))
+        for (id, module) in ControlModule.allCases.enumerated() {
+            guard case .accepted = harness.core.submit(try RuntimeServiceFixtures.request(10 + id, .stop(module))) else {
+                return XCTFail("\(module): each module's Stop has its own place")
+            }
+        }
+        XCTAssertEqual(
+            harness.core.submit(try RuntimeServiceFixtures.request(2, .startRuntime(ifLifecycleRevision: lifecycle))), .rejected(.queueFull),
+            "a Start is ordinary work"
+        )
+
+        guard case .accepted(let stop) = harness.core.submit(try RuntimeServiceFixtures.request(3, .stopRuntime)) else {
+            return XCTFail("the whole runtime's Stop has its own place")
+        }
+        XCTAssertEqual(harness.core.submit(try RuntimeServiceFixtures.request(4, .stopRuntime)), .joined(stop))
+        XCTAssertEqual(harness.owner.fenceLog.last?.candidate, stop, "a repeated one is offered its own scope's Stop, never a module's")
+    }
+
     @RuntimeActor func testOrdinaryQueueFullIsNotRecordedSoARetryIsAdmittedLater() async throws {
         let harness = try RuntimeServiceHarness(ordinaryPending: 1)
         defer { harness.finishOwnerHops() }
@@ -113,7 +135,7 @@ final class RuntimeServiceAdmissionTests: XCTestCase {
             XCTAssertEqual(harness.core.submit(request), .rejected(.hostStopping), "\(module): the owner's rejection is the admission")
             XCTAssertEqual(harness.core.submit(request), .rejected(.hostStopping), "\(module): the recorded rejection is recovered")
             XCTAssertEqual(harness.owner.fenceLog.count, 1, "\(module): a recovered rejection is never fenced again")
-            XCTAssertEqual(harness.core.stopSlotState(module).queued, false, "\(module): a rejected stop takes no stop slot")
+            XCTAssertEqual(harness.core.stopSlotState(.module(module)).queued, false, "\(module): a rejected stop takes no stop slot")
             XCTAssertEqual(harness.core.liveOperationCount, 0, "\(module): a rejected stop creates no operation")
             XCTAssertTrue(harness.owner.startedOperations.isEmpty, "\(module): no effect is started for a rejection")
 

@@ -99,6 +99,8 @@ final class RuntimeClientCodecTests: XCTestCase {
             .refreshPreflight(helperReplaced: true),
             .credentialsChanged,
             .checkSystemDNSRelease,
+            .startRuntime(ifLifecycleRevision: try XCTUnwrap(ControlLifecycleRevision(rawValue: 4))),
+            .stopRuntime,
         ]
         for command in commands {
             let message = try submit(command)

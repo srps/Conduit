@@ -145,7 +145,7 @@ and reconnect the UI to the same runtime.
    subscriptions from `ConduitDaemon`, over one protocol for the app, `pmctl`
    and `pm-proxy` ([0078](docs/decisions/0078-one-control-protocol.md)). Define operation phases ([#375](https://github.com/srps/Conduit/issues/375)),
    resolve lost Quit replies within their deadline ([#468](https://github.com/srps/Conduit/issues/468)) and reject pages
-   from a different host ([#470](https://github.com/srps/Conduit/issues/470)). `pm-proxy` and `pmctl` already use it. Keep `pm-proxy` isolated from macOS settings.
+   from a different host ([#470](https://github.com/srps/Conduit/issues/470)). `ConduitDaemon`, `pm-proxy` and `pmctl` already use it. Keep `pm-proxy` isolated from macOS settings.
 2. **User-session LaunchAgent.** Establish exclusive ownership ([#48](https://github.com/srps/Conduit/issues/48)),
    readiness, installation, upgrade and crash recovery. Preserve external
    changes and retire the AppleScript writer. Review helper boundaries ([#32](https://github.com/srps/Conduit/issues/32), [#76](https://github.com/srps/Conduit/issues/76))

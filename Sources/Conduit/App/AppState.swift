@@ -1592,13 +1592,13 @@ final class AppState: ObservableObject {
     private func dnsWriterFenceRefusal(_ command: ControlRuntimeCommand) -> String? {
         guard helperUninstallFence else { return nil }
         switch command {
-        case .start(.dns, _, _), .restart(.dns, _, _):
+        case .start(.dns, _, _), .restart(.dns, _, _), .startRuntime:
             return "dns_start"
         case .start(_, _, .some), .restart(_, _, .some):
             return "dns_companion"
         case .reload:
             return "reload"
-        case .start, .restart, .stop, .testDNS, .testUpstream, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged,
+        case .start, .restart, .stop, .stopRuntime, .testDNS, .testUpstream, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged,
              .checkSystemDNSRelease, .quit:
             return nil
         }

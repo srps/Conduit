@@ -97,11 +97,13 @@ enum HeadlessControlScenario {
             check("an upstream that is off can be tested", false)
         }
 
-        check("the DNS stops on its own", result(try await run(.stop(.dns))) == .settled)
-        let half = try await client.readSnapshot(deadline: soon)
-        check("and the proxy goes on", half.dnsRunState == .stopped && half.proxyState == .running && ends == 0)
-        check("the proxy stops", result(try await run(.stop(.proxy))) == .settled)
-        check("the last Stop ends the process, once", ends == 1)
+        let oneModule = try await run(.stop(.dns))
+        let start = try await run(.startRuntime(ifLifecycleRevision: reloaded.stamp.lifecycleRevision))
+        check("a Stop of one module and a Start are refused", oneModule == nil && start == nil && ends == 0)
+        check("a Stop of everything completes", result(try await run(.stopRuntime)) == .settled)
+        let down = orchestrator.snapshot
+        check("everything is down, and the process ends once",
+              down.runtimeStatus.state == .stopped && down.dnsRunState == .stopped && ends == 1)
         await server.stop()
 
         return ScenarioResult(

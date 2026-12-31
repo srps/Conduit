@@ -3,7 +3,7 @@ import ConduitShared
 import Foundation
 import ProxyKernel
 
-/// One lane of the in-memory transport. Ordinary commands, reads, parked stream pulls and each module's stop have separate
+/// One lane of the in-memory transport. Ordinary commands, reads, parked stream pulls and each scope's stop have separate
 /// finite capacity, so a full ordinary lane never consumes a stop's slot, and parked stream pulls never refuse a status read.
 /// A stalled owner fills only the lanes that carry its traffic.
 package enum RuntimeLane: Hashable, Sendable {
@@ -12,7 +12,7 @@ package enum RuntimeLane: Hashable, Sendable {
     case read
     /// The next-frame pulls of open subscriptions. Each pull holds one reservation until its wait ends.
     case stream
-    case stop(ControlModule)
+    case stop(RuntimeStopScope)
     /// The process quit's own lane, so a full ordinary lane never holds it. One slot: the host admits one quit.
     case quit
     /// The composition's one private transfer (decisions 0021 and 0034). Its counter is the private custody's own, shared by every
@@ -74,7 +74,7 @@ package final class RuntimeLaneCounter: @unchecked Sendable {
         case .ordinary: limits.ordinaryLaneCapacity
         case .read: limits.readLaneCapacity
         case .stream: limits.streamLaneCapacity
-        case .stop: limits.stopLaneCapacityPerModule
+        case .stop: limits.stopLaneCapacityPerScope
         case .quit: RuntimeServiceLimits.quitLaneCapacity
         case .privateTransfer: RuntimeServiceLimits.privateTransferCapacity
         }

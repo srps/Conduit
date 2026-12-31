@@ -7,6 +7,8 @@ package enum ControlRejectionCode: String, Codable, Sendable, Equatable, CaseIte
     case notImplemented = "not_implemented"
     case staleRevision = "stale_revision"
     case unknownUpstream = "unknown_upstream"
+    /// DNS was turned off and that is not saved yet, so a Start of the whole runtime cannot tell whether DNS belongs to it.
+    case stopSaveOwed = "stop_save_owed"
     case queueFull = "queue_full"
     case hostStopping = "host_stopping"
     case deadlineExpired = "deadline_expired"
@@ -28,6 +30,7 @@ package enum ControlRejectionCode: String, Codable, Sendable, Equatable, CaseIte
         case .notImplemented: "This command is not available in this runtime yet."
         case .staleRevision: "The command was made against a revision that is no longer current."
         case .unknownUpstream: "The upstream is not in the referenced configuration."
+        case .stopSaveOwed: "DNS was turned off, but that could not be saved yet. Check that the settings file can be written, then try again."
         case .queueFull: "The runtime has no free command slot right now."
         case .hostStopping: "The runtime is shutting down and admits no new commands."
         case .deadlineExpired: "The time budget ended before the command was admitted."
@@ -252,7 +255,7 @@ package struct ControlCompletion: Codable, Sendable, Equatable {
     /// its closed cause when no commit ran.
     private static func pairs(command: ControlRuntimeCommandKind, result: ControlCommandResult) -> Bool {
         switch (command, result) {
-        case (.stop, .settled), (.quit, .settled), (.credentialsChanged, .settled): true
+        case (.stop, .settled), (.stopRuntime, .settled), (.quit, .settled), (.credentialsChanged, .settled): true
         case (.stop, .dnsDisable): true
         case (.testUpstream, .upstreamProbe): true
         case (.testDNS, .dnsLiveness): true

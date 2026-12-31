@@ -16,7 +16,7 @@ final class RuntimeServiceShippingProfileTests: XCTestCase {
     @RuntimeActor func testTheProfileConstructsAtExactlyItsMeasuredBudgetAndRefusesOneByteLess() async throws {
         let limits = try Profile.inProcessApp().limits
         print("RUNTIME-SHIPPING-PROFILE retainedByteBudget=\(limits.retainedByteBudget) ceiling=\(limits.retainedByteCeiling)")
-        XCTAssertEqual(limits.retainedByteBudget, 17_082_600, "the measured candidate's budget")
+        XCTAssertEqual(limits.retainedByteBudget, 17_239_092, "the measured candidate's budget, and the whole-runtime Stop's lane (0080)")
         XCTAssertEqual(limits.retainedByteBudget, limits.retainedByteCeiling, "no headroom hides a grown term")
         XCTAssertThrowsError(try RuntimeServiceLimits(
             maxRequestBytes: Profile.maxRequestBytes, maxReplyBytes: Profile.maxReplyBytes,
@@ -24,7 +24,7 @@ final class RuntimeServiceShippingProfileTests: XCTestCase {
             ordinaryPendingCapacity: Profile.ordinaryPendingCapacity, outcomeCapacity: Profile.outcomeCapacity,
             outcomeByteCapacity: Profile.outcomeBytes, retentionAge: .seconds(Profile.retentionSeconds), janitorBatch: 16,
             ordinaryLaneCapacity: Profile.laneCapacity, readLaneCapacity: Profile.laneCapacity, streamLaneCapacity: Profile.laneCapacity,
-            stopLaneCapacityPerModule: Profile.stopLaneCapacityPerModule, subscriberLimit: Profile.subscriberLimit,
+            stopLaneCapacityPerScope: Profile.stopLaneCapacityPerScope, subscriberLimit: Profile.subscriberLimit,
             ringCapacity: Profile.ringCapacity, ringByteCapacity: Profile.ringBytes, maxEventBytes: Profile.maxEventBytes,
             ingressCapacity: Profile.ringCapacity, ingressByteCapacity: Profile.ringBytes, drainItemsPerTurn: Profile.drainItems,
             drainBytesPerTurn: Profile.drainBytes, controlLogCapacity: Profile.controlLogCapacity,
@@ -52,7 +52,7 @@ final class RuntimeServiceShippingProfileTests: XCTestCase {
         XCTAssertEqual(profile.collectionRowBudget, ControlRowBudget(maxRows: 10_000, maxBytes: 4_194_304))
         XCTAssertEqual(limits.subscriberLimit, 4)
         XCTAssertEqual(limits.ordinaryPendingCapacity, 8)
-        XCTAssertEqual([limits.ordinaryLaneCapacity, limits.readLaneCapacity, limits.streamLaneCapacity, limits.stopLaneCapacityPerModule], [4, 4, 4, 1])
+        XCTAssertEqual([limits.ordinaryLaneCapacity, limits.readLaneCapacity, limits.streamLaneCapacity, limits.stopLaneCapacityPerScope], [4, 4, 4, 1])
         XCTAssertEqual(limits.retentionAge, .seconds(300))
         XCTAssertEqual(limits.collectionRowRetentionAge, .seconds(60))
         XCTAssertEqual(AppTiming.quitTotal, .seconds(10), "the owner's total Quit budget is the app's, not a request timeout")

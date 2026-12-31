@@ -260,7 +260,7 @@ final class RuntimeServiceModelTests: XCTestCase {
     /// The service's observable state, after one step, against the reference.
     @RuntimeActor private func compareWork(_ harness: RuntimeServiceHarness, _ model: WorkReferenceModel, step: Int, action: WorkAction) -> String? {
         for module in [ControlModule.dns, .proxy] {
-            let observed = harness.core.stopSlotState(module)
+            let observed = harness.core.stopSlotState(.module(module))
             let expected = model.slots(of: module)
             if observed.active != expected.active || observed.queued != expected.queued {
                 return "step \(step) \(action): \(module) slots are \(observed), expected \(expected)"

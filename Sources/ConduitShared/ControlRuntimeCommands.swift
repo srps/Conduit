@@ -14,6 +14,8 @@ package enum ControlRuntimeCommandKind: String, Codable, Sendable, Equatable, Ca
     case stop
     case start
     case restart
+    case startRuntime = "start-runtime"
+    case stopRuntime = "stop-runtime"
     case testDNS = "test-dns"
     case testUpstream = "test-upstream"
     case refreshPreflight = "refresh-preflight"
@@ -91,7 +93,7 @@ package struct ControlUpstreamReference: Codable, Sendable, Equatable {
 
 /// An explicit intent. Config apply is not defined on this wire: editor values travel on the private editor request.
 package enum ControlRuntimeCommand: Codable, Sendable, Equatable {
-    /// Stops one module for this session. Admission sets the session fence.
+    /// Turns one module off. Admission sets its fence, and DNS is also saved as turned off (decision 0015).
     case stop(ControlModule)
     /// The saved-value Start of one module, as the app's menu, Overview and shortcut controls ask it (decision 0037): it carries no
     /// configuration value, and its preparation captures the saved pair once. It is admitted only while the module's lifecycle revision is
@@ -110,6 +112,11 @@ package enum ControlRuntimeCommand: Codable, Sendable, Equatable {
         ifLifecycleRevision: ControlLifecycleRevision,
         conditionalDNSRevision: ControlLifecycleRevision? = nil
     )
+    /// Starts every module the saved settings turn on, only if the whole-host lifecycle revision still matches (decision 0080). It changes no
+    /// setting, and it settles with the receipt of a saved Start, which names each module's result.
+    case startRuntime(ifLifecycleRevision: ControlLifecycleRevision)
+    /// Stops every module and changes no setting, so the next Start brings back what ran (decision 0080).
+    case stopRuntime
     case testDNS
     case testUpstream(ControlUpstreamReference)
     /// One helper and integration preflight pass that begins after this request was admitted. `helperReplaced` says the client has just
@@ -140,6 +147,8 @@ package enum ControlRuntimeCommand: Codable, Sendable, Equatable {
         case .stop: .stop
         case .start: .start
         case .restart: .restart
+        case .startRuntime: .startRuntime
+        case .stopRuntime: .stopRuntime
         case .testDNS: .testDNS
         case .testUpstream: .testUpstream
         case .refreshPreflight: .refreshPreflight
@@ -188,6 +197,14 @@ package enum ControlRuntimeCommand: Codable, Sendable, Equatable {
                 ifLifecycleRevision: try container.decode(ControlLifecycleRevision.self, forKey: .lifecycleRevision),
                 conditionalDNSRevision: companion
             )
+        case .startRuntime:
+            self = .startRuntime(ifLifecycleRevision: try container.decode(ControlLifecycleRevision.self, forKey: .lifecycleRevision))
+        case .stopRuntime:
+            // As a reload: a known key belongs to another command. A Stop that names a module must not stop the others.
+            guard container.allKeys.allSatisfy({ $0 == .type }) else {
+                throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "a whole-runtime Stop carries nothing")
+            }
+            self = .stopRuntime
         case .testDNS:
             self = .testDNS
         case .testUpstream:
@@ -234,7 +251,9 @@ package enum ControlRuntimeCommand: Codable, Sendable, Equatable {
             try container.encode(module, forKey: .module)
             try container.encode(revision, forKey: .lifecycleRevision)
             try container.encodeIfPresent(companion, forKey: .conditionalDNSRevision)
-        case .testDNS, .credentialsChanged, .reload, .checkSystemDNSRelease:
+        case .startRuntime(let revision):
+            try container.encode(revision, forKey: .lifecycleRevision)
+        case .stopRuntime, .testDNS, .credentialsChanged, .reload, .checkSystemDNSRelease:
             break
         case .refreshPreflight(let helperReplaced):
             try container.encode(helperReplaced, forKey: .helperReplaced)

@@ -53,9 +53,12 @@ package final class RuntimeHost {
     /// The control operations this host admitted at the service's fence and has not launched yet. The service bounds them: its ordinary
     /// capacity, and at most one queued Stop per module, whose replacement is dropped here in the same fence turn.
     var controlAdmissions: [ControlOperationID: RuntimeControlAdmission] = [:]
-    /// The latest control Stop admitted for each module and the revision its fence took, so a repeated Stop joins it while that fence is
-    /// still the module's latest admission. Three fixed slots.
-    var controlStops = PrivateModuleSlots<RuntimeControlStop?>(proxy: nil, dns: nil, tunnels: nil)
+    /// The latest control Stop admitted for each scope and the revision its fence took, so a repeated Stop joins it while that fence is
+    /// still the latest admission of every module it stops. At most one per scope.
+    var controlStops: [RuntimeStopScope: RuntimeControlStop] = [:]
+    /// Whether a client may quit this host. Only a client in the host's own process may: that process ends with the host. After a Quit from
+    /// a socket the daemon would stay up with a host that can never start again (decision 0080).
+    var admitsControlQuit = true
     /// The private updates admitted and not launched yet, with their frozen inputs. The composition's one frozen-input slot bounds it to one.
     var privateUpdates: [ControlOperationID: RuntimePrivateUpdate] = [:]
     /// The quit's one reserved draft flush, once a quit opened it.
@@ -66,6 +69,8 @@ package final class RuntimeHost {
     /// Start, Stop and reload calls begun and not yet finished. A settle reads it, so a call that has not yet reached the lane or the
     /// workflow, still waiting for launch recovery, is seen.
     var pendingAdmissions = 0
+    /// Starts and Stops admitted so far. The workflow's generation also moves when a Start fails, so it cannot say that a newer command came.
+    var admittedCommands = 0
     let environment: RuntimeEnvironment
     let logger: any LogSink
     let eventWriter: RuntimeEventFileWriter

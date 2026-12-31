@@ -79,7 +79,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   `proxyState`. The process ID is no longer in the status (#483).
 - `pmctl stop` and `pmctl reload` now wait and report the result. Before,
   `stop` returned as soon as `pm-proxy` had received it.
-- `pmctl start` and `pmctl set-profile` are removed. They never worked.
+- `pmctl` now controls `ConduitDaemon`. `pmctl stop` stops the proxy, DNS and
+  tunnels and changes no saved setting. `pmctl start` starts them again. The
+  daemon keeps running between the two.
+- `pmctl set-profile` is removed. It never worked.
 - `pm-proxy` no longer takes over or removes a control socket that another
   process made. If an older `pm-proxy` crashed, it may have left a
   `control.sock` in its state directory. Remove that file once (#483).

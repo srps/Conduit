@@ -84,7 +84,7 @@ and bounded cancellable subscriptions using the same versioned contract in
 memory and later over a socket. It must define command completion, cancellation
 after acceptance, deadline/unknown-outcome handling, initial-snapshot ordering,
 replay gaps and slow-subscriber behavior. The implemented v2 framed client now
-serves the app candidate through the shared host, and `pmctl` and `pm-proxy` over a socket. `ControlDaemonStatus` remains
+serves the app candidate through the shared host, and the daemon and `pm-proxy` serve `pmctl` over a socket. `ControlDaemonStatus` remains
 only in the daemon's ready file and its `--print-status` output. The v2 values eliminate contradictory outcomes and
 duplicate derived state, keep private values out of ordinary control/status/events and use the explicitly encoded private
 configuration boundary (0018), preserving existing wire compatibility deliberately.

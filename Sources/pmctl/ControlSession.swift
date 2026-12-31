@@ -22,45 +22,75 @@ struct ControlSession {
     }
 
     func status() async throws -> ControlRuntimeSnapshot {
-        try await explained { try await client.readSnapshot(deadline: after(Self.answerTime)) }
+        try await explained { try await whileBusy { try await client.readSnapshot(deadline: after(Self.answerTime)) } }
     }
 
-    /// Stops every module that runs, the proxy last. False when none does.
-    ///
-    /// `pm-proxy` ends with its last module and closes the socket only then, so once a Stop was admitted a socket that is gone means that
-    /// everything stopped.
-    func stop() async throws -> Bool {
+    /// Starts everything the settings turn on, and returns the modules that run because of it.
+    func start() async throws -> [ControlModule] {
         let snapshot = try await status()
-        var running: [ControlModule] = []
-        if snapshot.tunnelsRunState != .stopped { running.append(.tunnels) }
-        if snapshot.dnsRunState != .stopped { running.append(.dns) }
-        if snapshot.proxyState != .stopped { running.append(.proxy) }
-
-        var admitted = false
-        for module in running {
-            do {
-                let operation = try await submit(.stop(module), at: snapshot)
-                admitted = true
-                switch try await outcome(of: operation, at: snapshot) {
-                // A newer Stop that took this one's place stops the same module.
-                case .completed, .superseded: break
-                case let other: throw ControlSessionError("Conduit did not stop its \(module.rawValue): \(Self.describe(other))")
-                }
-            } catch let error as RuntimeClientError where admitted && error.meansHostIsGone {
-                return true
-            } catch {
-                throw explain(error)
-            }
+        let outcome = try await explained {
+            try await self.outcome(of: try await submit(.startRuntime(ifLifecycleRevision: snapshot.stamp.lifecycleRevision), at: snapshot), at: snapshot)
         }
-        return !running.isEmpty
+        guard case .configurationSettled(let receipt) = outcome else { throw ControlSessionError(Self.describe(outcome)) }
+        let failed = receipt.modules.filter { ![.started, .notConfigured].contains($0.result) }
+        guard failed.isEmpty else {
+            let modules = failed.map { "\($0.module.rawValue) (\($0.result.rawValue))" }.joined(separator: ", ")
+            throw ControlSessionError("Conduit did not start everything: \(modules). Run pmctl status for the reason.")
+        }
+        return receipt.modules.filter { $0.result == .started }.map(\.module)
     }
 
-    func reload() async throws {
+    /// Stops everything and changes no setting. It is sent whatever the status shows: a Start that is admitted and not launched yet still
+    /// shows as stopped, and only a Stop keeps it from going ahead.
+    ///
+    /// `pm-proxy` ends with its Stop, so a host that is gone once a Stop may have arrived can have stopped. A host removes its socket only
+    /// when everything is down. One that was killed leaves it there, and launchd may be starting another.
+    func stop() async throws {
         let snapshot = try await status()
-        guard case .reload(let result) = try await run(.reload, at: snapshot) else { throw Self.unexpectedAnswer }
+        var sent = false
+        do {
+            let operation = try await submit(.stopRuntime, at: snapshot) { sent = true }
+            // A newer Stop that took this one's place stops the same modules.
+            switch try await outcome(of: operation, at: snapshot) {
+            case .completed, .superseded: return
+            case let other: throw ControlSessionError("Conduit did not stop everything: \(Self.describe(other))")
+            }
+        } catch let error as RuntimeClientError where sent && error.meansHostIsGone {
+            guard try await socketIsRemoved() else {
+                throw ControlSessionError("Conduit no longer answers and did not confirm the stop. Run pmctl status to see whether it runs.")
+            }
+        } catch {
+            throw explain(error)
+        }
+    }
+
+    private func socketIsRemoved() async throws -> Bool {
+        let deadline = after(Self.answerTime)
+        while FileManager.default.fileExists(atPath: socketPath) {
+            guard deadline.remaining(at: .now) > .zero else { return false }
+            try await Task.sleep(for: Self.pollInterval)
+        }
+        return true
+    }
+
+    /// Applies the settings files. False when Conduit is stopped, so the settings it read wait for the next Start.
+    func reload() async throws -> Bool {
+        let snapshot = try await status()
+        let deadline = after(Self.answerTime)
+        var answer = try await run(.reload, at: snapshot)
+        // Another reload or save holds the settings files. This one read nothing, so it waits for its turn.
+        while answer == .reload(.refused(.busy)), deadline.remaining(at: .now) > .zero {
+            try await Task.sleep(for: Self.pollInterval)
+            answer = try await run(.reload, at: snapshot)
+        }
+        guard case .reload(let result) = answer else { throw Self.unexpectedAnswer }
         switch result {
+        case .refused(.busy):
+            throw ControlSessionError("Conduit is still reading or saving its settings. Try again.")
         case .adopted(.reconcileAttempted):
-            return
+            return true
+        case .adopted(.held(_, .stopFenced)):
+            return false
         case .adopted(.superseded):
             throw ControlSessionError("A newer Start or Stop came first, so the settings were read but not applied.")
         case .adopted(.held(_, let reason)):
@@ -109,14 +139,48 @@ struct ControlSession {
         }
     }
 
-    private func submit(_ command: ControlRuntimeCommand, at snapshot: ControlRuntimeSnapshot) async throws -> ControlOperationID {
-        let admission = try await client.submit(
-            command, requestID: ControlRequestID(rawValue: UUID()), expectedIncarnation: snapshot.stamp.incarnation,
-            deadline: after(Self.answerTime)
-        )
+    /// Sends one command, once. When its answer is lost, asks which admission the host recorded for it. `sent` runs once the command may
+    /// have arrived.
+    private func submit(
+        _ command: ControlRuntimeCommand, at snapshot: ControlRuntimeSnapshot, sent: () -> Void = {}
+    ) async throws -> ControlOperationID {
+        let request = ControlRequestID(rawValue: UUID())
+        let incarnation = snapshot.stamp.incarnation
+        let admission: ControlAdmission
+        do {
+            admission = try await whileBusy {
+                let answer = try await client.submit(
+                    command, requestID: request, expectedIncarnation: incarnation, deadline: after(Self.answerTime)
+                )
+                // Every place for a command is taken. The host records no such refusal, so it is as busy as one with no room to answer.
+                if answer == .rejected(.queueFull) { throw RuntimeClientError.wire(.busy) }
+                return answer
+            }
+            sent()
+        } catch let error as RuntimeClientError {
+            guard case .admissionUnknown = error else { throw error }
+            sent()
+            switch try await client.lookupAdmission(of: request, expectedIncarnation: incarnation, deadline: after(Self.answerTime)) {
+            case .admission(let recorded): admission = recorded
+            case .unknown: throw error
+            }
+        }
         switch admission {
         case .accepted(let operation), .joined(let operation): return operation
+        case .rejected(.staleRevision): throw ControlSessionError("Another Start, Stop or settings change came first. Run pmctl status, then try again.")
         case .rejected(let code): throw ControlSessionError("\(code.humanDescription) (\(code.rawValue))")
+        }
+    }
+
+    /// Asks again while the host has no room. A busy host admitted nothing, so asking again is safe.
+    private func whileBusy<Value>(_ ask: () async throws -> Value) async throws -> Value {
+        let deadline = after(Self.answerTime)
+        while true {
+            do {
+                return try await ask()
+            } catch RuntimeClientError.wire(.busy) where deadline.remaining(at: .now) > .zero {
+                try await Task.sleep(for: Self.pollInterval)
+            }
         }
     }
 
@@ -124,7 +188,10 @@ struct ControlSession {
         let deadline = after(Self.commandTime)
         while deadline.remaining(at: .now) > .zero {
             let answerBy = after(min(Self.answerTime, deadline.remaining(at: .now)))
-            switch try await client.outcome(of: operation, expectedIncarnation: snapshot.stamp.incarnation, deadline: answerBy) {
+            let lookup = try await whileBusy {
+                try await client.outcome(of: operation, expectedIncarnation: snapshot.stamp.incarnation, deadline: answerBy)
+            }
+            switch lookup {
             case .finished(let outcome): return outcome
             case .pending: try await Task.sleep(for: Self.pollInterval)
             case .unknown(let reason): throw ControlSessionError("Conduit no longer knows how the command ended (\(reason.rawValue)).")
@@ -157,6 +224,7 @@ struct ControlSession {
         let text = switch error {
         case .notSent(.disconnected): "Nothing answers at \(socketPath). Is Conduit running with this state directory?"
         case .wire(.unsupportedVersion): "The running Conduit speaks another version of the control protocol. Use the pmctl that came with it."
+        case .wire(.busy): "Conduit is busy with other requests. Try again."
         case .wire(.changedIncarnation): "Conduit restarted while the command ran. Run it again."
         case .wire(let code), .localRefusal(let code): "Conduit could not serve the request (\(code.rawValue))."
         case .admissionUnknown: "The answer was lost, so the command may or may not have run. Run pmctl status to check before you try again."

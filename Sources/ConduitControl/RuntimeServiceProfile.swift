@@ -37,9 +37,9 @@ package struct RuntimeServiceProfile: Sendable {
     static let aliasBytesPerPartition = 8_960
     static let outcomeBytes = 615_424
     static let controlLogBytes = 619_584
-    /// Transport lanes in flight, one Stop per module, open subscribers and admitted ordinary operations.
+    /// Transport lanes in flight, one Stop per scope, open subscribers and admitted ordinary operations.
     static let laneCapacity = 4
-    static let stopLaneCapacityPerModule = 1
+    static let stopLaneCapacityPerScope = 1
     static let subscriberLimit = 4
     static let ordinaryPendingCapacity = 8
     /// The event ring and ingress, the work one drain turn may do, the largest event, and one replay frame.
@@ -62,7 +62,7 @@ package struct RuntimeServiceProfile: Sendable {
     static let latestSnapshotBytes = 65_233
     static let subscriberRecordBytes = 1_024
     /// The initializer's encoded-byte budget for exactly these terms.
-    static let retainedByteCeiling = 17_082_600
+    static let retainedByteCeiling = 17_239_092
     /// The probe's composition cap, under which every measured flow, the widest final save included, completed.
     static let wireBudgetCapSeconds: Int64 = 30
 
@@ -82,7 +82,7 @@ package struct RuntimeServiceProfile: Sendable {
             ordinaryLaneCapacity: laneCapacity,
             readLaneCapacity: laneCapacity,
             streamLaneCapacity: laneCapacity,
-            stopLaneCapacityPerModule: stopLaneCapacityPerModule,
+            stopLaneCapacityPerScope: stopLaneCapacityPerScope,
             subscriberLimit: subscriberLimit,
             ringCapacity: ringCapacity,
             ringByteCapacity: ringBytes,

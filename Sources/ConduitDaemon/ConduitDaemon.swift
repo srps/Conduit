@@ -31,6 +31,18 @@ enum ConduitDaemon {
     @MainActor
     private static var stateSession: StateRootSession?
 
+    /// Pinned with the session: it holds the host's control service. Set once, before any signal handler can end the process.
+    @MainActor
+    private static var controlSocket: RuntimeControlSocket?
+
+    /// Ends the process once the host is down and the control socket is closed.
+    @MainActor
+    private static func leave(_ status: Int32, logger: any LogSink) async -> Never {
+        await controlSocket?.close()
+        logger.flush()
+        exit(status)
+    }
+
     /// Takes the root's writer authority on `PlatformWork`, or exits with the
     /// refusal's event on stderr. A busy or refused root is reported before any
     /// load, migration, seed or journal restore.
@@ -109,7 +121,7 @@ enum ConduitDaemon {
                 logger: logger,
                 startupAllowsMissing: !args.contains("--config"),
                 startedAt: startedAt,
-                terminalExit: { exit(0) },
+                terminalExit: { Task { @MainActor in await leave(0, logger: logger) } },
                 effects: effects
             )
         } catch let refusal as RuntimeOpenRefusal {
@@ -123,17 +135,7 @@ enum ConduitDaemon {
             exit(1)
         }
 
-        if args.contains("--start-runtime") {
-            do {
-                try await host.startRuntime()
-            } catch {
-                logger.log(.error, "Daemon runtime start failed: \(error.localizedDescription)", category: .general)
-                await host.flushEvents()
-                logger.flush()
-                exit(1)
-            }
-        }
-
+        // Before anything changes this Mac's settings: a signal that ends the process at once would leave them changed.
         for (sig, name) in [(SIGINT, "SIGINT"), (SIGTERM, "SIGTERM")] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -145,6 +147,32 @@ enum ConduitDaemon {
             }
             source.resume()
             retainedSources.append(source)
+        }
+
+        if !args.contains("--exit-after-ready") {
+            do {
+                let socket = try await RuntimeControlSocket(
+                    host: host, path: ControlSocket.path(in: session.environment.configDirectory), profile: .inProcessApp()
+                )
+                controlSocket = socket
+            } catch {
+                logger.log(.error, "The control service could not be composed: \(error.localizedDescription)", category: .system)
+                logger.flush()
+                exit(1)
+            }
+        }
+
+        if args.contains("--start-runtime") {
+            do {
+                // The socket opens while it starts, so `pmctl status` answers.
+                try await host.startAtLaunch(opening: controlSocket)
+            } catch {
+                logger.log(.error, "Daemon runtime start failed: \(error.localizedDescription)", category: .general)
+                await host.flushEvents()
+                await leave(1, logger: logger)
+            }
+        } else {
+            await controlSocket?.open()
         }
 
         // Joins launch recovery before it publishes anything; see `markReady`.
@@ -168,9 +196,7 @@ enum ConduitDaemon {
 
         logger.log(.notice, "ConduitDaemon ready (runtime host mode).", category: .general)
         await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in
-            // Intentionally never resumed. The daemon has no control socket yet; the
-            // LaunchAgent-shaped skeleton remains resident until the process
-            // receives SIGTERM / launchd stops it.
+            // Never resumed. The daemon serves until a signal ends it.
         }
     }
 
@@ -218,7 +244,7 @@ enum ConduitDaemon {
 
     private static func printUsage() {
         print("""
-        ConduitDaemon - user-session production daemon skeleton
+        ConduitDaemon - runs Conduit's proxy, DNS and tunnels without the app
 
         USAGE:
           ConduitDaemon [--state-dir PATH] [--config PATH] [--print-status] [--exit-after-ready] [--verbose]
@@ -227,8 +253,9 @@ enum ConduitDaemon {
           Runtime-host mode: loads config, owns ProxyOrchestrator and
           platform coordinators, writes daemon-ready.json + snapshot.json,
           emits daemon.ready, and stays resident unless --exit-after-ready is
-          supplied. It starts no listeners by default; pass --start-runtime for
-          an explicit smoke/dev run that starts the owned runtime.
+          supplied. pmctl controls it through control.sock in the state directory.
+          It starts no listeners by default: pass --start-runtime, or run
+          pmctl start.
         """)
     }
 }

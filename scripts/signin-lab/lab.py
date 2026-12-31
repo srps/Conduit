@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check that ConduitDaemon signs in to a proxy from launchd, against a made-up corporate network in Docker.
 
-    xcrun swift build --product ConduitDaemon
+    xcrun swift build --product ConduitDaemon && xcrun swift build --product pmctl
     scripts/signin-lab/lab.py            # build the network, run every check, remove everything
     scripts/signin-lab/lab.py --keep     # leave the network up afterwards, for work by hand
     scripts/signin-lab/lab.py --down     # remove a network left up
@@ -200,6 +200,32 @@ def check_kerberos(work, daemon, password):
         report('it signs in again after the crash', bool(until(15, lambda: fetch(DAEMON_PORT) == '200 200')))
 
 
+def check_control(work, daemon, pmctl):
+    """pmctl against a daemon that launchd owns: a Stop must not make launchd start it again, and a crash must not cost its control."""
+    print('pmctl and a launchd job')
+    with Job(work, 'ctl', daemon) as job:
+        def ask(command):
+            return run(pmctl, command, '--state-dir', job.state)
+
+        config = job.state / 'config.json'
+        until(15, lambda: ask('status').returncode == 0)
+        saved, pid = config.read_bytes(), job.pid()
+        for when in ('', ' after a crash'):
+            stopped = ask('stop')
+            report(f'pmctl stop closes the proxy{when}', stopped.returncode == 0 and not job.listening(), stopped.stderr.strip())
+            # Longer than launchd waits before it starts a job again.
+            again = until(12, lambda: job.pid() != pid or job.listening())
+            report(f'the daemon goes on, still stopped{when}', not again and ask('status').returncode == 0)
+            started = ask('start')
+            report(f'pmctl start signs in again{when}', started.returncode == 0 and fetch(DAEMON_PORT) == '200 200', started.stderr.strip())
+            if when:
+                break
+            os.kill(pid, signal.SIGKILL)
+            pid = until(30, lambda: (now := job.pid()) and now != pid and ask('status').returncode == 0 and job.listening() and now)
+            report('launchd starts it again after a crash, and pmctl reaches it', bool(pid))
+        report('no saved setting changed', config.read_bytes() == saved)
+
+
 def check_pac(work, daemon):
     print('PAC from a launchd job')
     file = work / 'lab.pac'
@@ -235,12 +261,14 @@ def main():
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--down', action='store_true')
     parser.add_argument('--daemon', type=Path, default=ROOT / '.build/debug/ConduitDaemon')
+    parser.add_argument('--pmctl', type=Path, default=ROOT / '.build/debug/pmctl')
     options = parser.parse_args()
     if options.down:
         network_down()
         return 0
-    if not options.daemon.exists():
-        raise SystemExit(f'{options.daemon} is missing: run `xcrun swift build --product ConduitDaemon` first.')
+    for binary in (options.daemon, options.pmctl):
+        if not binary.exists():
+            raise SystemExit(f'{binary} is missing: run `xcrun swift build --product {binary.name}` first.')
     if 'krbtgt/' in run('klist', '-A').stdout:
         raise SystemExit('You hold a Kerberos ticket. This check would change which ticket your programs use, so it stops here.')
     before = machine()
@@ -250,6 +278,7 @@ def main():
         check_keychain(work)
         password = network_up()
         check_kerberos(work, options.daemon, password)
+        check_control(work, options.daemon, options.pmctl)
         check_pac(work, options.daemon)
     finally:
         remove_job()

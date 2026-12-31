@@ -187,7 +187,7 @@ final class RuntimeServicePressure {
             return transport.lanes.inFlight(.ordinary) == 0
                 && transport.lanes.inFlight(.read) == 0
                 && transport.lanes.inFlight(.stream) == 0
-                && ControlModule.allCases.allSatisfy { transport.lanes.inFlight(.stop($0)) == 0 }
+                && ControlModule.allCases.allSatisfy { transport.lanes.inFlight(.stop(.module($0))) == 0 }
                 && harness.timing.armedTimerCount == 0 && harness.timing.heldCancellationCount == 0
                 && harness.owner.liveEffectCount == 0 && harness.core.liveOperationCount == 0
         }
@@ -214,7 +214,7 @@ final class RuntimeServicePressure {
             for (index, module) in modules.enumerated() {
                 try fixture.launch(400 + index, .submit(RuntimeServiceFixtures.request(400 + index, .stop(module))), tally: stops)
             }
-            let reserved = await awaitState { modules.allSatisfy { fixture.transport.lanes.inFlight(.stop($0)) == 1 } }
+            let reserved = await awaitState { modules.allSatisfy { fixture.transport.lanes.inFlight(.stop(.module($0))) == 1 } }
             XCTAssertTrue(reserved, "Each Stop needs its own lane while the ordinary lane is full (#511).")
 
             let statusAttempts = limits.readLaneCapacity + excessReads

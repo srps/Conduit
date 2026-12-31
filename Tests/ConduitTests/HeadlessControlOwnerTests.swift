@@ -8,27 +8,24 @@ import XCTest
 /// What `pm-proxy` admits and when it ends (decision 0078). The same owner behind its real socket is `pm-sim headless-control`.
 final class HeadlessControlOwnerTests: XCTestCase {
     @RuntimeActor
-    func testTheProcessEndsOnlyWithItsLastModule() async throws {
+    func testAStopEndsEverythingAndThenTheProcess() async throws {
         let fixture = Fixture()
         try await fixture.orchestrator.startProxy()
         await fixture.orchestrator.startDNS()
 
-        let proxyStopped = await fixture.run(.stop(.proxy))
-        XCTAssertNotNil(proxyStopped)
-        XCTAssertEqual(fixture.orchestrator.snapshot.dnsRunState, .running, "a Stop stops only the module it names")
-        XCTAssertEqual(fixture.ends, 0)
-
-        let dnsStopped = await fixture.run(.stop(.dns))
-        XCTAssertNotNil(dnsStopped)
+        let stopped = await fixture.run(.stopRuntime)
+        XCTAssertEqual(Self.result(stopped), .settled)
+        XCTAssertEqual(fixture.orchestrator.snapshot.dnsRunState, .stopped)
+        XCTAssertEqual(fixture.orchestrator.snapshot.runtimeStatus.state, .stopped)
         XCTAssertEqual(fixture.ends, 1)
     }
 
     @RuntimeActor
-    func testCommandsForTheMachineAreRefused() async throws {
+    func testCommandsItCannotServeAreRefused() async throws {
         let fixture = Fixture()
         let zero = try XCTUnwrap(ControlLifecycleRevision(rawValue: 0))
         for command: ControlRuntimeCommand in [
-            .start(.proxy, ifModuleRevision: zero), .restart(.proxy, ifLifecycleRevision: zero), .testDNS,
+            .stop(.proxy), .start(.proxy, ifModuleRevision: zero), .startRuntime(ifLifecycleRevision: zero), .restart(.proxy, ifLifecycleRevision: zero), .testDNS,
             .refreshPreflight(helperReplaced: false), .credentialsChanged, .checkSystemDNSRelease,
         ] {
             XCTAssertEqual(fixture.fence(command), .rejected(.notImplemented), "\(command.kind.rawValue)")
@@ -103,7 +100,7 @@ final class HeadlessControlOwnerTests: XCTestCase {
         fixture.next.auth.username = "another"
         var stops: [ControlOwnerFenceResult] = []
         fixture.orchestrator.onSnapshotChange = { [fixture] _ in
-            if fixture.owner.snapshot()?.stamp.configRevision.rawValue == 1, stops.isEmpty { stops.append(fixture.fence(.stop(.dns))) }
+            if fixture.owner.snapshot()?.stamp.configRevision.rawValue == 1, stops.isEmpty { stops.append(fixture.fence(.stopRuntime)) }
         }
         let overtaken = await fixture.run(.reload)
         fixture.orchestrator.onSnapshotChange = nil
@@ -116,7 +113,7 @@ final class HeadlessControlOwnerTests: XCTestCase {
         let fixture = Fixture()
         XCTAssertTrue(fixture.owner.beginEnding())
         XCTAssertFalse(fixture.owner.beginEnding(), "a signal during a Stop must not tear down twice")
-        XCTAssertEqual(fixture.fence(.stop(.proxy)), .rejected(.hostStopping))
+        XCTAssertEqual(fixture.fence(.stopRuntime), .rejected(.hostStopping))
         XCTAssertEqual(fixture.fence(.reload), .rejected(.hostStopping))
     }
 

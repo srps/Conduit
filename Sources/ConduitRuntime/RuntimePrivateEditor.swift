@@ -710,7 +710,7 @@ extension RuntimeHost {
         }
         // Each member's result is the one its lane effect recorded, the value of its `lifecycle.module_settled`. A member that never
         // settled, because the Start ended before it took lanes, did not finish.
-        let results = ControlModule.allCases.filter { admitted.actions[$0] == .start }.map { module in
+        let results = ControlModule.allCases.filter { [.start, .configuredStart].contains(admitted.actions[$0]) }.map { module in
             ControlModuleReceipt(
                 module: module,
                 result: admitted.facts.members?[module].map { ControlLifecycleModuleResult($0) } ?? .superseded
