@@ -896,7 +896,6 @@ final class RuntimeModuleIntentTests: XCTestCase {
                 guard let group = latest else { continue }
                 if !intents.authorize(group).isEmpty {
                     if before.modules.proxy.fenced && !intents.modules.proxy.fenced
-        var observedOff = false
                         || before.modules.dns.fenced && !intents.modules.dns.fenced {
                         coverage["authorize.clearedFence", default: 0] += 1
                     }
@@ -976,7 +975,6 @@ final class RuntimeModuleIntentTests: XCTestCase {
 
     // MARK: - The runtime-only DNS lifecycle commit
 
-                if step == .observeOff { observedOff = true }
     private static let context = ConfigurationOperationContext(
         requestID: ControlRequestID(rawValue: UUID()),
         hostIncarnation: ControlHostIncarnation(rawValue: UUID()),
