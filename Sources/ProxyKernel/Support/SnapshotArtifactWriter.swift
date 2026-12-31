@@ -157,6 +157,10 @@ final class SnapshotArtifactWriter: SnapshotArtifactWriting, @unchecked Sendable
         var statistics = SnapshotArtifactStatistics()
     }
 
+    /// A wait that drained can leave its cancelled timer body running, so a flush right after it takes the second slot
+    /// instead of being refused (#506).
+    static let drainTimerSlots = 2
+
     private let state = NIOLockedValueBox(State())
     private let drained: DispatchGroup
     private let waiter: RecordDrainWaiter
@@ -173,13 +177,19 @@ final class SnapshotArtifactWriter: SnapshotArtifactWriting, @unchecked Sendable
     /// Test seam: the two file effects that can fail after a temporary file exists. Production uses `.system`.
     private let fileEffects: SnapshotFileEffects
 
+    /// `drainSleep` is a test seam too: it replaces the drain timer's sleep when set.
     init(fileURL: URL, logger: any LogSink, destinationGuard: any RecordFileDestinationGuarding,
          eventLog: RuntimeEventLog, onDrainCleanup: (@Sendable () -> Void)?, initialGeneration: UInt64,
          encodeOverride: (@Sendable (ProxyOrchestratorSnapshot) throws -> Data)? = nil,
-         fileEffects: SnapshotFileEffects = .system) {
+         fileEffects: SnapshotFileEffects = .system,
+         drainSleep: (@Sendable (ContinuousClock.Instant) async throws -> Void)? = nil) {
         let group = DispatchGroup()
         drained = group
-        waiter = RecordDrainWaiter(group: group, onCleanup: onDrainCleanup)
+        if let drainSleep {
+            waiter = RecordDrainWaiter(group: group, timerSlots: Self.drainTimerSlots, onCleanup: onDrainCleanup, sleep: drainSleep)
+        } else {
+            waiter = RecordDrainWaiter(group: group, timerSlots: Self.drainTimerSlots, onCleanup: onDrainCleanup)
+        }
         self.fileURL = fileURL
         self.logger = logger
         self.destinationGuard = destinationGuard

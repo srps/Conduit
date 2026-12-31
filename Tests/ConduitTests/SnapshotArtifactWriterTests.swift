@@ -182,6 +182,30 @@ final class SnapshotArtifactWriterTests: XCTestCase {
         XCTAssertEqual(outcome, .noSubmission)
     }
 
+    /// The first wait drains while its cancelled timer body still runs (#506).
+    func testAFlushRightAfterADrainedOneIsNotRefused() async throws {
+        let directory = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let timer = HeldTimerBody()
+        defer { timer.release() }
+        let held = HeldDestinationGuard()
+        let writer = SnapshotArtifactWriter(
+            fileURL: directory.appendingPathComponent("snapshot.json"), logger: DiscardingLogSink(),
+            destinationGuard: held, eventLog: RuntimeEventLog(capacity: 8), onDrainCleanup: nil, initialGeneration: 0,
+            drainSleep: { try await timer.sleep(until: $0) })
+        writer.submit(snapshotValue(1))
+        let limit = deadline(in: 10)
+        async let first = writer.drain(until: limit)
+        XCTAssertEqual(timer.entered.wait(timeout: .now() + 10), .success)
+        held.release()
+        let drained = await first
+        XCTAssertEqual(drained, .current)
+
+        writer.submit(snapshotValue(2))
+        let next = await writer.drain(until: limit)
+        XCTAssertEqual(next, .current)
+    }
+
     func testTimedOutWaitIsBusyUntilPhysicalCleanupFrees() async throws {
         let directory = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
