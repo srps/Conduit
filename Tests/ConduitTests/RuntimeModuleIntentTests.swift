@@ -22,6 +22,51 @@ final class RuntimeModuleIntentTests: XCTestCase {
         try intents.admit(request).get()
     }
 
+    // MARK: - What should run (decision 0081)
+
+    func testAStopHoldsAModuleUntilAStartAndDNSAloneFollowsItsSetting() throws {
+        let all = Set(ControlModule.allCases)
+        var intents = RuntimeModuleIntents(dnsEnabled: true)
+        XCTAssertEqual(ControlModule.allCases.map(intents.duty), [.run, .run, .run])
+
+        intents.stop([.tunnels], reason: .session)
+        XCTAssertEqual(intents.duty(.tunnels), .stopped)
+        XCTAssertEqual(intents.lastingStops(down: [], recorded: []), [], "a Stop counts once its module is down")
+        XCTAssertEqual(intents.lastingStops(down: [.tunnels], recorded: []), [.tunnels])
+
+        let stop = intents.stop([.dns], reason: .session)
+        XCTAssertNil(intents.duty(.dns), "the Stop still owes its save")
+        XCTAssertTrue(intents.finishStopSave(RuntimeDNSStop(revision: stop), enabled: false))
+        XCTAssertEqual(intents.duty(.dns), .turnedOff)
+        XCTAssertEqual(intents.lastingStops(down: [.dns, .tunnels], recorded: []), [.tunnels], "the settings hold DNS's own Stop")
+        intents.observeDurableDNS(true)
+        XCTAssertEqual(intents.duty(.dns), .run, "DNS turned on again in the settings runs")
+
+        intents.stop(all, reason: .facade)
+        intents.stop([.dns], reason: .session)
+        XCTAssertEqual(intents.lastingStops(down: all, recorded: []), all, "a later Stop of DNS alone leaves the Stop of everything in force")
+    }
+
+    /// A Start changes the record only when it is done: a crash in the middle, or a failure, leaves what was there.
+    func testAStartUnderWayLeavesTheRecordAsItWas() throws {
+        let all = Set(ControlModule.allCases)
+        for stopped in [all, []] {
+            var intents = RuntimeModuleIntents(dnsEnabled: true)
+            intents.resume(stopped: stopped)
+            XCTAssertEqual(intents.duty(.proxy), stopped.isEmpty ? .run : .stopped)
+            let start = try admitted(&intents, request(proxy: .start, dns: .configuredStart, tunnels: .start))
+            XCTAssertNil(intents.duty(.proxy))
+            XCTAssertEqual(intents.lastingStops(down: all, recorded: stopped), stopped, "pending")
+            let bound = try captured(&intents, start)
+            XCTAssertEqual(intents.authorize(bound), [.proxy, .dns, .tunnels])
+            XCTAssertEqual(intents.lastingStops(down: all, recorded: stopped), stopped, "authorized")
+            intents.settle(.proxy, ticket: bound, succeeded: true)
+            intents.settle(.dns, ticket: bound, succeeded: false)
+            XCTAssertEqual(intents.lastingStops(down: [.dns, .tunnels], recorded: stopped), stopped.subtracting([.proxy]), "settled one by one")
+            XCTAssertEqual(intents.duty(.dns), stopped.isEmpty ? .run : .stopped, "a failed Start gives back what it found")
+        }
+    }
+
     // MARK: - Scenarios
 
     /// An explicit DNS Start after a DNS Stop stages the enable for its file while the fence and the permission stay in force until it is
@@ -81,7 +126,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         held.stop([.dns], reason: .session)
         let start = try admitted(&held, request(dns: .start))
         XCTAssertEqual(held.modules.dns.pending, .start(RuntimeModuleStart(
-            group: start.group, priorEnabled: false, priorFenced: true, displacesOwedSave: true
+            group: start.group, priorEnabled: false, priorFence: .module, displacesOwedSave: true
         )))
         held.retire(start)
         XCTAssertEqual(held.pendingDNSStop, RuntimeDNSStop(revision: start.dnsIntentRevision), "the displaced disable save is owed again")
@@ -628,9 +673,40 @@ final class RuntimeModuleIntentTests: XCTestCase {
         XCTAssertTrue(explicit.isPending(enable), "and its pending intent keeps the observation from changing what it staged")
     }
 
-    /// A fence governs runtime permission, not whether a verified file observation is a fact. With no pending Start, authorized Start or
-    /// owed save, a reload adopts the configured bit and the fence and permission stay; an owed disable save keeps its own intent until it
-    /// verifies. A later facade Start after the verified pair grants the configured value.
+    /// A person turns DNS off in the settings file while a Start of DNS is under way, and another module's Start writes the file next. It
+    /// must write their off, not the on that the first Start found (decision 0081).
+    func testAnEditDuringAStartIsNeverWrittenOver() throws {
+        for (name, dns) in [("configured", RuntimeModuleAction.configuredStart), ("explicit", .start)] {
+            for authorizes in [false, true] {
+                var intents = RuntimeModuleIntents(dnsEnabled: true)
+                let first = try captured(&intents, admitted(&intents, request(dns: dns)))
+                let next = try admitted(&intents, request(tunnels: .start))
+                if authorizes { XCTAssertEqual(intents.authorize(first), [.dns]) }
+                let second = try captured(&intents, next, observedDNS: false)
+                let trace = "\(name), authorized: \(authorizes)"
+                XCTAssertEqual(second.dnsStaged, false, "the next write keeps the edit (\(trace))")
+                if authorizes { intents.settle(.dns, ticket: first, succeeded: false) } else { intents.retire(first) }
+                XCTAssertFalse(intents.modules.dns.enabled, "the Start that ended gives no permission back (\(trace))")
+                XCTAssertEqual(intents.duty(.dns), .turnedOff, "and DNS should not run (\(trace))")
+            }
+        }
+    }
+
+    /// The Stop of DNS that the settings turned off saves nothing: a Stop that cannot give the Mac its servers back would otherwise write
+    /// DNS on again (decisions 0053 and 0081).
+    func testAStopTheSettingsAskForOwesNoSave() {
+        var intents = RuntimeModuleIntents(dnsEnabled: true)
+        intents.observeDurableDNS(false)
+        intents.stop([.dns], reason: .settings)
+        XCTAssertNil(intents.pendingDNSStop)
+        XCTAssertFalse(intents.dnsConfigured)
+        XCTAssertEqual(intents.lastingStops(down: [.dns], recorded: []), [], "it is no person's Stop")
+        intents.observeDurableDNS(true)
+        XCTAssertEqual(intents.duty(.dns), .run, "and DNS turned on again in the settings runs")
+    }
+
+    /// A fence governs runtime permission, not whether a verified file observation is a fact. With no owed save, a reload
+    /// adopts the configured bit and the fence and permission stay; an owed disable save keeps its own intent until it verifies. A later facade Start after the verified pair grants the configured value.
     func testAFencedReloadAdoptsTheFactButKeepsTheStop() throws {
         var facadeStopped = RuntimeModuleIntents(dnsEnabled: false)
         facadeStopped.stop(Set(ControlModule.allCases), reason: .facade)
@@ -820,6 +896,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
                 guard let group = latest else { continue }
                 if !intents.authorize(group).isEmpty {
                     if before.modules.proxy.fenced && !intents.modules.proxy.fenced
+        var observedOff = false
                         || before.modules.dns.fenced && !intents.modules.dns.fenced {
                         coverage["authorize.clearedFence", default: 0] += 1
                     }
@@ -830,11 +907,11 @@ final class RuntimeModuleIntentTests: XCTestCase {
                 intents.retire(group)
                 for module in members {
                     // A Start that replaced an unsettled authorized one restores that chain's prior; any other, what its admission found.
-                    let found = origin.modules[module].authorized.map { ($0.priorEnabled, $0.priorFenced) }
-                        ?? (origin.modules[module].enabled, origin.modules[module].fenced)
+                    let found = origin.modules[module].authorized.map { ($0.priorEnabled, $0.priorFence) }
+                        ?? (origin.modules[module].enabled, origin.modules[module].fence)
                     // A reload that found DNS off meanwhile took its permission for good.
                     let keptEnabled = found.0 && (module != .dns || before.modules.dns.enabled || !observedOff)
-                    if intents.modules[module].enabled != keptEnabled || intents.modules[module].fenced != found.1 {
+                    if intents.modules[module].enabled != keptEnabled || intents.modules[module].fence != found.1 {
                         return "a held Start left \(module) different from its prior"
                     }
                     coverage["retire.restored", default: 0] += 1
@@ -845,7 +922,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
                     let prior = intents.modules[module].authorized!
                     intents.settle(module, ticket: group, succeeded: step == .succeed)
                     if step == .fail {
-                        if intents.modules[module].enabled != prior.priorEnabled || intents.modules[module].fenced != prior.priorFenced {
+                        if intents.modules[module].enabled != prior.priorEnabled || intents.modules[module].fence != prior.priorFence {
                             return "a failed Start left \(module) different from its prior"
                         }
                         coverage["fail.restored", default: 0] += 1
@@ -899,6 +976,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
 
     // MARK: - The runtime-only DNS lifecycle commit
 
+                if step == .observeOff { observedOff = true }
     private static let context = ConfigurationOperationContext(
         requestID: ControlRequestID(rawValue: UUID()),
         hostIncarnation: ControlHostIncarnation(rawValue: UUID()),

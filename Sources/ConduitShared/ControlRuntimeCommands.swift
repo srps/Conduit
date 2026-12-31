@@ -408,6 +408,8 @@ package struct ControlSystemDNSRelease: Codable, Sendable, Equatable {
 /// reports a generic success in place of its observation.
 package enum ControlCommandResult: Codable, Sendable, Equatable {
     case settled
+    /// A Stop that is done and could not be recorded: the modules start again when the daemon does (decision 0081).
+    case stopUnsaved
     case upstreamProbe(ControlUpstreamProbe)
     case dnsLiveness(ControlDNSLivenessProbe)
     case preflight(ControlPreflightObservation)
@@ -435,6 +437,8 @@ package enum ControlCommandResult: Codable, Sendable, Equatable {
         switch try container.decode(String.self, forKey: .type) {
         case "settled":
             self = .settled
+        case "stop-unsaved":
+            self = .stopUnsaved
         case "upstream-probe":
             self = .upstreamProbe(try container.decode(ControlUpstreamProbe.self, forKey: .probe))
         case "dns-liveness":
@@ -459,6 +463,8 @@ package enum ControlCommandResult: Codable, Sendable, Equatable {
         switch self {
         case .settled:
             try container.encode("settled", forKey: .type)
+        case .stopUnsaved:
+            try container.encode("stop-unsaved", forKey: .type)
         case .upstreamProbe(let probe):
             try container.encode("upstream-probe", forKey: .type)
             try container.encode(probe, forKey: .probe)

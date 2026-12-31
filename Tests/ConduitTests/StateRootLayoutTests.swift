@@ -222,6 +222,7 @@ final class StateRootLayoutTests: XCTestCase {
             ("platform-state.json", "control.sock", .journal, .controlSocket),
             ("config.json", "ready.json", .config, .readyFile),
             ("preferences.json", "platform-state.proxy-endpoint.json", .preferences, .proxyEndpointWitness),
+            ("config.json", "stopped.json", .config, .stopRecord),
         ]
         for testCase in cases {
             let fileSystem = tree()

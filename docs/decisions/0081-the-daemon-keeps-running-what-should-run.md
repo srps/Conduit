@@ -1,8 +1,8 @@
 # 0081: The daemon keeps running what should run
 
 - Date: 2026-12-31
-- Decision: proposed
-- Implementation: planned
+- Decision: accepted (owner, 2026-12-31, #590)
+- Implementation: implemented
 - Validation: none
 - Supersedes: none
 - Superseded by: none
@@ -22,11 +22,11 @@ The four have one cause. The daemon does not know what should run. It only knows
 ## Decision
 
 1. **What should run is what the settings turn on, minus what a person stopped.** The host knows this for the proxy, DNS and the tunnels separately.
-2. **One loop keeps it true.** When a part should run, is down, and no command is working on it, the daemon starts that part alone. A launch, a login, a crash and a reload all use this loop. The daemon sends itself no Start.
+2. **One loop keeps it true.** When a part should run, is down, and no command is working on it, the daemon starts that part alone. A launch, a login, a crash and a reload all use this loop. The daemon sends itself no Start. A reload that turns DNS off stops DNS through the same loop. That stop saves nothing, because the settings already say it.
 3. **A Stop lasts until a Start.** The daemon records which parts a person stopped, and reads that when it launches. A crash, an update or a restart of the Mac therefore does not undo a Stop. A Stop of everything records all three parts, and a Stop of the proxy or the tunnels records that one. A Stop of DNS alone is not recorded, because it already turns DNS off in the settings ([0015](0015-save-before-apply.md)). With a second record, DNS turned on again in the settings file would stay off.
 4. **The record changes when the work is done.** A Stop is recorded once the part is down, and a Start once the part runs. A command that failed, or that a crash cut off, changes nothing. A Stop that had to keep DNS answering ([0053](0053-keep-dns-serving-while-a-service-uses-it.md)) is therefore not recorded for DNS, and the next launch serves DNS again.
 5. **A record that cannot be saved does not refuse a Stop**, as in 0015. The client is told that the Stop will not outlast a restart. A record that cannot be read counts as empty, with an event that says why.
-6. **A part that cannot start is tried again**, every 30 seconds and after each reload. The other parts run meanwhile. The daemon stays up, so `pmctl status` can name the part and the reason.
+6. **A part that cannot start is tried again**, every 30 seconds and after each reload. The other parts run meanwhile. The daemon stays up, so `pmctl status` can name the part and the reason. When a start is refused because the settings file changed after it was read, the loop reads the file again, as the next launch would. Otherwise nothing could start until someone sent a reload.
 7. **The daemon ends with an error only when it cannot run at all:** its settings cannot be read, or another writer holds them.
 8. **A client's command stays a command.** A Start that fails or is overtaken is reported and never replayed, as 0035 says. The loop acts only on a part that already should run.
 
@@ -36,7 +36,7 @@ This replaces item 9 of 0080 and the first of its consequences. The rest of 0080
 
 ### Why this fits the code
 
-The host already holds a permission and a Stop's fence for each part (`RuntimeModuleIntent.enabled` and `.fenced`). A Start that is overtaken puts both back as they were. So when the daemon sets the permission at launch, instead of sending a Start, an overtaken start leaves "should run" standing and the loop tries again. When a person starts a part that was off, the same rule leaves it off. 0035 needs no exception.
+The host already holds a Stop's fence for each part (`RuntimeModuleIntent.fence`), and a Start that fails or is overtaken puts it back as it was. So a part without a fence should run, and still should after a start that was overtaken: the loop tries again. When a person starts a part that was off and that fails, the same rule leaves it off. 0035 needs no exception.
 
 The record is the saved form of the fence. No second model of the state is needed. `startAtLaunch`, its three attempts and its count of commands are deleted.
 
@@ -66,21 +66,22 @@ The design is disproved if the loop ever starts a part that a person stopped, or
 
 ## Implementation evidence
 
-None yet. A throwaway prototype of items 1, 2 and 6, about 30 lines in the host, ran against the fake Mac of `pm-sim daemon-control` on 2026-12-31. It did not include the record of items 3 to 5.
+- [`RuntimeHostKeeper`](../../Sources/ConduitRuntime/RuntimeHostKeeper.swift) is the loop and the writer of the record (items 2 to 6). It looks again whenever a command ends, a part changes state or settings are adopted, so it needs no polling. The three parts start at the same time.
+- [`RuntimeModuleIntents`](../../Sources/ConduitRuntime/RuntimeModuleIntent.swift) says what each part should do and which Stops to record (items 1, 3 and 4).
+- [`StopRecordFile`](../../Sources/PlatformMac/StopRecordFile.swift) reads and writes `stopped.json`. No log or audit file can be directed at it ([0028](0028-fixed-writable-state-filenames.md)).
+- A Stop that could not be recorded ends as `stop-unsaved`, and `pmctl stop` says so (item 5).
+- [`ConduitDaemon`](../../Sources/ConduitDaemon/ConduitDaemon.swift) runs the loop with `--start-runtime`. Without it the daemon starts nothing by itself, so it neither reads nor writes the record.
+- A failed start no longer loses its reason. The host used to stop the failed part once more, which replaced the reason with "stopped". `pmctl status`, and the app's menu, now go on showing it (item 6).
+- The settings file is the person's. A reload that turned DNS off while a Start was under way was forgotten, and the next Start wrote DNS on again. `observeDurableDNS` now keeps the newer value. The fault is older than this decision, and starting the parts one by one made it likely.
 
-| What happened during the launch | Proxy | DNS | Tunnels |
-| --- | --- | --- | --- |
-| Nothing | running | running | running |
-| Everything stopped | stopped | stopped | stopped |
-| Settings reloaded | running | running | running |
-| DNS turned off | running | stopped | running |
-| The proxy's port was taken | trying | running | running |
-| The port was freed | running | running | running |
+Evidence:
 
-The Mac's DNS setting matched the DNS column each time.
+- [`pm-sim daemon-keeps-running`](../../Sources/pm-sim/DaemonKeepsRunningScenario.swift) launches a host on a fake Mac and sends one of ten actions while the launch waits for one of its 12 commands to the Mac, for each action and each command, and once more after the launch. Then it launches a second host. The parts that run, the Mac's DNS and the record are right every time. It also covers a record that cannot be read or written, a taken port, a settings file changed without a reload, a Mac that refuses its own DNS servers back, and the idle loop. A run under the thread sanitizer, which changes the timing, found the two faults in reading and writing the settings during a start.
+- [`test-daemon-control.py`](../../scripts/test-daemon-control.py) does it with the built programs. It kills the daemon right after a reported `pmctl stop` and `pmctl start`, and in the middle of them, and starts the next one.
+- [`RuntimeHostKeeperTests`](../../Tests/ConduitTests/RuntimeHostKeeperTests.swift) take a running part down behind the host's back, and [`RuntimeModuleIntentTests`](../../Tests/ConduitTests/RuntimeModuleIntentTests.swift) cover what is recorded at each step of a Stop and a Start, and that no write undoes an edit.
 
-Does not prove: the record on disk, a real Mac, launchd, or a part that fails after it ran for a while.
+Does not prove: launchd, a real Mac with managed DNS, or that the last record reaches the disk when the Mac loses power.
 
 ## Open questions
 
-- Item 3 is the owner's choice: whether a Stop lasts until a Start, as proposed, or only until the next login.
+- None. The owner chose that a Stop lasts until a Start (#590).

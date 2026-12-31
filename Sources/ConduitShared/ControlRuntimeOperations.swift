@@ -256,7 +256,7 @@ package struct ControlCompletion: Codable, Sendable, Equatable {
     private static func pairs(command: ControlRuntimeCommandKind, result: ControlCommandResult) -> Bool {
         switch (command, result) {
         case (.stop, .settled), (.stopRuntime, .settled), (.quit, .settled), (.credentialsChanged, .settled): true
-        case (.stop, .dnsDisable): true
+        case (.stop, .dnsDisable), (.stop, .stopUnsaved), (.stopRuntime, .stopUnsaved): true
         case (.testUpstream, .upstreamProbe): true
         case (.testDNS, .dnsLiveness): true
         case (.refreshPreflight, .preflight): true

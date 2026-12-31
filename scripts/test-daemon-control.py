@@ -24,11 +24,14 @@ import time
 DAEMON = Path(sys.argv[1] if len(sys.argv) > 1 else '.build/debug/ConduitDaemon').resolve()
 PMCTL = Path(sys.argv[2] if len(sys.argv) > 2 else DAEMON.with_name('pmctl')).resolve()
 RULE = '''
-Why: `pmctl stop` is for now, not for good. Stopping DNS by itself saves it as turned off, so a stop sent module by module would
-leave DNS off after the next start, and a Mac whose system DNS Conduit manages would then run without it.
-Fix: keep `pmctl stop` on `stopRuntime`, and keep the daemon serving whatever happens to its socket.
-See: docs/decisions/0080-stop-and-start-everything.md. If the rule no longer fits, change that record and this script together.'''
+Why: `pmctl stop` holds until the next start, also after a crash, and changes no setting. Stopping DNS by itself saves it as turned
+off, so a stop sent module by module would leave DNS off after the next start, and a Mac whose system DNS Conduit manages would then
+run without it. Everything else that the settings turn on must run, whatever happens to the daemon, its socket or one of its ports.
+Fix: keep `pmctl stop` on `stopRuntime`, and what runs to the one loop in Sources/ConduitRuntime/RuntimeHostKeeper.swift.
+See: docs/decisions/0080-stop-and-start-everything.md and docs/decisions/0081-the-daemon-keeps-running-what-should-run.md. If a rule
+no longer fits, change its record and this script together.'''
 failures = []
+RUNNING, STOPPED = ('running', 'running'), ('stopped', 'stopped')
 
 
 def report(name, passed, detail=''):
@@ -76,9 +79,12 @@ class Daemon:
             ('manageSystemProxy', 'manageEnvironmentVariables', 'manageDNSResolvers', 'manageSystemDNS', 'launchAtLogin'), False)))
         self.process = None
 
-    def run(self, *arguments):
+    def launch(self, *arguments):
         with (self.state / 'daemon.log').open('a') as log:
             self.process = subprocess.Popen([DAEMON, '--state-dir', self.state, *arguments], stdout=log, stderr=log)
+
+    def run(self, *arguments):
+        self.launch(*arguments)
         return bool(until(lambda: self.pmctl('status').returncode == 0))
 
     def pmctl(self, *command):
@@ -128,22 +134,22 @@ class Daemon:
 def check_start_and_stop(work, origin):
     print('Start and stop')
     daemon = Daemon(work, 'a')
-    report('the daemon answers before anything runs', daemon.run() and daemon.states() == ('stopped', 'stopped'), daemon.states())
+    report('the daemon answers before anything runs', daemon.run() and daemon.states() == STOPPED, daemon.states())
     settings = daemon.files()
     started = daemon.pmctl('start')
-    report('start brings up the proxy and DNS', started.returncode == 0 and daemon.states() == ('running', 'running'), started.stderr)
+    report('start brings up the proxy and DNS', started.returncode == 0 and daemon.states() == RUNNING, started.stderr)
     report('traffic passes and DNS answers', daemon.fetch(origin) == 'ok' and daemon.dns_answers())
     port, dns = daemon.port('proxy'), daemon.port('dns')
     stopped = daemon.pmctl('stop')
-    report('stop takes both down and the daemon stays', stopped.returncode == 0 and daemon.states() == ('stopped', 'stopped'), stopped.stderr)
+    report('stop takes both down and the daemon stays', stopped.returncode == 0 and daemon.states() == STOPPED, stopped.stderr)
     report('both ports are closed', daemon.fetch(origin, port) == '' and not daemon.dns_answers(dns))
     report('no setting changed', daemon.files() == settings)
-    report('start brings DNS back', daemon.pmctl('start').returncode == 0 and daemon.states() == ('running', 'running'), daemon.states())
+    report('start brings DNS back', daemon.pmctl('start').returncode == 0 and daemon.states() == RUNNING, daemon.states())
     report('traffic passes and DNS answers again', daemon.fetch(origin) == 'ok' and daemon.dns_answers())
     report('reload works while it runs', daemon.pmctl('reload').returncode == 0)
     refused = subprocess.run([DAEMON, '--state-dir', daemon.state], capture_output=True, text=True, timeout=20)
     report('a second daemon on the same settings is refused', refused.returncode != 0)
-    report('and the first one still answers', daemon.states() == ('running', 'running'))
+    report('and the first one still answers', daemon.states() == RUNNING)
 
     daemon.pmctl('stop')
     config = json.loads((daemon.state / 'config.json').read_text())
@@ -155,15 +161,47 @@ def check_start_and_stop(work, origin):
     (daemon.state / 'config.json').write_text(json.dumps({**config, 'profileName': 'Edited'}))
     reloaded = daemon.pmctl('reload')
     report('reload works while it is stopped, and starts nothing',
-           reloaded.returncode == 0 and daemon.states() == ('stopped', 'stopped'), reloaded.stderr)
+           reloaded.returncode == 0 and daemon.states() == STOPPED, reloaded.stderr)
     daemon.pmctl('start')
     report('the next start uses the edited settings', daemon.status().get('profileName') == 'Edited', daemon.status().get('profileName'))
     daemon.pmctl('stop')
     report('SIGTERM ends it cleanly', daemon.end() == 0)
     report('its socket is gone', not (daemon.state / 'control.sock').exists())
     report('and pmctl says so', 'Nothing answers' in daemon.pmctl('status').stderr)
+
+
+def check_what_outlasts_a_restart(work, origin):
+    """What a command reported as done must hold for the next daemon, however this one ended."""
+    print('A stop and a start outlast the daemon')
+    daemon = Daemon(work, 'i')
     daemon.run('--start-runtime')
-    report('the next daemon runs DNS, although the last one was stopped', bool(until(lambda: daemon.states() == ('running', 'running'))), daemon.states())
+    report('a new daemon runs what the settings turn on', bool(until(lambda: daemon.states() == RUNNING)), daemon.states())
+    settings, wrong = daemon.files(), []
+    for number in (signal.SIGKILL, signal.SIGTERM):
+        for command, expected in (('stop', STOPPED), ('start', RUNNING)):
+            answer = daemon.pmctl(command)
+            daemon.end(number)
+            daemon.run('--start-runtime')
+            held = until(lambda: daemon.states() == expected)
+            # A wrong start would come after the first look.
+            time.sleep(0.3)
+            if answer.returncode or not held or daemon.states() != expected:
+                wrong.append(f'{command}, {number.name}: {daemon.states()} {answer.stderr.strip()}')
+    report('the next daemon keeps to both, after a crash and after an ordinary end', not wrong, ' | '.join(wrong))
+    report('no setting changed', daemon.files() == settings)
+
+    record = daemon.state / 'stopped.json'
+    record.unlink()
+    record.mkdir()
+    answer = daemon.pmctl('stop')
+    report('a stop that cannot be recorded works and says that it will not last',
+           answer.returncode == 0 and 'starts again' in answer.stdout and daemon.states() == STOPPED, answer.stdout + answer.stderr)
+    record.rmdir()
+    daemon.end(signal.SIGKILL)
+    record.write_text('{')
+    daemon.run('--start-runtime')
+    report('a record that cannot be read stops nothing', bool(until(lambda: daemon.states() == RUNNING)), daemon.states())
+    report('and an event says so', bool(until(lambda: 'keeper.stops_unreadable' in daemon.events())))
     daemon.end()
 
 
@@ -171,11 +209,11 @@ def check_crash(work, origin):
     print('Crash')
     daemon = Daemon(work, 'b')
     daemon.run('--start-runtime')
-    until(lambda: daemon.states() == ('running', 'running'))
+    until(lambda: daemon.states() == RUNNING)
     for _ in range(3):
         daemon.end(signal.SIGKILL)
         left = (daemon.state / 'control.sock').exists()
-        answered = daemon.run('--start-runtime') and until(lambda: daemon.states() == ('running', 'running'))
+        answered = daemon.run('--start-runtime') and until(lambda: daemon.states() == RUNNING)
         if not (left and answered and daemon.fetch(origin) == 'ok'):
             report('a new daemon takes over a killed one\'s socket', False, f'left={left} answered={answered}')
             break
@@ -184,7 +222,7 @@ def check_crash(work, origin):
 
     # Killed at a random moment of a stop or a start: pmctl must end, and the next daemon must work.
     random.seed(80)
-    ended = True
+    ended, unclear = True, []
     for number in range(8):
         command = subprocess.Popen([PMCTL, ('stop', 'start')[number % 2], '--state-dir', daemon.state],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -195,10 +233,18 @@ def check_crash(work, origin):
         except subprocess.TimeoutExpired:
             command.kill()
             ended = False
-        daemon.run()
+        daemon.run('--start-runtime')
+        # Each command found the other's result, so a cut-off one leaves each part as it was or as it should become. Then all agree again.
+        target = (STOPPED, RUNNING)[number % 2]
+        if not until(lambda: set(daemon.states()) <= {'running', 'stopped'}):
+            unclear.append(daemon.states())
+        daemon.pmctl(('stop', 'start')[number % 2])
+        if not until(lambda: daemon.states() == target):
+            unclear.append(daemon.states())
     report('pmctl never hangs when the daemon dies under it', ended)
+    report('the next daemon comes back to a clear state each time', not unclear, unclear)
     report('DNS is still saved as on', json.loads((daemon.state / 'config.json').read_text())['dnsForwarderEnabled'])
-    report('and start works', daemon.pmctl('start').returncode == 0 and daemon.states() == ('running', 'running'), daemon.states())
+    report('and start works', daemon.pmctl('start').returncode == 0 and daemon.states() == RUNNING, daemon.states())
     daemon.end()
 
 
@@ -247,12 +293,12 @@ def check_death_during_stop(work, origin):
     daemon = Daemon(work, 'e')
     daemon.run('--start-runtime')
     for clean, expected in ((False, 'pmctl does not call a killed daemon stopped'), (True, 'pmctl reports a host that ended in order as stopped')):
-        until(lambda: daemon.states() == ('running', 'running'))
+        until(lambda: daemon.states() == RUNNING)
         path = daemon.state / f'cut-{clean}.sock'
         cut_after_stop(daemon, path, clean)
         answer = daemon.pmctl('stop', '--socket', path)
         report(expected, (answer.returncode == 0) == clean, f'rc={answer.returncode} {answer.stdout.strip()} {answer.stderr.strip()}')
-        until(lambda: daemon.states() == ('stopped', 'stopped'))
+        until(lambda: daemon.states() == STOPPED)
         daemon.pmctl('start')
     daemon.end()
 
@@ -262,10 +308,9 @@ def check_stop_during_launch(work, origin):
     again, with everything on, so it must stay up and stay stopped."""
     print('A stop while the daemon starts')
     daemon = Daemon(work, 'g')
-    exited, undone, refused = [], [], []
+    exited, undone, refused, unstarted = [], [], [], []
     for attempt in range(12):
-        with (daemon.state / 'daemon.log').open('a') as log:
-            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+        daemon.launch('--start-runtime')
         until(lambda: (daemon.state / 'control.sock').exists())
         time.sleep(attempt * 0.004)
         answer = daemon.pmctl('stop')
@@ -274,36 +319,42 @@ def check_stop_during_launch(work, origin):
         time.sleep(0.3)
         if daemon.process.poll() is not None:
             exited.append(daemon.process.returncode)
-        elif daemon.states() != ('stopped', 'stopped'):
+        elif daemon.states() != STOPPED:
             undone.append(daemon.states())
+        # The next launch must have something to start.
+        elif daemon.pmctl('start').returncode or daemon.states() != RUNNING:
+            unstarted.append(daemon.states())
         daemon.end()
     report('pmctl stop succeeds', not refused, ' | '.join(refused[:2]))
     report('the daemon stays up', not exited, f'exited {len(exited)} of 12 times')
     report('and stays stopped', not undone, undone[:2])
+    report('until the next start', not unstarted, unstarted[:2])
     # launchd ends a daemon with SIGTERM, also one that has only begun.
     ends = []
     for attempt in range(8):
-        with (daemon.state / 'daemon.log').open('a') as log:
-            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+        daemon.launch('--start-runtime')
         until(lambda: (daemon.state / 'control.sock').exists())
         time.sleep(attempt * 0.003)
         ends.append((daemon.end(), (daemon.state / 'control.sock').exists()))
     report('SIGTERM during the start ends it cleanly', all(end == (0, False) for end in ends), ends)
 
 
-def check_failed_launch(work, origin):
-    """A start nobody stopped and that cannot happen is a failure: launchd starts the daemon again only after a failure exit."""
-    print('A start that cannot happen')
+def check_taken_port(work, origin):
+    """One part that cannot start must take nothing else down, and the daemon stays up so that pmctl can say why."""
+    print('Another program on the proxy\'s port')
     with socket.create_server(('127.0.0.1', 0)) as holder:
         daemon = Daemon(work, 'h', localPort=holder.getsockname()[1])
-        with (daemon.state / 'daemon.log').open('a') as log:
-            daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
-        try:
-            code = daemon.process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            code = 'still running after 30 s'
-    report('ends the daemon with a failure', code == 1, code)
-    report('and removes its socket', not (daemon.state / 'control.sock').exists())
+        daemon.launch('--start-runtime')
+        report('DNS runs all the same', bool(until(lambda: daemon.states()[1] == 'running')) and daemon.dns_answers(), daemon.states())
+        failed = until(lambda: 'keeper.retry_scheduled' in daemon.events(), 30)
+        shown = daemon.pmctl('status').stdout
+        report('the daemon stays up and pmctl names the reason', bool(failed) and 'proxy error' in shown, shown)
+        config = json.loads((daemon.state / 'config.json').read_text())
+        (daemon.state / 'config.json').write_text(json.dumps({**config, 'localPort': 0}))
+        daemon.pmctl('reload')
+        report('a reload with another port starts the proxy at once',
+               bool(until(lambda: daemon.states() == RUNNING, 10)) and daemon.fetch(origin) == 'ok', daemon.states())
+        report('SIGTERM ends it cleanly', daemon.end() == 0)
 
 
 def check_blocked_socket(work, origin):
@@ -311,8 +362,7 @@ def check_blocked_socket(work, origin):
     daemon = Daemon(work, 'c')
     place = daemon.state / 'control.sock'
     place.write_text('mine')
-    with (daemon.state / 'daemon.log').open('a') as log:
-        daemon.process = subprocess.Popen([DAEMON, '--state-dir', daemon.state, '--start-runtime'], stdout=log, stderr=log)
+    daemon.launch('--start-runtime')
     ready = until(lambda: (daemon.state / 'snapshot.json').exists() and '"daemon.ready"' in daemon.events())
     port = json.loads((daemon.state / 'daemon-ready.json').read_text())['bindings']['proxyPort'] if ready else None
     report('the daemon serves all the same', bool(ready) and daemon.fetch(origin, port) == 'ok', f'port={port}')
@@ -359,7 +409,7 @@ def check_many_at_once(work, origin):
                if r.returncode and not any(reason in r.stderr for reason in ('came first', 'superseded', 'took its place', 'stale_revision'))]
     report('each one succeeds or names the command that came first', not unclear, ' | '.join(unclear[:3])[:600])
     report('every status answers', all(r.returncode == 0 for name, r in results if name == 'status'))
-    report('a last stop wins', daemon.pmctl('stop').returncode == 0 and daemon.states() == ('stopped', 'stopped'), daemon.states())
+    report('a last stop wins', daemon.pmctl('stop').returncode == 0 and daemon.states() == STOPPED, daemon.states())
     report('no setting changed', daemon.files() == settings)
     report('a last start works', daemon.pmctl('start').returncode == 0 and daemon.fetch(origin) == 'ok')
     # The daemon dies while clients are connected: none of them may keep it from ending.
@@ -389,7 +439,7 @@ def main():
 
     Daemon.__init__ = tracked
     try:
-        for check in (check_start_and_stop, check_crash, check_death_during_stop, check_stop_during_launch, check_failed_launch, check_blocked_socket, check_full_queue, check_many_at_once):
+        for check in (check_start_and_stop, check_what_outlasts_a_restart, check_crash, check_death_during_stop, check_stop_during_launch, check_taken_port, check_blocked_socket, check_full_queue, check_many_at_once):
             check(work, origin)
     finally:
         for daemon in running:

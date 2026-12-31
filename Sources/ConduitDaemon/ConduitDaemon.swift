@@ -163,14 +163,8 @@ enum ConduitDaemon {
         }
 
         if args.contains("--start-runtime") {
-            do {
-                // The socket opens while it starts, so `pmctl status` answers.
-                try await host.startAtLaunch(opening: controlSocket)
-            } catch {
-                logger.log(.error, "Daemon runtime start failed: \(error.localizedDescription)", category: .general)
-                await host.flushEvents()
-                await leave(1, logger: logger)
-            }
+            // The socket opens while they start, so `pmctl status` answers.
+            await host.keepRunning(opening: controlSocket)
         } else {
             await controlSocket?.open()
         }
@@ -254,8 +248,9 @@ enum ConduitDaemon {
           platform coordinators, writes daemon-ready.json + snapshot.json,
           emits daemon.ready, and stays resident unless --exit-after-ready is
           supplied. pmctl controls it through control.sock in the state directory.
-          It starts no listeners by default: pass --start-runtime, or run
-          pmctl start.
+          It starts no listeners by default. With --start-runtime it keeps the
+          proxy, DNS and tunnels running as the settings say, except what was
+          stopped with pmctl or the app, until that is started again.
         """)
     }
 }

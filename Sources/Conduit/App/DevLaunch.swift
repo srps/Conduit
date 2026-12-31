@@ -218,7 +218,7 @@ struct DevLaunchOptions: Equatable {
             environment.configFile, environment.platformStateFile, environment.platformConfigFile,
             environment.preferencesFile, environment.snapshotFile, environment.eventsFile, environment.previousEventsFile,
             environment.logFile, environment.updateStateFile, environment.setupStateFile, environment.legacySavedDNSFile,
-            environment.proxyEndpointWitnessFile,
+            environment.proxyEndpointWitnessFile, environment.stopRecordFile,
             fakeHome(in: stateDirectory), fakeResolver(in: stateDirectory),
         ]
     }

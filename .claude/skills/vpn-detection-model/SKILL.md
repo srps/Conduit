@@ -94,6 +94,8 @@ Removing the unused Foundation import in `SplitDNSVPNGate.swift` leaves `GateAdm
 
 The proxy Stop's clear keeps the intercept files that DNS still serves, and an entry whose domain an intercept holds is neither written nor removed until it lets go (#450, decision 0074). The model has one entry and no intercept files, so `files` still stands for an entry no rule shares, and `HStopEnd` still removes it. `DNSManagerOwnershipTests` and `pm-sim dns-resolver-owners` cover the shared file.
 
+The daemon's loop over what should run (#590, decision 0081). It sends the Starts and Stops of single modules that a client can send, through the same `runAdmittedStart` and `runAdmittedStop`, so `HStartBegin` and `HStopBegin` stand for them too. `runAdmittedStart` and `runAdmittedStop` save the record of the Stops after their last step, on a queue of its own. `tearDown` and `tearDownProxy` no longer stop a proxy or tunnels whose own start failed, because the kernel has already closed them. Every modelled step of a Stop (`runtimeStarted`, the monitor stop, the entry-file clear and its outcome) still runs then.
+
 The port an intercept resolver file names (#451). `applyProxySurfaces` hands the resolver sweep the forwarder's bound port instead of a flag. The entry files, their order on the platform queue and `runtimeStarted` are unchanged.
 
 | Model | Code |
