@@ -240,11 +240,11 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         return operation
     }
 
-    /// The command a lifecycle completion names: settled, or a DNS Stop's causal disable write.
+    /// The command a lifecycle completion names: settled, recorded or not, or a DNS Stop's causal disable write.
     @RuntimeActor private func completed(_ outcome: ControlOperationOutcome) -> ControlRuntimeCommandKind? {
         guard case .completed(let completion) = outcome else { return nil }
         switch completion.result {
-        case .settled, .dnsDisable: return completion.command
+        case .settled, .stopUnsaved, .dnsDisable: return completion.command
         case .upstreamProbe, .dnsLiveness, .preflight, .platformWrite, .reload, .systemDNSRelease: return nil
         }
     }
@@ -2331,20 +2331,19 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         XCTAssertTrue(composed.host.controlAdmissions.isEmpty)
     }
 
-    /// The daemon's own start (decision 0080). A Stop that arrives while it runs is newer and wins, and the daemon must not end for it:
-    /// `pmctl stop` leaves a daemon that answers, and launchd would start everything again after a failure exit.
-    @RuntimeActor func testAStopDuringTheStartAtLaunchWinsAndIsNoFailure() async throws {
-        let host = try await compose().host
-        let launch = Task { @RuntimeActor in try await host.startAtLaunch(opening: nil) }
-        while host.admittedCommands == 0 { await Task.yield() }
-        XCTAssertFalse(host.runtimeState().proxyIsUp, "the start is still under way")
-
-        _ = await host.runAdmittedStop(host.admitModuleStop(Set(ControlModule.allCases), reason: .facade))
-        try await launch.value
-        XCTAssertFalse(host.runtimeState().proxyIsUp)
-        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .stopped)
-        XCTAssertFalse(host.workflow.isTerminal, "the daemon goes on")
-        XCTAssertEqual(host.admittedCommands, 2, "the start is not tried again after a newer command")
+    /// A Stop that cannot be recorded is still done, and its client learns that the next launch undoes it (decision 0081).
+    @RuntimeActor func testAStopThatCannotBeRecordedSaysSoToItsClient() async throws {
+        let composed = try await compose()
+        try FileManager.default.createDirectory(at: composed.host.environment.stopRecordFile, withIntermediateDirectories: true)
+        await composed.host.keepRunning(opening: nil)
+        XCTAssertTrue(composed.host.runtimeState().proxyIsUp)
+        let stream = try await composed.client.subscribe(.live, deadline: deadline())
+        defer { stream.cancel() }
+        let stop = try accepted(try await submit(composed, .stopRuntime))
+        guard case .completed(let completion) = try await finished(stop, on: stream) else { return XCTFail("the Stop completes") }
+        XCTAssertEqual(completion.result, .stopUnsaved)
+        XCTAssertFalse(composed.host.runtimeState().proxyIsUp)
+        try FileManager.default.removeItem(at: composed.host.environment.stopRecordFile)
     }
 
     /// A Quit ends the process, and launchd restarts only a daemon that crashed. One sent over a socket would leave nothing to start again.

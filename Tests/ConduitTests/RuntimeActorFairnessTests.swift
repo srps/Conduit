@@ -462,6 +462,9 @@ final class RuntimeActorFairnessTests: XCTestCase {
         let second = Task { try await RuntimeActorFairnessTests.readPage(service) }
         let joined = await Self.until { Self.flightWaits(service) == 2 }
         XCTAssertTrue(joined, "both pages wait on the flight")
+        // The pages wait from the owner's turn on; the job reaches its own queue a little later.
+        let heldNow = await service.held.waitUntilHeld()
+        XCTAssertTrue(heldNow, "the flight's job is held")
         XCTAssertEqual(service.held.started, [.tunnelDNSHosts], "one job for both")
         service.held.release()
         let replies = [try await first.value, try await second.value]

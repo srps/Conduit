@@ -117,7 +117,7 @@ Required daemon commands:
 
 - `status`: return the latest `ControlRuntimeSnapshot`.
 - `start`: start runtime and apply configured platform side effects.
-- `stop`: stop runtime, clear configured platform side effects and leave the saved settings alone. The daemon keeps running.
+- `stop`: stop runtime, clear configured platform side effects and leave the saved settings alone. The daemon keeps running, and stays stopped until a `start`, also when it launches again ([0081](decisions/0081-the-daemon-keeps-running-what-should-run.md)).
 - `reload`: reload persisted config and apply `ConfigDiff` by subsystem.
 - `set-profile <name>`: switch active profile, persist, reload.
 - `test-upstream <name>`: run a bounded reachability/auth probe.

@@ -45,20 +45,24 @@ struct ControlSession {
     ///
     /// `pm-proxy` ends with its Stop, so a host that is gone once a Stop may have arrived can have stopped. A host removes its socket only
     /// when everything is down. One that was killed leaves it there, and launchd may be starting another.
-    func stop() async throws {
+    ///
+    /// False when everything is down and Conduit could not record it, so its next launch starts everything again (decision 0081).
+    func stop() async throws -> Bool {
         let snapshot = try await status()
         var sent = false
         do {
             let operation = try await submit(.stopRuntime, at: snapshot) { sent = true }
             // A newer Stop that took this one's place stops the same modules.
             switch try await outcome(of: operation, at: snapshot) {
-            case .completed, .superseded: return
+            case .completed(let completion): return completion.result != .stopUnsaved
+            case .superseded: return true
             case let other: throw ControlSessionError("Conduit did not stop everything: \(Self.describe(other))")
             }
         } catch let error as RuntimeClientError where sent && error.meansHostIsGone {
             guard try await socketIsRemoved() else {
                 throw ControlSessionError("Conduit no longer answers and did not confirm the stop. Run pmctl status to see whether it runs.")
             }
+            return true
         } catch {
             throw explain(error)
         }

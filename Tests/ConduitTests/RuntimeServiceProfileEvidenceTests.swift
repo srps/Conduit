@@ -542,6 +542,7 @@ final class RuntimeServiceProfileEvidenceTests: XCTestCase {
             ("stop-dns-disable", try completed(.stop, .dnsDisable(disable))),
             ("stop-settled", try completed(.stop, .settled)),
             ("stop-runtime-settled", try completed(.stopRuntime, .settled)),
+            ("stop-runtime-unsaved", try completed(.stopRuntime, .stopUnsaved)),
             ("credentials-changed", try completed(.credentialsChanged, .settled)),
             ("quit-settled", try completed(.quit, .settled)),
             ("test-dns", try completed(.testDNS, .dnsLiveness(ControlDNSLivenessProbe(port: try ControlPort(65_535), answered: false)))),

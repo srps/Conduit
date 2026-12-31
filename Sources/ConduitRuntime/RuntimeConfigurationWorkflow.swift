@@ -262,6 +262,18 @@ final class RuntimeConfigurationWorkflow {
         intent.withLockedValue { $0.allFenced }
     }
 
+    func resume(stopped: Set<ControlModule>) {
+        intent.withLockedValue { $0.resume(stopped: stopped) }
+    }
+
+    func duty(_ module: ControlModule) -> RuntimeModuleDuty? {
+        intent.withLockedValue { $0.duty(module) }
+    }
+
+    func lastingStops(down: Set<ControlModule>, recorded: Set<ControlModule>) -> Set<ControlModule> {
+        intent.withLockedValue { $0.lastingStops(down: down, recorded: recorded) }
+    }
+
     /// The counter value the latest admission took. Read on the owner.
     var generation: Int {
         intent.withLockedValue { $0.counter }
@@ -582,6 +594,11 @@ final class RuntimeConfigurationWorkflow {
 
     func holdsInput(_ prepared: PreparedStart) -> Bool {
         store.stillHolds(prepared.input)
+    }
+
+    /// Whether the settings files are no longer the ones the store read, as after a person's edit. No Start may use them until a reload.
+    var needsReload: Bool {
+        store.baselineToken(for: .runtime) == nil || store.baselineToken(for: .platform) == nil
     }
 
     // MARK: - Start preparation

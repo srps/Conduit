@@ -43,6 +43,7 @@ package enum StateRootReservedName: Sendable, Equatable, CaseIterable {
     case readyFile
     case daemonReadyFile
     case proxyEndpointWitness
+    case stopRecord
 
     package var fileName: String {
         switch self {
@@ -51,6 +52,7 @@ package enum StateRootReservedName: Sendable, Equatable, CaseIterable {
         case .readyFile: "ready.json"
         case .daemonReadyFile: "daemon-ready.json"
         case .proxyEndpointWitness: RuntimeEnvironment.proxyEndpointWitnessFileName
+        case .stopRecord: RuntimeEnvironment.stopRecordFileName
         }
     }
 }

@@ -414,7 +414,9 @@ extension RuntimeHost: ControlCommandOwner {
     ) -> ControlOperationOutcome {
         if !stop.keptServing.isDisjoint(with: scope.modules) { return .failed(.cleanupIncomplete) }
         guard scope.modules.isSubset(of: stop.stopped.union(modulesDown())) else { return .failed(.staleRevision) }
-        guard let dnsWrite else { return completed(scope == .runtime ? .stopRuntime : .stop) }
+        guard let dnsWrite else {
+            return completed(scope == .runtime ? .stopRuntime : .stop, result: stop.outlastsRestart ? .settled : .stopUnsaved)
+        }
         do {
             let write = try ControlDNSDisableWrite(prior: dnsWrite.prior, runtime: try Self.componentWrite(dnsWrite.write))
             return completed(.stop, result: .dnsDisable(write))

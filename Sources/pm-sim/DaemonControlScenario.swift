@@ -12,8 +12,6 @@ import ProxyKernel
 /// and system proxy Conduit manages. A Stop of everything gives the Mac its own settings back and saves nothing, so the next Start brings
 /// back what ran.
 enum DaemonControlScenario {
-    private static let ownServers = NetworkSettingValue.list(["192.0.2.1"])
-
     @RuntimeActor
     static func run() async throws -> ScenarioResult {
         let began = Date()
@@ -21,72 +19,13 @@ enum DaemonControlScenario {
         var notes = ["a fake Mac, loopback listeners and a socket in a scratch directory; no machine or helper effects"]
         func check(_ name: String, _ passed: Bool) { assertions.append(.init(name, passed)) }
 
-        // A short path: the state directory holds the socket.
-        let scratch = URL(fileURLWithPath: "/tmp/pm-dmn-\(UUID().uuidString.prefix(8))", isDirectory: true)
-        let home = scratch.appendingPathComponent("home", isDirectory: true)
-        let environment = RuntimeEnvironment.isolated(stateDirectory: scratch.appendingPathComponent("s", isDirectory: true))
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        var session: StateRootSession?
-        let releaseFailures = NIOLockedValueBox(0)
-        switch StateRootBootstrap.acquire(
-            environment, createRootIfMissing: true, fileSystem: OSStateRootFileSystem(), leasing: OSStateWriterLeasing(),
-            onReleaseFailure: { _ in releaseFailures.withLockedValue { $0 += 1 } }
-        ) {
-        case .success(let taken): session = taken
-        case .failure(let failure): throw ScenarioExecutionError(message: "state root refused: \(failure)")
-        }
-
-        let upstream = try await ClosingUpstream.open()
-        var config = GenericDefaults.shared.makeConfig()
-        config.localPort = 0
-        config.localPACEnabled = false
-        config.pacRoutingEnabled = false
-        config.upstreams = [upstream.proxy]
-        config.dnsForwarderEnabled = true
-        config.dnsForwarderPort = 0
-        config.dnsEntries = []
-        config.dohProviders = ["http://127.0.0.1:9/dns-query"]
-        config.tunnelDefinitions = [TunnelDefinition(localPort: 0, remoteHost: "127.0.0.1", remotePort: upstream.port)]
-        try ProxyConfigPersistence.save(config, in: environment)
-        try PlatformConfigPersistence.save(
-            PlatformIntegrationConfig(manageSystemProxy: true, manageEnvironmentVariables: true, manageSystemDNS: true), in: environment
-        )
-
-        let location = "55555555-5555-5555-5555-555555555555"
-        let locations = FakeNetworkLocationStore(snapshot: .init(activeLocationID: location, services: [
-            LocationServiceSettings(locationID: location, serviceID: "66666666-6666-6666-6666-666666666666", name: "Wi-Fi",
-                                    enabled: true, proxies: [:], dns: ["ServerAddresses": ownServers]),
-        ]))
-        let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
-        let vpn = FakeVPNStatusObserver()
-        let gate = CommandGate()
-        let host = try await RuntimeHost.open(
-            stateSession: session!, logger: DiscardingLogSink(), startupAllowsMissing: false,
-            startedAt: Date(timeIntervalSince1970: 1_700_000_000), terminalExit: {},
-            effects: RuntimeHostEffects(
-                privilege: { _ in RuntimePrivilegeAdapters(client: machine, helperStatus: nil) },
-                credentials: InMemorySecretStore(), kerberosTicketRecovery: FakeKerberosTicketRecovery(), gss: .injected { NoGSS() },
-                pacEvaluator: FakePacEvaluator(), connectivityProbe: .injected(SimulatedUpstreams.unreachable),
-                portHolderProbe: FakeListenerPortHolderProbe(), loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
-                commandRunner: { gate.pass(); return try machine.run($0, $1) }, dnsProbe: FakeDNSProbe().liveness(onPort:), relayRecheckPause: { _ in },
-                networkPath: FakeNetworkPathObserver(), networkLocation: FakeNetworkLocationObserver(),
-                networkLocationStoreFactory: { _ in locations }, vpnStatusMonitor: { _, _ in vpn },
-                pushedResolvers: FakePushedResolverObserver(), managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(), ciscoProfiles: FakeCiscoProfileDirectory(), wake: FakeSystemWakeObserver(),
-                homeDirectory: home, resolverDirectory: machine.resolverDirectory.path, stateFiles: StateFileAccess.operatingSystem()
-            )
-        )
-        func waitUntil(_ condition: () async throws -> Bool) async throws -> Bool {
-            for _ in 0..<1_000 {
-                if try await condition() { return true }
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            return false
-        }
+        let mac = try await DaemonMac()
+        let environment = mac.environment, machine = mac.machine, locations = mac.locations
+        let host = try await mac.launch()
         func savedDNS() -> Bool? { (try? ProxyConfigPersistence.load(in: environment, allowMissing: false))?.dnsForwarderEnabled }
         func files() throws -> [Data] { [try Data(contentsOf: environment.configFile), try Data(contentsOf: environment.platformConfigFile)] }
-        func ownDNS() -> Bool { (try? locations.snapshot().services[0].dns["ServerAddresses"]) == ownServers && !machine.dnsRelayRunning }
-        func conduitDNS() -> Bool { machine.dnsRelayRunning && (try? locations.snapshot().services[0].dns["ServerAddresses"]) == .list(["127.0.0.1"]) }
+        func ownDNS() -> Bool { mac.hasOwnDNS }
+        func conduitDNS() -> Bool { mac.hasConduitDNS }
 
         let path = ControlSocket.path(in: environment.configDirectory)
         let profile = try RuntimeServiceProfile.inProcessApp()
@@ -94,7 +33,7 @@ enum DaemonControlScenario {
         do {
             // Something else holds the socket's place, so the daemon cannot be controlled yet. It must serve all the same.
             try Data("not a socket".utf8).write(to: URL(fileURLWithPath: path))
-            try await host.startAtLaunch(opening: socket)
+            await host.keepRunning(opening: socket)
             try await Task.sleep(for: .milliseconds(200))
             check("a blocked socket does not keep the daemon from serving", conduitDNS() && host.status().dnsRunState == "running")
             check("and the file in its place is left alone", try Data(contentsOf: URL(fileURLWithPath: path)) == Data("not a socket".utf8))
@@ -187,34 +126,6 @@ enum DaemonControlScenario {
             }
             check("after five overtaken Starts everything is down and DNS is saved as on", try await allDown() && savedDNS() == true)
 
-            // The daemon's own start is no different: a Stop during it wins, and does not end the daemon.
-            async let launch: Void = host.startAtLaunch(opening: nil)
-            await Task.yield()
-            let early = stopped(try await settle(try await submit(.stopRuntime)))
-            try await launch
-            let stayedDown = try await allDown()
-            check("a Stop during the daemon's own start wins and is no failure", early && stayedDown && ownDNS())
-
-            // A reload ends that start by replacing the settings it read. Nobody else would start the runtime then. The start is held at
-            // its first command to the Mac, after it read them.
-            gate.arm()
-            async let relaunch: Void = host.startAtLaunch(opening: nil)
-            let reached = try await waitUntil { gate.reached }
-            var changed = try ProxyConfigPersistence.load(in: environment, allowMissing: false)
-            changed.profileName = "Reloaded"
-            try ProxyConfigPersistence.save(changed, in: environment)
-            let reload = try await submit(.reload)
-            let adopted = try await waitUntil { try await status().profileName == "Reloaded" }
-            gate.release()
-            _ = try await settle(reload)
-            try await relaunch
-            await host.flushEvents()
-            let replaced = try String(contentsOf: environment.eventsFile, encoding: .utf8).contains("input_replaced")
-            let running = try await status()
-            check("a reload during the daemon's own start replaces what it read", reached && adopted && replaced)
-            check("and the runtime starts all the same, with the new settings",
-                  running.proxyState != .stopped && running.dnsRunState == .running && running.profileName == "Reloaded" && conduitDNS())
-
             // Two people stop at once.
             _ = try await start()
             async let one = submit(.stopRuntime)
@@ -261,12 +172,7 @@ enum DaemonControlScenario {
         check("the host settles and flushes", settled == .settled && flush.allConfirmed)
         check("its last event is the socket's end",
               ((try? String(contentsOf: environment.eventsFile, encoding: .utf8)) ?? "").contains("control.socket_closed"))
-        session = nil
-        if settled == .settled, flush.allConfirmed, releaseFailures.withLockedValue({ $0 }) == 0 {
-            do { try FileManager.default.removeItem(at: scratch) } catch { notes.append("scratch kept at \(scratch.path): \(error)") }
-        } else {
-            notes.append("shutdown not confirmed: scratch kept at \(scratch.path)")
-        }
+        mac.end(confirmed: settled == .settled && flush.allConfirmed, notes: &notes)
         return ScenarioResult(
             name: "daemon-control", clientCount: 0, clientsOpened: 0, clientsWithFirstByte: 0, clientsClosedEarly: 0, totalBytes: 0,
             durationSeconds: Date().timeIntervalSince(began), aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0,
@@ -275,25 +181,4 @@ enum DaemonControlScenario {
     }
 
     private static var soon: RuntimeDeadline { .after(.seconds(10), from: ContinuousClock.now) }
-}
-
-/// Holds the host's next command to the Mac until it is released.
-private final class CommandGate: Sendable {
-    private let state = NIOLockedValueBox<(armed: Bool, reached: Bool)>((false, false))
-    private let opened = DispatchSemaphore(value: 0)
-
-    var reached: Bool { state.withLockedValue { $0.reached } }
-
-    func arm() { state.withLockedValue { $0 = (true, false) } }
-
-    func pass() {
-        let holds = state.withLockedValue { state in
-            defer { if state.armed { state = (false, true) } }
-            return state.armed
-        }
-        // A failure bound: the scenario releases it long before.
-        if holds { _ = opened.wait(timeout: .now() + 10) }
-    }
-
-    func release() { opened.signal() }
 }

@@ -43,6 +43,8 @@ package struct RuntimeModuleStopOutcome: Equatable, Sendable {
     package var dnsSave: RuntimeDNSStopSave?
     /// The modules this Stop's teardown left serving because their restore failed while a service still used them.
     package var keptServing: Set<ControlModule> = []
+    /// Whether the daemon's next launch leaves these modules stopped too (decision 0081). False only when the record could not be saved.
+    package var outlastsRestart = true
 }
 
 /// One Start admitted in its synchronous turn and not yet run (`RuntimeHost.admitModuleStart`). It carries no configuration value: its
@@ -352,7 +354,6 @@ extension RuntimeHost {
         switch workflow.admitStart(actions, expecting: revisions, requestID: requestID) {
         case .success(let ticket):
             pendingAdmissions += 1
-            admittedCommands += 1
             // Any admission makes a pending settle stale, whether or not it has reached a lane yet.
             stoppedEffectsJoin?.finish(.superseded)
             return .success(RuntimeAdmittedStart(ticket: ticket, actions: actions, operation: operation, restartsProxy: restartsProxy))
@@ -416,6 +417,7 @@ extension RuntimeHost {
             admitted.facts.members = running.results
             admitted.facts.conditionalDNS = running.conditionalDNS
             guard running.completed else { throw RuntimeStartRefusal.notRunning }
+            await saveStops()
             return running.outcome
         case .run(let start):
             // On every exit, after any finalization: the members' recorded settlements, not a value derived from the error.
@@ -425,7 +427,9 @@ extension RuntimeHost {
                 endLanes(start)
             }
             do {
-                return try await runStartEffect(start)
+                let outcome = try await runStartEffect(start)
+                await saveStops()
+                return outcome
             } catch {
                 await holdRemaining(start)
                 throw error
@@ -792,7 +796,7 @@ extension RuntimeHost {
             cancelNetworkPathSettle()
         }
         if remaining.contains(.tunnels) {
-            if goesOn(.tunnels) { await orchestrator.stopTunnels() }
+            if goesOn(.tunnels), !closedItself(.tunnels, under: effect) { await orchestrator.stopTunnels() }
             if !goesOn(.tunnels) { remaining.remove(.tunnels) }
         }
         if remaining.contains(.proxy), !(await tearDownProxy(under: effect, config: config, platform: platform, terminal: terminal)) {
@@ -800,6 +804,18 @@ extension RuntimeHost {
         }
         if !remaining.isEmpty { logStopped(remaining) }
         return remaining
+    }
+
+    /// Whether `module` failed to start under `effect` and the kernel closed what it had bound. Its state then says `failed` and why, for the
+    /// status, the menu and the app, until the next Start or Stop. Stopping it as well would replace the reason with `stopped`.
+    private func closedItself(_ module: ControlModule, under effect: RuntimeLifecycleEffect) -> Bool {
+        guard effect.results[module] == .failed else { return false }
+        let snapshot = orchestrator.snapshot
+        return switch module {
+        case .proxy: snapshot.runtimeStatus.state == .failed && snapshot.bindings.proxyPort == nil
+        case .tunnels: snapshot.tunnelsRunState == .failed && snapshot.bindings.tunnels.isEmpty
+        case .dns: false
+        }
     }
 
     /// The DNS module's part of `tearDown`. Returns whether it ran to its end. Outside a terminal teardown, a restore that fails while a
@@ -882,7 +898,7 @@ extension RuntimeHost {
         terminal: Bool
     ) async -> Bool {
         guard terminal || holdsLane(effect, .proxy) else { return false }
-        await orchestrator.stopProxy()
+        if !closedItself(.proxy, under: effect) { await orchestrator.stopProxy() }
         guard terminal || holdsLane(effect, .proxy) else { return false }
         let token = effect.token(.proxy)
         let systemProxy = systemConduit
@@ -989,7 +1005,6 @@ extension RuntimeHost {
     ) -> RuntimeAdmittedStop {
         precondition(reason != .processQuit, "the process quit is `shutdown`")
         pendingAdmissions += 1
-        admittedCommands += 1
         let revision = workflow.admitStop(modules, reason: reason)
         stoppedEffectsJoin?.finish(.superseded)
         let dnsStop = reason == .session && modules.contains(.dns) && !workflow.isTerminal ? workflow.pendingDNSStop : nil
@@ -1029,8 +1044,9 @@ extension RuntimeHost {
                 endLanes(stop)
             }
         }
+        let outlastsRestart = await saveStops()
         guard let dnsStop = admitted.dnsStop else {
-            return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: nil, keptServing: keptServing)
+            return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: nil, keptServing: keptServing, outlastsRestart: outlastsRestart)
         }
         let keptEnabled = keptServing.contains(.dns) && workflow.keepDNSConfiguredAfterKeptStop(dnsStop)
         let save = await workflow.saveOwedDNSStop(for: dnsStop, requestID: admitted.requestID)
@@ -1041,7 +1057,7 @@ extension RuntimeHost {
                             level: keptEnabled && save.save == .saved ? .notice : .warning)
         }
         admitted.facts.dnsWrite = save.write
-        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: save.save, keptServing: keptServing)
+        return RuntimeModuleStopOutcome(stopped: stopped, dnsSave: save.save, keptServing: keptServing, outlastsRestart: outlastsRestart)
     }
 
     /// The lifecycle operation a Stop of `scope` names in its events.
@@ -1100,6 +1116,7 @@ extension RuntimeHost {
             stop.stopped = await tearDown(Self.allModules, under: stop, terminal: true)
             endLanes(stop)
             await waitUntilIdle(Self.allModules)
+            await stopKeeping()
             await flush?.closed()
             await workflow.waitUntilIdle()
             // The logger's drain is cut to the quit's own deadline, so the quit gives it no fresh budget.
@@ -1125,35 +1142,6 @@ extension RuntimeHost {
             restartsProxy: false
         )
     }
-
-    /// The start a daemon makes for itself when it launches (decision 0080). It is admitted before `socket` opens, so every command of a
-    /// client is newer and decides what runs. Returns once this start is done or a newer command took its place, and throws only when the
-    /// runtime could not start: the daemon ends then, and launchd tries again.
-    package func startAtLaunch(opening socket: RuntimeControlSocket?) async throws {
-        var unopened = socket
-        // A reload during the start replaces the settings it read, which ends it with nobody else starting the runtime.
-        for attempt in 1...Self.launchStartAttempts {
-            let admission = admitModuleStart(
-                Self.wholeRuntimeStart, expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .runtimeStart,
-                restartsProxy: false
-            )
-            let admitted = admittedCommands
-            unopened?.open()
-            unopened = nil
-            do {
-                _ = try await runAdmittedStart(try admission.get())
-                return
-            } catch {
-                if workflow.isTerminal || admittedCommands != admitted {
-                    logger.log(.notice, "A newer command decides what runs, not the start at launch: \(error.localizedDescription)", category: .general)
-                    return
-                }
-                guard error as? RuntimeStartRefusal == .superseded, attempt < Self.launchStartAttempts else { throw error }
-            }
-        }
-    }
-
-    private static let launchStartAttempts = 3
 
     /// Everything the saved settings turn on: DNS starts only as they say, and is not enabled by it.
     static let wholeRuntimeStart = PrivateModuleSlots<RuntimeModuleAction>(proxy: .start, dns: .configuredStart, tunnels: .start)

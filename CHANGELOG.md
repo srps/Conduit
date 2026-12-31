@@ -81,7 +81,15 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   `stop` returned as soon as `pm-proxy` had received it.
 - `pmctl` now controls `ConduitDaemon`. `pmctl stop` stops the proxy, DNS and
   tunnels and changes no saved setting. `pmctl start` starts them again. The
-  daemon keeps running between the two.
+  daemon keeps running between the two. A stop lasts until the next start,
+  also after a crash or a restart of the Mac.
+- `ConduitDaemon` keeps running what the settings turn on. When one part
+  cannot start, such as a proxy whose port is taken, the others run and the
+  daemon tries that part again every 30 seconds.
+- DNS turned off in the settings file while Conduit starts stays off. Before,
+  the start could write it on again.
+- After a failed start, the menu and `pmctl status` go on showing the reason.
+  Before, it was replaced by "Stopped" at once.
 - `pmctl set-profile` is removed. It never worked.
 - `pm-proxy` no longer takes over or removes a control socket that another
   process made. If an older `pm-proxy` crashed, it may have left a

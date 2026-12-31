@@ -167,6 +167,19 @@ final class RuntimeClientContractTests: XCTestCase {
         }
     }
 
+    /// Only a Stop can be done and not recorded (decision 0081).
+    func testAnUnrecordedStopIsAResultOfAStopAlone() throws {
+        let revision = try XCTUnwrap(ControlPresentationRevision(rawValue: 1))
+        for command in ControlRuntimeCommandKind.allCases {
+            guard [.stop, .stopRuntime].contains(command) else {
+                XCTAssertThrowsError(try ControlCompletion(command: command, presentationRevision: revision, result: .stopUnsaved), command.rawValue)
+                continue
+            }
+            let completion = try ControlCompletion(command: command, presentationRevision: revision, result: .stopUnsaved)
+            XCTAssertEqual(try JSONDecoder().decode(ControlCompletion.self, from: try JSONEncoder().encode(completion)), completion)
+        }
+    }
+
     func testARequestLookupRecoversALostAdmissionWithoutImplyingANewOne() throws {
         // After a lost ACK the caller learns the admission the host recorded. Each answer
         // keeps its meaning: an admission names the operation to read, while unknown is

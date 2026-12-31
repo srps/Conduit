@@ -68,9 +68,11 @@ package final class RuntimeHost {
     var dnsLivenessProbe: (identity: UUID, answer: Task<Bool, Never>)?
     /// Start, Stop and reload calls begun and not yet finished. A settle reads it, so a call that has not yet reached the lane or the
     /// workflow, still waiting for launch recovery, is seen.
-    var pendingAdmissions = 0
-    /// Starts and Stops admitted so far. The workflow's generation also moves when a Start fails, so it cannot say that a newer command came.
-    var admittedCommands = 0
+    var pendingAdmissions = 0 {
+        didSet { reviewWhatRuns() }
+    }
+    /// What the daemon's loop over the parts that should run holds (`RuntimeHostKeeper.swift`). Nil in a host that keeps nothing running.
+    var keeper: RuntimeKeeperState?
     let environment: RuntimeEnvironment
     let logger: any LogSink
     let eventWriter: RuntimeEventFileWriter
@@ -637,6 +639,7 @@ package final class RuntimeHost {
                 guard let self else { return }
                 self.writeSnapshotFile(snapshot: self.orchestrator.snapshot)
                 self.onControlStateChange?()
+                self.reviewWhatRuns()
                 // The DNS module's run state reaches the host here, whichever start, stop or restart moved it.
                 self.reconcileSplitDNSDetection()
             }
@@ -1068,6 +1071,7 @@ package final class RuntimeHost {
         // An adopted observation changes the host view a pending settle read, whether or not its runtime input may apply.
         if outcome.adopted {
             stoppedEffectsJoin?.finish(.superseded)
+            retryWhatIsDown()
         }
         switch outcome.answer {
         case .decided(let decision):
@@ -1160,6 +1164,7 @@ package final class RuntimeHost {
             window.minVisibleSeconds = runtime.vpnFlapMinVisibleSeconds
         }
         configGeneration += 1
+        retryWhatIsDown()
     }
 
     /// The errors `LocalProxyServer.start` deliberately ignores. A blocking

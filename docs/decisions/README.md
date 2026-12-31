@@ -104,3 +104,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0078](0078-one-control-protocol.md) | One control protocol, and the daemon saves the NTLM hash | accepted | partial | none |
 | [0079](0079-quit-with-the-daemon.md) | Quit leaves the proxy running, and the menu says so | accepted | planned | none |
 | [0080](0080-stop-and-start-everything.md) | `pmctl stop` stops everything for now, and `start` brings it back | accepted | implemented | none |
+| [0081](0081-the-daemon-keeps-running-what-should-run.md) | The daemon keeps running what should run | accepted | implemented | none |

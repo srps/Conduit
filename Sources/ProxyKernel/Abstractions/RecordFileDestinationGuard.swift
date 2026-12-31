@@ -21,6 +21,7 @@ package enum ProtectedRecordResource: String, Sendable, CaseIterable {
     case config
     case platformState = "platform_state"
     case proxyEndpointWitness = "proxy_endpoint_witness"
+    case stopRecord = "stop_record"
     case platformConfig = "platform_config"
     case preferences
     case snapshot

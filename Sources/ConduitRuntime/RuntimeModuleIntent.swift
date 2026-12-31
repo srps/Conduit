@@ -15,11 +15,28 @@ enum RuntimeModuleAction: Equatable, Sendable {
 }
 
 /// Why modules stop. Only a `session` Stop of DNS persists a disable. A `facade` Stop, the legacy whole-host stop, fences every module and
-/// keeps DNS's configured intent. `processQuit` does the same and latches, so nothing starts again in this process.
+/// keeps DNS's configured intent. `settings` stops a module that the settings turned off, so there is nothing to save. `processQuit` persists
+/// nothing either and latches, so nothing starts again in this process.
 enum RuntimeStopReason: Equatable, Sendable {
     case session
     case facade
+    case settings
     case processQuit
+}
+
+/// The Stop that holds a module down until a Start. They differ for DNS alone: its own Stop is saved as a setting, so only a Stop of
+/// everything needs a record of its own to outlast this process (decision 0081).
+enum RuntimeStopFence: Equatable, Sendable {
+    case module
+    case everything
+}
+
+/// What a module should do, as the Stops and DNS's configured intent say (decision 0081).
+enum RuntimeModuleDuty: Equatable, Sendable {
+    case run
+    /// A person stopped it. What it still does is that Stop's business: DNS may go on answering after one that could not restore the Mac.
+    case stopped
+    case turnedOff
 }
 
 /// One lifecycle request: an action per module, and the revision each actionable slot was observed at. A nil revision is the host's own
@@ -88,8 +105,8 @@ struct RuntimeLifecycleTicket: Equatable, Sendable {
 /// restores, so neither leaves a permission that a reload, a repair or a later companion could act on.
 struct RuntimeModuleStart: Equatable, Sendable {
     let group: Int
-    let priorEnabled: Bool
-    let priorFenced: Bool
+    var priorEnabled: Bool
+    let priorFence: RuntimeStopFence?
     /// Admitted as `configuredStart`: it stages and grants DNS's configured intent rather than an enable.
     var configured = false
     /// A DNS Start that took DNS's slot over the disable save a session Stop still owed (decision 0015), directly or from the unverified
@@ -113,13 +130,14 @@ enum RuntimeModulePending: Equatable, Sendable {
     case stopSave(RuntimeDNSStop)
 }
 
-/// One module's intent. `enabled` is the session permission: what a companion activation, a repair or a reload may act on. `fenced` is a
+/// One module's intent. `enabled` is the session permission: what a companion activation, a repair or a reload may act on. `fence` is a
 /// Stop's fence. Only `authorize` sets the one and clears the other.
 struct RuntimeModuleIntent: Equatable, Sendable {
     /// The counter value of the latest admission or settlement that changed this module.
     var revision = 0
     var enabled: Bool
-    var fenced = false
+    var fence: RuntimeStopFence?
+    var fenced: Bool { fence != nil }
     var pending: RuntimeModulePending?
     /// A Start authorized after its verified prepare, until its effect settles.
     var authorized: RuntimeModuleStart?
@@ -246,12 +264,12 @@ struct RuntimeModuleIntents: Equatable, Sendable {
             if let replaced = intent.authorized {
                 intent.authorized = nil
                 intent.enabled = replaced.priorEnabled
-                intent.fenced = replaced.priorFenced
+                intent.fence = replaced.priorFence
             }
             intent.pending = .start(RuntimeModuleStart(
                 group: group,
                 priorEnabled: intent.enabled,
-                priorFenced: intent.fenced,
+                priorFence: intent.fence,
                 configured: request.actions[module] == .configuredStart,
                 displacesOwedSave: displacesOwedSave
             ))
@@ -299,7 +317,8 @@ struct RuntimeModuleIntents: Equatable, Sendable {
             if !keepsSave { supersede(module, at: revision) }
             var intent = modules[module]
             intent.enabled = false
-            intent.fenced = true
+            // A Stop of one module leaves it held by the Stop of everything that came before.
+            if reason == .facade || intent.fence == nil { intent.fence = reason == .facade ? .everything : .module }
             intent.authorized = nil
             intent.startedGroup = nil
             intent.revision = revision
@@ -373,7 +392,7 @@ struct RuntimeModuleIntents: Equatable, Sendable {
             modules[module].startedGroup = ticket.group
             // A facade's configured Start clears the fence like any Start, but grants only the configured intent.
             modules[module].enabled = start.configured ? dnsConfigured : true
-            modules[module].fenced = false
+            modules[module].fence = nil
         }
         return members
     }
@@ -413,13 +432,46 @@ struct RuntimeModuleIntents: Equatable, Sendable {
         guard !succeeded else { return }
         modules[module].startedGroup = nil
         modules[module].enabled = start.priorEnabled
-        modules[module].fenced = start.priorFenced
+        modules[module].fence = start.priorFence
         if counter < Int.max {
             counter += 1
         } else {
-            modules[module].fenced = true
+            modules[module].fence = start.priorFence ?? .module
         }
         modules[module].revision = counter
+    }
+
+    // MARK: - What should run (decision 0081)
+
+    /// Holds `stopped` as a Stop of everything does, before any command. A launch does this with the Stops the last process recorded.
+    mutating func resume(stopped: Set<ControlModule>) {
+        for module in stopped where !terminal {
+            modules[module].fence = .everything
+            modules[module].enabled = false
+        }
+    }
+
+    /// Whether a person's Stop says that `module` should not run. A Stop of DNS alone says it in the settings, so its fence does not count:
+    /// DNS turned on again in the settings should run.
+    private func isStopped(_ module: ControlModule) -> Bool {
+        module == .dns ? modules.dns.fence == .everything : modules[module].fenced
+    }
+
+    /// What a module should do, or nil while a command works on it or the host is ending.
+    func duty(_ module: ControlModule) -> RuntimeModuleDuty? {
+        guard !terminal, modules[module].pending == nil, modules[module].authorized == nil else { return nil }
+        if isStopped(module) { return .stopped }
+        return module == .dns && !dnsConfigured ? .turnedOff : .run
+    }
+
+    /// The Stops that must outlast this process, given the modules now down and the ones `recorded` before. A Stop counts once its module
+    /// is down. While a Start works on a module the record stays as it was, so a Start that a crash cuts off changes nothing.
+    func lastingStops(down: Set<ControlModule>, recorded: Set<ControlModule>) -> Set<ControlModule> {
+        Set(ControlModule.allCases.filter {
+            if modules[$0].authorized != nil { return recorded.contains($0) }
+            if case .start = modules[$0].pending { return recorded.contains($0) }
+            return down.contains($0) && isStopped($0)
+        })
     }
 
     // MARK: - Companion and Stop save
@@ -477,16 +529,21 @@ struct RuntimeModuleIntents: Equatable, Sendable {
     // MARK: - Observation
 
     /// A reload's adopted `forwarderEnabled`. It is a durable fact, not a permission: it becomes the configured intent, can lower DNS's
-    /// permission and never raises it, and the fence stays (decisions 0027 and 0032). A pending Start, an authorized one, or a Stop's disable
-    /// save still owed keeps DNS's own intent; that save is owed until its write verifies. A facade's pending configured Start is no DNS
-    /// intent, so the fact is adopted under it: before its capture it becomes the captured value, and after it the group no longer stands
-    /// (decisions 0035 and 0037).
+    /// permission and never raises it, and the fence stays (decisions 0027 and 0032). Only a Stop's save still owed keeps DNS's own intent,
+    /// until its write verifies. A Start under way does not: the store reads and writes in turn, so what it reads now is newer than what
+    /// that Start wrote, and another group's write would put the old bit back over a person's edit (decision 0081). An explicit DNS Start
+    /// still stages its own enable. A configured one captures the new fact, or no longer stands if it had captured the old one (decisions
+    /// 0035 and 0037). A Start that then fails gives back no permission that the fact took.
     mutating func observeDurableDNS(_ enabled: Bool) {
-        let dns = modules.dns
-        let configuredOnly = if case .start(let start) = dns.pending { start.configured } else { false }
-        guard dns.pending == nil || configuredOnly, dns.authorized == nil else { return }
+        guard !owesDNSStopSave else { return }
         dnsConfigured = enabled
-        modules.dns.enabled = dns.enabled && enabled
+        guard !enabled else { return }
+        modules.dns.enabled = false
+        modules.dns.authorized?.priorEnabled = false
+        if case .start(var start) = modules.dns.pending {
+            start.priorEnabled = false
+            modules.dns.pending = .start(start)
+        }
     }
 }
 

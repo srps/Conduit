@@ -28,6 +28,8 @@ Three separate Stops also have no common result. A client that lost its connecti
 
 9. A daemon that starts the runtime when it launches admits that Start before its socket opens. Every command of a client is therefore newer and wins. A Stop during the launch leaves the daemon running and stopped.
 
+Item 9 and the first consequence below are replaced by [0081](0081-the-daemon-keeps-running-what-should-run.md): the daemon sends itself no Start, and a Stop lasts until someone starts Conduit again.
+
 ## Alternatives
 
 - **`pmctl stop` turns everything off for good.** A stop for five minutes would then cost the user their DNS setting.
@@ -65,4 +67,4 @@ Does not prove: that a real Mac gets its own DNS servers back after a Stop. Ever
 
 ## Open questions
 
-- Whether a `pmctl stop` should outlast a crash of the daemon. This is decided with the LaunchAgent.
+- None. [0081](0081-the-daemon-keeps-running-what-should-run.md) decides that a `pmctl stop` outlasts a crash of the daemon.

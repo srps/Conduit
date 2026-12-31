@@ -43,8 +43,8 @@ enum PMCtl {
                     printHuman(status)
                 }
             case .stop:
-                try await options.session().stop()
-                print("Stopped Conduit.")
+                print(try await options.session().stop()
+                    ? "Stopped Conduit." : "Stopped Conduit. It could not save that, so it starts again after a restart. Run pmctl events for the reason.")
             case .test:
                 let result = try await options.session().testUpstream(options.name)
                 if options.json {
@@ -81,7 +81,8 @@ enum PMCtl {
           --json              Print the answer as JSON
           --help, -h          Show this help
 
-        stop turns everything off until the next start and changes no setting.
+        stop turns everything off until the next start, also after the Mac restarts,
+        and changes no setting.
 
         Specify each path option once. For a path starting with a dash, use ./-path.
         An explicit --socket takes precedence over --state-dir.

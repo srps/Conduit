@@ -198,6 +198,7 @@ enum PMSim {
               control-socket          The control service over real Unix sockets: a killed server's socket is replaced and no other file is, a Stop passes open subscriptions, unreadable requests get their code (0078)
               headless-control        What pmctl asks of pm-proxy, over its socket: status, a refused and an applied reload, an upstream test, and a Stop that ends the process (0078)
               daemon-control          What pmctl asks of the daemon, over its socket, on a fake Mac with managed DNS: a Stop of everything saves nothing and the next Start brings it all back (0080)
+              daemon-keeps-running    A daemon launch met at each of its commands to the Mac by a Stop, a Start, a reload or a changed setting: exactly what should run runs, also after the next launch; plus a record that cannot be read or written, and a taken port
 
             OPTIONS:
               --verbose               Stream per-handler debug logs to stderr
@@ -468,6 +469,7 @@ enum PMSim {
         "control-socket",
         "headless-control",
         "daemon-control",
+        "daemon-keeps-running",
     ]
 
     @RuntimeActor private static var setupCleanupCompleted = false
@@ -837,6 +839,8 @@ enum PMSim {
             return [try await HeadlessControlScenario.run()]
         case "daemon-control":
             return [try await DaemonControlScenario.run()]
+        case "daemon-keeps-running":
+            return [try await DaemonKeepsRunningScenario.run()]
         case "fixture-pass", "fixture-fail", "fixture-missing":
             return [.reportingFixture(name: name)]
         case "fixture-throw":

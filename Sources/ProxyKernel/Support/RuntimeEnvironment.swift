@@ -70,6 +70,13 @@ package struct RuntimeEnvironment: Sendable, Equatable {
         configDirectory.appendingPathComponent(Self.proxyEndpointWitnessFileName)
     }
 
+    package static let stopRecordFileName = "stopped.json"
+
+    /// Which modules a person stopped, so a restart of the daemon does not start them again (decision 0081).
+    package var stopRecordFile: URL {
+        configDirectory.appendingPathComponent(Self.stopRecordFileName)
+    }
+
     /// Where 0.1.x kept the pre-relay DNS servers before the journal existed.
     /// Read once at launch to seed the journal, then removed.
     package var legacySavedDNSFile: URL {
