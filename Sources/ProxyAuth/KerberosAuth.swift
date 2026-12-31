@@ -25,7 +25,7 @@ package protocol GSSTokenProvider: AnyObject, Sendable {
 package extension GSSTokenProvider {
     /// A provider that cannot check a proof does not accept one.
     func verifyAcceptor(host: String, token: Data) throws {
-        throw ProxyIdentityRejected(detail: "unsupported")
+        throw ProxyIdentityRejected.unsupported
     }
 }
 
@@ -49,10 +49,13 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     private let lock = NSLock()
     private let gate: GSSInitiatorGate
     private let hasInitiatorCredential: @Sendable () -> Bool
-    private let mechDiagnoser: KerberosMechDiagnoser
+    private let mechDiagnoser: KerberosMechDiagnoser?
     private let kdcRecovery: KerberosKDCRecovery?
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let gssAttempt: (@Sendable (String, Data?) throws -> Data?)?
+    /// The app and daemon delegate only context operations. Their process gate,
+    /// ticket recovery and telemetry still cover the entire attempt and retry.
+    private let workerContext: (any GSSTokenProvider)?
 
     /// `hasInitiatorCredential` is asked only after an ambiguous failure; see
     /// `KerberosAuthError.initiatorFailure`. `mechDiagnoser` explains a
@@ -60,9 +63,10 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     package init(
         gate: GSSInitiatorGate = .shared,
         hasInitiatorCredential: @escaping @Sendable () -> Bool = SystemGSSTokenProvider.hasDefaultInitiatorCredential,
-        mechDiagnoser: KerberosMechDiagnoser = .shared,
+        mechDiagnoser: KerberosMechDiagnoser? = .shared,
         kdcRecovery: KerberosKDCRecovery? = nil,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
+        workerContext: (any GSSTokenProvider)? = nil,
         gssAttempt: (@Sendable (String, Data?) throws -> Data?)? = nil
     ) {
         self.gate = gate
@@ -70,6 +74,7 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
         self.mechDiagnoser = mechDiagnoser
         self.kdcRecovery = kdcRecovery
         self.eventSink = eventSink
+        self.workerContext = workerContext
         self.gssAttempt = gssAttempt
     }
 
@@ -164,13 +169,20 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     /// The override replaces only the native call sequence for fault tests;
     /// instance locking, process gate, recovery and retry remain production.
     private func attemptLocked(host: String, inputToken: Data?) throws -> Data? {
+        if let workerContext { return try workerContext.generateToken(host: host, inputToken: inputToken) }
         if let gssAttempt { return try gssAttempt(host, inputToken) }
         return try initiateLocked(host: host, inputToken: inputToken)
     }
 
-    /// Whether a failed initiator call starts `GSSInitiatorGate`'s cooldown
-    /// for its target: everything but credential absence.
+    /// Credential absence, a lost session or local backpressure can clear
+    /// immediately. Keep the cooldown on persistent launch and KDC failures.
     package static func startsGateCooldown(_ error: Error) -> Bool {
+        if let worker = error as? KerberosWorkerFailure {
+            switch worker {
+            case .context, .capacity, .disconnected: return false
+            case .launch, .identity, .framing, .provider, .timeout: return true
+            }
+        }
         guard let kerberosError = error as? KerberosAuthError else { return true }
         return !kerberosError.isCredentialUnavailable
     }
@@ -251,10 +263,12 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
             deleteContext()
             // Still inside the gate, so the diagnostic call is serialised
             // with every other initiator call.
-            throw mechDiagnoser.annotate(KerberosAuthError.initiatorFailure(
+            let failure = KerberosAuthError.initiatorFailure(
                 major: major, minor: minor, host: host,
                 hasInitiatorCredential: hasInitiatorCredential
-            ))
+            )
+            // Inside a handshake worker, wait for the parent's probe budget.
+            throw mechDiagnoser?.annotate(failure) ?? failure
         }
 
         acceptorProved = Self.provesAcceptor(major: major, flags: retFlags)
@@ -275,9 +289,10 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     package func verifyAcceptor(host: String, token: Data) throws {
         lock.lock()
         defer { lock.unlock() }
+        if let workerContext { return try workerContext.verifyAcceptor(host: host, token: token) }
         if acceptorProved { return }
         // Heimdal crashes on a NULL input buffer for a live context, and starts a new handshake for an absent one.
-        guard gssContext != nil, !token.isEmpty else { throw ProxyIdentityRejected(detail: "no_context") }
+        guard gssContext != nil, !token.isEmpty else { throw ProxyIdentityRejected.noContext }
 
         var targetName: gss_name_t? = try Self.importServiceName(host: host)
         var minor: OM_uint32 = 0
@@ -301,7 +316,7 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
         }
         guard Self.provesAcceptor(major: major, flags: flags) else {
             deleteContext()
-            throw ProxyIdentityRejected(detail: "major=\(major) minor=\(Int32(bitPattern: minor))")
+            throw ProxyIdentityRejected.gss(major: major, minor: minor)
         }
         acceptorProved = true
     }
@@ -309,6 +324,7 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
     package func resetContext() {
         lock.lock()
         defer { lock.unlock() }
+        workerContext?.resetContext()
         deleteContext()
     }
 
@@ -356,7 +372,7 @@ package final class SystemGSSTokenProvider: GSSTokenProvider, @unchecked Sendabl
 // MARK: - KerberosAuthError
 
 /// `CredentialFailureClassifying` lets the kernel tell a missing ticket from a broken exchange.
-package enum KerberosAuthError: Error, LocalizedError, CredentialFailureClassifying {
+package enum KerberosAuthError: Error, LocalizedError, CredentialFailureClassifying, Codable {
     case importNameFailed(OM_uint32, OM_uint32)
     case initSecContextFailed(OM_uint32, OM_uint32)
     /// A ticket-granting ticket is present, but no service ticket for `host`
@@ -633,7 +649,7 @@ package final class KerberosAuthenticator: ProxyAuthenticator, @unchecked Sendab
 
     package func verifyProxyIdentity(headerValues: [String], host: String) throws -> ProxyIdentityProof {
         guard let token = extractNegotiateToken(from: headerValues), !token.isEmpty else { return .missing }
-        guard let data = Data(base64Encoded: token) else { throw ProxyIdentityRejected(detail: "malformed") }
+        guard let data = Data(base64Encoded: token) else { throw ProxyIdentityRejected.malformed }
         try tokenProvider.verifyAcceptor(host: host, token: data)
         return .verified
     }

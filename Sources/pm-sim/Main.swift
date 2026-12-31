@@ -6,6 +6,9 @@ import ProxyKernel
 @main
 enum PMSim {
     static func main() async {
+        if let status = KerberosWorkerScenarios.worker(arguments: Array(CommandLine.arguments.dropFirst())) {
+            exit(status)
+        }
         EventLoopBudget.apply()
         defer { ConsoleLogSink().flush() }
         let args = CommandLine.arguments
@@ -175,6 +178,7 @@ enum PMSim {
               kerberos-fallback-flood A fallback on every handshake is one event a minute, with the GSS codes
               kerberos-proxy-identity A proxy with a wrong Kerberos proof is refused; one that stops sending it is reported
               kerberos-kdc-recovery   A process-pinned KDC failure recovers after independent ticket acquisition
+              kerberos-worker-rotation A fresh worker takes new handshakes while the old one checks its last proof
               ntlm-credential-cache   A burst of NTLM fallbacks reads the saved password once, also across a proxy start; a failing store is reported once
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
               pool-client-loop-pairing  An upstream connection is dialed on its client's event loop; an idle one on that loop is taken first, and one on another loop is reused rather than dialing
@@ -451,6 +455,7 @@ enum PMSim {
         "kerberos-service-ticket",
         "kerberos-fallback-flood",
         "kerberos-kdc-recovery",
+        "kerberos-worker-rotation",
         "kerberos-proxy-identity",
         "ntlm-credential-cache",
         "pool-auth-reset-during-exchange",
@@ -807,6 +812,8 @@ enum PMSim {
             return [try await KerberosScenarios.proxyIdentity(verbose: verbose)]
         case "kerberos-kdc-recovery":
             return [try KerberosRecoveryScenarios.negativeCache()]
+        case "kerberos-worker-rotation":
+            return [try await KerberosWorkerScenarios.rotation()]
         case "ntlm-credential-cache":
             return [try await CredentialCacheScenarios.burstReadsOnce(verbose: verbose)]
         case "pool-auth-reset-during-exchange":

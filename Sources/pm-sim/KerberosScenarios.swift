@@ -76,7 +76,7 @@ enum KerberosScenarios {
     private final class ProofCheckingProvider: GSSTokenProvider {
         func generateToken(host: String, inputToken: Data?) throws -> Data? { Data("client".utf8) }
         func verifyAcceptor(host: String, token: Data) throws {
-            guard token == Data("genuine".utf8) else { throw ProxyIdentityRejected(detail: "simulated") }
+            guard token == Data("genuine".utf8) else { throw ProxyIdentityRejected.malformed }
         }
         func resetContext() {}
     }

@@ -133,7 +133,7 @@ extension AppComposition {
                 },
                 credentials: KeychainStore(),
                 kerberosTicketRecovery: SystemKerberosTicketRecovery(),
-                gss: .system,
+                gss: .system(SystemKerberosWorker()),
                 pacEvaluator: AppState.makePACEvaluator(insecureFetcher: CurlPACFetcher.fetch),
                 connectivityProbe: .system,
                 portHolderProbe: PortHolderProbe(),

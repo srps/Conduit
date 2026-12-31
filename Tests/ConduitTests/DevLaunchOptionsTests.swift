@@ -132,7 +132,7 @@ final class DevLaunchOptionsTests: XCTestCase {
     /// argument is not refused. The gate takes no build flag, so this holds in
     /// a release build too.
     func testADevRequestRefusesTheWorkerModesByFlagOrByBundle() {
-        for worker in [UpdateHelperPreflightWorker.argument, KerberosTicketRecoveryReply.argument] {
+        for worker in [UpdateHelperPreflightWorker.argument, KerberosTicketRecoveryReply.argument, KerberosWorkerLane.argument] {
             XCTAssertNotNil(DevLaunch.workerRefusal(arguments: ["Conduit", "--dev", worker], bundleIdentifier: "io.github.srps.Conduit"),
                             "--dev with \(worker)")
             XCTAssertNotNil(DevLaunch.workerRefusal(arguments: ["Conduit", worker], bundleIdentifier: devBundle),

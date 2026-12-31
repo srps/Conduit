@@ -62,6 +62,7 @@ package func credentialBasedAuthenticatorProvider(
     configProvider: @escaping @Sendable () -> ProxyConfig,
     credentialProvider: any CredentialProvider,
     kerberosTicketRecovery: (any KerberosTicketRecovering)? = nil,
+    kerberosWorker: (any KerberosWorkerLaunching)? = nil,
     outcomeHandler: (@Sendable (RuntimeAuthOutcome, String, String?, String?) -> Void)? = nil,
     eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
     kerberosTokenProvider: (@Sendable () -> any GSSTokenProvider)? = nil,
@@ -73,6 +74,7 @@ package func credentialBasedAuthenticatorProvider(
     let identityGate = RuntimeEventRepeatGate(now: now)
     let provedHosts = ProvedProxyHosts()
     let kdcRecovery = kerberosTicketRecovery.map { KerberosKDCRecovery(recoverer: $0, now: now) }
+    let workers = kerberosWorker.map { KerberosWorkerPool(launcher: $0, eventSink: eventSink, now: now) }
     return { destination in
         let config = configProvider()
         // Nothing is sent, so there is no credential to keep from an endpoint the user did not enter.
@@ -107,7 +109,8 @@ package func credentialBasedAuthenticatorProvider(
         case .systemNegotiated:
             return NegotiateAuthenticator(
                 kerberos: KerberosAuthenticator(tokenProvider: kerberosTokenProvider?()
-                    ?? SystemGSSTokenProvider(kdcRecovery: kdcRecovery, eventSink: eventSink)),
+                    ?? SystemGSSTokenProvider(kdcRecovery: kdcRecovery, eventSink: eventSink,
+                                              workerContext: workers?.makeContext())),
                 ntlmFallbackProvider: {
                     // A failed read is reported and answered like no saved
                     // password: Kerberos' own failure goes to the request.

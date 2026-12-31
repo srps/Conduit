@@ -10,11 +10,23 @@ package enum ProxyIdentityProof: Sendable, Equatable {
     case verified
 }
 
-/// The upstream accepted the request but its identity proof is wrong: it does not hold the key of the service the ticket names.
-package struct ProxyIdentityRejected: CredentialFailureClassifying, LocalizedError {
-    package let isCredentialUnavailable = false
-    package let detail: String
-    package init(detail: String) { self.detail = detail }
+/// The upstream sent a proof that we could not verify. Only codes and fixed
+/// reasons can cross the worker boundary and enter the identity event.
+package enum ProxyIdentityRejected: CredentialFailureClassifying, LocalizedError, Codable {
+    case unsupported, noContext, malformed
+    case gss(major: UInt32, minor: UInt32)
+    case worker(KerberosWorkerFailure)
+
+    package var isCredentialUnavailable: Bool { false }
+    package var detail: String {
+        switch self {
+        case .unsupported: "unsupported"
+        case .noContext: "no_context"
+        case .malformed: "malformed"
+        case .gss(let major, let minor): "major=\(major) minor=\(Int32(bitPattern: minor))"
+        case .worker(let failure): "worker_\(failure.rawValue)"
+        }
+    }
     package var errorDescription: String? { "The upstream proxy failed to prove its identity (\(detail))." }
 }
 

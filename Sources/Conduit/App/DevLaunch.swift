@@ -427,6 +427,7 @@ enum DevLaunch {
     /// them rather than running them (#23).
     static func isWorkerArgument(_ argument: String) -> Bool {
         argument == UpdateHelperPreflightWorker.argument || argument == KerberosTicketRecoveryReply.argument
+            || argument == KerberosWorkerLane.argument
     }
 
     /// The refusal for a worker mode asked for alongside a dev request, by
