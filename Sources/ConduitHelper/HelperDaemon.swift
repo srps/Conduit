@@ -262,7 +262,7 @@ enum HelperDaemon {
             }
             return relayOutcome(startDNSRelay(targetPort: asked.port))
         case .stopDNSRelay:
-            stopDNSRelay()
+            guard stopDNSRelay() else { return (.error(DNSEntryPublisher.stopPendingMessage), .commandFailed) }
             return (.ok(), .ok)
         case .startTCPRelay:
             guard request.values.count >= 2,
@@ -596,10 +596,12 @@ enum HelperDaemon {
     }
 
     /// The entry goes first. While a key the session may still hold awaits cleanup, the relay keeps answering it, and stops once a read
-    /// shows the key gone.
-    private static func stopDNSRelay() {
+    /// shows the key gone. False until then.
+    private static func stopDNSRelay() -> Bool {
         let wasRunning = dnsRelay.target != nil
-        if dnsEntry.stopRelay(), wasRunning { HelperLog.notice("DNS relay stopped") }
+        guard dnsEntry.stopRelay() else { return false }
+        if wasRunning { HelperLog.notice("DNS relay stopped") }
+        return true
     }
 
     // MARK: - Transparent TCP Relay

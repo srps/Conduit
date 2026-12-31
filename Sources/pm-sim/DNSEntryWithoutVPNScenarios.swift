@@ -148,7 +148,7 @@ enum DNSEntryWithoutVPNScenarios {
     static func removalRefused() async throws -> ScenarioResult {
         try await run("dns-entry-removal-refused") { rig, check, _ in
             let owner = try Owner(), store = rig.machine.dnsEntryStore
-            store.networkServers = ["203.0.113.53"]
+            store.networkDNS = ["203.0.113.53"]
             check("the entry is published", try rig.serve(as: owner) == .published)
             check("and lookups go through Conduit", try await rig.bothAnswer(conduitIP))
             store.failsRemove = true

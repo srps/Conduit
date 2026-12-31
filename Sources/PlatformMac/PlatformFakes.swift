@@ -598,7 +598,9 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
                 throw PrivilegeClientError.executionFailed(failures.joined(separator: "; "))
             }
         case .stopDNSRelay:
-            withPublisher { _ = $0.stopRelay() }
+            guard withPublisher({ $0.stopRelay() }) else {
+                throw PrivilegeClientError.executionFailed(DNSEntryPublisher.stopPendingMessage)
+            }
         case .startTCPRelay, .stopTCPRelay, .ping:
             break
         case .applySystemProxy, .clearSystemProxy, .setProxyBypass, .setAutoproxyURL,
@@ -685,6 +687,7 @@ package final class FakeDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     private var _failsPrimaryRead = false
     private var _closeLeavesKey = false
     private var _networkServers: [String] = []
+    private var _failsNetworkServers = false
     private var _sessionsClosed = 0
     private var _onChange: (@Sendable () -> Void)?
 
@@ -789,13 +792,18 @@ package final class FakeDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     }
 
     /// What the Mac's own network uses for DNS.
-    package var networkServers: [String] {
+    package var networkDNS: [String] {
         get { lock.withLock { _networkServers } }
         set { changed { _networkServers = newValue } }
     }
 
-    package func networkServers(service: String) -> [String] {
-        lock.withLock { service == Self.physicalService ? _networkServers : [] }
+    package func networkServers() -> DNSEntryNetworkServers {
+        lock.withLock { _failsNetworkServers ? .unreadable("read failed") : .servers(_networkServers) }
+    }
+
+    package var failsNetworkServers: Bool {
+        get { lock.withLock { _failsNetworkServers } }
+        set { changed { _failsNetworkServers = newValue } }
     }
 
     package func primary() -> DNSEntryPrimary {
@@ -922,7 +930,7 @@ package final class FakeDNSFailoverRelay: DNSEntryRelay, @unchecked Sendable {
     }
 
     package func setFailoverServers(_ servers: [String]) {
-        let usable = DNSEntryValidation.failoverServers(servers)
+        let usable = DNSFailoverServers.usable(servers)
         lock.withLock {
             _servers = usable
             if usable.isEmpty { _mode = .conduit }

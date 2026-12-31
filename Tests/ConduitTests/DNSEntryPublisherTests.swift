@@ -201,7 +201,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     func testWithoutAVPNALingeringKeyIsServedByTheNetworksOwnServersUntilItIsGone() {
         for ends in [{ (rig: Rig) in _ = rig.publisher.stopRelay() }, { [owner] rig in rig.publisher.ownerExited(owner) }] {
             let rig = asked(rig(vpn: false), vpn: false)
-            rig.store.networkServers = ["127.0.0.1", "203.0.113.53"]
+            rig.store.networkDNS = ["127.0.0.1", "203.0.113.53"]
             rig.publisher.sync()
             XCTAssertEqual(rig.relay.servers, [], "not while the entry is wanted")
             rig.store.failsRemove = true
@@ -210,7 +210,7 @@ final class DNSEntryPublisherTests: XCTestCase {
             XCTAssertNotNil(rig.store.ownKey)
             XCTAssertEqual(rig.relay.servers, ["203.0.113.53"])
             XCTAssertEqual(rig.relay.mode, .vpn)
-            rig.store.networkServers = ["203.0.113.54"]
+            rig.store.networkDNS = ["203.0.113.54"]
             rig.tick()
             XCTAssertEqual(rig.relay.servers, ["203.0.113.54"], "and follows a change of network")
             rig.store.failsRemove = false
@@ -220,9 +220,56 @@ final class DNSEntryPublisherTests: XCTestCase {
         }
     }
 
+    /// A key that will not go, with nobody behind the relay but the network's servers.
+    private func lingering(_ rig: Rig) -> Rig {
+        rig.store.failsRemove = true
+        rig.store.closeLeavesKey = true
+        rig.publisher.ownerExited(owner)
+        XCTAssertTrue(rig.publisher.cleanupPending)
+        return rig
+    }
+
+    func testAnIPv6OnlyNetworksServersAnswerBehindALingeringKey() {
+        let rig = rig(vpn: false)
+        rig.store.primaryService = nil
+        rig.store.networkDNS = ["fe80::1%en0"]
+        _ = lingering(asked(rig, vpn: false))
+        XCTAssertEqual(rig.relay.servers, ["fe80::1%en0"])
+        XCTAssertEqual(rig.relay.mode, .vpn)
+    }
+
+    func testServersThatCannotBeReadAgainStayBehindALingeringKey() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.store.networkDNS = ["203.0.113.53"]
+        _ = lingering(rig)
+        rig.store.failsNetworkServers = true
+        rig.tick()
+        XCTAssertEqual(rig.relay.servers, ["203.0.113.53"])
+        XCTAssertEqual(rig.relay.mode, .vpn)
+        XCTAssertEqual(rig.outcomes.last, .failoverServersKept(service: "none", reason: "read failed"))
+        rig.store.failsNetworkServers = false
+        rig.store.networkDNS = []
+        rig.tick()
+        XCTAssertEqual(rig.relay.servers, [], "a reading that shows none is no failed one")
+    }
+
+    func testTheNetworksServersNeverSeeTheNamesOfAVPNWhoseKeyIsUnreadable() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.store.networkDNS = ["203.0.113.53"]
+        _ = lingering(rig)
+        rig.store.failsVPNRead = true
+        rig.store.connectFullTunnel(service, servers: servers)
+        rig.publisher.sync()
+        XCTAssertEqual(rig.relay.servers, [])
+        rig.store.failsVPNRead = false
+        rig.publisher.sync()
+        XCTAssertEqual(rig.relay.servers, servers)
+        XCTAssertEqual(rig.relay.mode, .vpn)
+    }
+
     func testWithoutAVPNARequestAfterALingeringKeyKnowsOnlyConduitAgain() {
         let rig = asked(rig(vpn: false), vpn: false)
-        rig.store.networkServers = ["203.0.113.53"]
+        rig.store.networkDNS = ["203.0.113.53"]
         rig.store.failsRemove = true
         rig.store.closeLeavesKey = true
         rig.publisher.withdraw(.stopped)
@@ -587,7 +634,7 @@ final class DNSEntryPublisherTests: XCTestCase {
 
         func dns(service: String) -> DNSEntryVPNRead { store.dns(service: service) }
         func primary() -> DNSEntryPrimary { store.primary() }
-        func networkServers(service: String) -> [String] { store.networkServers(service: service) }
+        func networkServers() -> DNSEntryNetworkServers { store.networkServers() }
         func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult { store.publishOwnKey(value) }
         func removeOwnKey() -> Bool { store.removeOwnKey() }
         func closeSession() { store.closeSession() }

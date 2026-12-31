@@ -49,11 +49,17 @@ package enum DNSEntryPrimary: Equatable, Sendable {
 }
 
 /// The dynamic store as the publisher sees it: the network's keys read-only, and one key of its own.
+package enum DNSEntryNetworkServers: Equatable, Sendable {
+    case servers([String])
+    case unreadable(String)
+}
+
 package protocol DNSEntryStore: AnyObject {
     func primary() -> DNSEntryPrimary
     func dns(service: String) -> DNSEntryVPNRead
-    /// The DNS servers macOS asks for `service` without this entry: those set by hand, otherwise those the network gave.
-    func networkServers(service: String) -> [String]
+    /// The DNS servers macOS asks without this entry and without a full tunnel: those set by hand for the primary service, otherwise
+    /// those its network gave. An IPv6-only network counts, though `primary()` says `none` there.
+    func networkServers() -> DNSEntryNetworkServers
     func ownKeyState() -> DNSEntryKeyState
     /// A temporary value of this store's session, which configd removes when the session ends.
     func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult
@@ -115,7 +121,7 @@ package enum DNSEntryOutcome: Equatable, Sendable {
     /// The session was closed after a refused removal, and no read has yet shown the key gone; retried each tick.
     case cleanupPending(service: String, reason: DNSEntryReason)
     case probeMissed(service: String, probe: DNSFailoverProbe, consecutive: Int)
-    /// The VPN's key could not be read: the relay keeps the servers it last read from it.
+    /// The primary service's servers could not be read: the relay keeps those it last read of it.
     case failoverServersKept(service: String, reason: String)
     /// The probe answered, but Conduit last left real queries over this half unanswered and answered none since, nor
     /// the recheck over it.
@@ -151,7 +157,7 @@ package enum DNSEntryOutcome: Equatable, Sendable {
                 + "udp=\(probe.udp.word) tcp=\(probe.tcp.word) consecutive=\(consecutive)"
         case .failoverServersKept(let service, let reason):
             return "\(prefix) failover_servers_kept service=\(HelperAudit.safe(service)) reason=\"\(HelperAudit.bounded(reason))\"; "
-                + "the VPN's key is unreadable"
+                + "they could not be read"
         case .queriesUnanswered(let service, let transport, let unanswered, let recheck):
             return "\(prefix) queries_unanswered service=\(HelperAudit.safe(service)) transport=\(transport.rawValue) "
                 + "unanswered=\(unanswered) "
@@ -243,6 +249,8 @@ package final class DNSEntryPublisher {
     private var lastProgress: [DNSFailoverTransport: DNSFailoverProgress] = [:]
     private var lastPrimary: DNSEntryPrimary?
     private var serversUnreadable = false
+    /// The primary service whose servers the relay has. Another one's are never kept.
+    private var serversFrom: DNSEntryPrimary?
     private var relayFailures: [String] = []
     private let now: () -> UInt64
     private let expiry: DNSEntryExpiry?
@@ -342,6 +350,10 @@ package final class DNSEntryPublisher {
             reconcile()
         }
     }
+
+    /// What a caller hears when `stopRelay` could not end the entry yet.
+    package static let stopPendingMessage = "macOS refused to remove Conduit's DNS entry. The helper keeps trying, "
+        + "and the relay asks the network's DNS servers until the entry is gone"
 
     /// `stop-dns-relay`: a key whose cleanup is pending keeps the relay answering until the cleanup completes. True when the relay
     /// stopped now.
@@ -535,7 +547,6 @@ package final class DNSEntryPublisher {
             failing = []
         }
         guard case .fullTunnel(let service) = primary else {
-            serversUnreadable = false
             route = .direct
             turnToNetwork()
             return
@@ -545,7 +556,7 @@ package final class DNSEntryPublisher {
             serversUnreadable = false
             var servers: [String] = []
             if case .strings(let listed)? = dns["ServerAddresses"] { servers = DNSEntryValidation.failoverServers(listed) }
-            relay.setFailoverServers(servers)
+            giveServers(servers)
             // Servers that come after Conduit missed probes or lost lookups, or to a key that should be gone, are turned to at once.
             if cleanupPending || consecutiveRefused > 0 || consecutiveSilent > 0 || !failing.isEmpty { relay.setMode(.vpn) }
             let matchesAllNames = dns["SupplementalMatchDomains"].map { $0 == .strings([]) } ?? true
@@ -554,7 +565,7 @@ package final class DNSEntryPublisher {
             route = tunnel != nil && tunnel == intent?.tunnel && matchesAllNames ? .tunnel(service) : .withheld(.vpnChanged, service: service)
         case .absent:
             serversUnreadable = false
-            relay.setFailoverServers([])
+            giveServers([])
             route = .withheld(.vpnChanged, service: service)
         case .unreadable(let reason):
             keepServers(reason: reason)
@@ -566,13 +577,25 @@ package final class DNSEntryPublisher {
     /// full tunnel to the network's own. While the key is wanted, the relay without a full tunnel knows only Conduit.
     private func turnToNetwork() {
         if route == .direct {
-            guard cleanupPending, case .service(let service)? = lastPrimary else { return relay.setFailoverServers([]) }
-            relay.setFailoverServers(DNSEntryValidation.failoverServers(store.networkServers(service: service)))
+            switch cleanupPending ? store.networkServers() : .servers([]) {
+            case .servers(let servers):
+                serversUnreadable = false
+                giveServers(DNSFailoverServers.usable(servers))
+            case .unreadable(let reason):
+                keepServers(reason: reason)
+            }
         }
         if cleanupPending { relay.setMode(.vpn) }
     }
 
+    private func giveServers(_ servers: [String]) {
+        serversFrom = lastPrimary
+        relay.setFailoverServers(servers)
+    }
+
+    /// Keeps what was last read of this primary service. Another network's servers must not see a VPN's names.
     private func keepServers(reason: String) {
+        if serversFrom != lastPrimary { giveServers([]) }
         if !serversUnreadable { report(.failoverServersKept(service: route.service, reason: reason)) }
         serversUnreadable = true
     }

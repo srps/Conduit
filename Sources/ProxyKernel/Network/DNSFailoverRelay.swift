@@ -234,9 +234,12 @@ private enum FailoverSocket {
             }
             return (storage, socklen_t(MemoryLayout<sockaddr_in>.size))
         }
+        // A network can name its server by a link-local address, `fe80::1%en0`.
+        let scoped = endpoint.host.split(separator: "%", maxSplits: 1)
         var v6 = in6_addr()
-        if inet_pton(AF_INET6, endpoint.host, &v6) == 1 {
+        if let literal = scoped.first, inet_pton(AF_INET6, String(literal), &v6) == 1 {
             var address = sockaddr_in6()
+            if scoped.count == 2 { address.sin6_scope_id = if_nametoindex(String(scoped[1])) }
             address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
             address.sin6_family = sa_family_t(AF_INET6)
             address.sin6_port = UInt16(endpoint.port).bigEndian

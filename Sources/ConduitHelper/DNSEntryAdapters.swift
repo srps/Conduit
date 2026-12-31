@@ -2,6 +2,7 @@
 import Foundation
 import ConduitShared
 import HelperSupport
+import ProxyKernel
 import SystemConfiguration
 
 /// The helper's own store session. Root only. The helper's loop calls it, and the expiry watchdog calls `removeOwnKey`;
@@ -9,7 +10,7 @@ import SystemConfiguration
 final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     private static var ownKey: CFString { "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS" as CFString }
     private static let notificationPatterns = ["State:/Network/Service/[^/]+/DNS", "State:/Network/Service/[^/]+/IPv4"]
-    private static let notificationKeys = ["State:/Network/Global/IPv4"]
+    private static let notificationKeys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"]
 
     private let queue = DispatchQueue(label: "io.github.srps.Conduit.Helper.dns-entry.store")
     private let changed: @Sendable () -> Void
@@ -94,12 +95,26 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         }
     }
 
-    func networkServers(service: String) -> [String] {
-        for domain in ["Setup:", "State:"] {
-            if case .value(let dns) = read("\(domain)/Network/Service/\(service)/DNS"),
-               let servers = dns["ServerAddresses"] as? [String], !DNSEntryValidation.failoverServers(servers).isEmpty { return servers }
+    func networkServers() -> DNSEntryNetworkServers {
+        var service: String?
+        for family in ["IPv4", "IPv6"] where service == nil {
+            switch read("State:/Network/Global/\(family)") {
+            case .absent: continue
+            case .unreadable(let reason): return .unreadable(reason)
+            case .value(let global): service = global["PrimaryService"] as? String
+            }
         }
-        return []
+        guard let service else { return .servers([]) }
+        for domain in ["Setup:", "State:"] {
+            switch read("\(domain)/Network/Service/\(service)/DNS") {
+            case .absent: continue
+            case .unreadable(let reason): return .unreadable(reason)
+            case .value(let dns):
+                let servers = DNSFailoverServers.usable(dns["ServerAddresses"] as? [String] ?? [])
+                if !servers.isEmpty { return .servers(servers) }
+            }
+        }
+        return .servers([])
     }
 
     /// Every reading of the network starts here, so a session that could not be opened is tried again here.

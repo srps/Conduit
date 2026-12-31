@@ -205,7 +205,7 @@ final class HelperDNSEntryTests: XCTestCase {
         _ = try machine.serveDNS(port: 5053, tunnel: tunnel)
         machine.dnsEntryStore.failsRemove = true
         machine.dnsEntryStore.closeLeavesKey = true
-        try machine.execute(.stopDNSRelay, values: [])
+        XCTAssertThrowsError(try machine.execute(.stopDNSRelay, values: []), "no success while the entry is still there")
         XCTAssertNotNil(machine.dnsEntryStore.ownKey)
         XCTAssertTrue(machine.dnsRelayRunning, "the entry still names the relay, so the relay answers")
         XCTAssertEqual(machine.dnsRelay.mode, .vpn)
@@ -213,6 +213,7 @@ final class HelperDNSEntryTests: XCTestCase {
         machine.tickHelper()
         XCTAssertNil(machine.dnsEntryStore.ownKey)
         XCTAssertFalse(machine.dnsRelayRunning, "stopped once the entry is gone")
+        XCTAssertNoThrow(try machine.execute(.stopDNSRelay, values: []))
     }
 
     func testAnAskSupersedesADeferredStop() throws {
@@ -220,7 +221,7 @@ final class HelperDNSEntryTests: XCTestCase {
         _ = try machine.serveDNS(port: 5053, tunnel: nil)
         machine.dnsEntryStore.failsRemove = true
         machine.dnsEntryStore.closeLeavesKey = true
-        try machine.execute(.stopDNSRelay, values: [])
+        XCTAssertThrowsError(try machine.execute(.stopDNSRelay, values: []))
         _ = try machine.serveDNS(port: 5054, tunnel: nil)
         machine.dnsEntryStore.failsRemove = false
         machine.tickHelper()

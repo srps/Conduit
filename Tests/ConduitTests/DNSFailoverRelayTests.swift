@@ -246,23 +246,15 @@ final class DNSFailoverRelayTests: XCTestCase {
         dropped: (@Sendable (Int) -> Void)? = nil
     ) throws -> DNSFailoverRelay {
         let ports = servers.mapValues(\.port)
-        // TCP takes the port UDP picked, which a TCP socket elsewhere can hold, as the stand-in's own ports can.
-        for _ in 0..<20 {
-            let relay = DNSFailoverRelay(
-                listenPort: 0, maximumTCPSessions: 4, timing: timing,
-                serverEndpoint: { DNSFailoverEndpoint(host: "127.0.0.1", port: ports[$0] ?? 9) },
-                droppedAtCapacity: dropped ?? { _ in }
-            )
-            guard relay.start(targetPort: conduitPort).isEmpty else {
-                relay.stop()
-                continue
-            }
-            relays.append(relay)
-            relay.setFailoverServers(order ?? servers.keys.sorted())
-            XCTAssertNotNil(relay.listeningPort)
-            return relay
-        }
-        throw XCTSkip("no port free on both UDP and TCP")
+        let relay = DNSFailoverRelay(
+            listenPort: 0, maximumTCPSessions: 4, timing: timing,
+            serverEndpoint: { DNSFailoverEndpoint(host: "127.0.0.1", port: ports[$0] ?? 9) },
+            droppedAtCapacity: dropped ?? { _ in }
+        )
+        relays.append(relay)
+        XCTAssertEqual(relay.start(targetPort: conduitPort), [])
+        relay.setFailoverServers(order ?? servers.keys.sorted())
+        return relay
     }
 
     private func ask(_ relay: DNSFailoverRelay, timeout: TimeInterval = 3, edns: Bool = false) -> (ip: String?, seconds: Double) {
@@ -914,6 +906,33 @@ final class DNSFailoverRelayTests: XCTestCase {
         var byte: UInt8 = 0
         var readiness = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         return poll(&readiness, 1, 1_000) == 1 && read(fd, &byte, 1) <= 0
+    }
+
+    /// An IPv6-only network can name its DNS server by a link-local address, which means nothing without its interface.
+    func testAServerNamedByALinkLocalAddressIsAsked() throws {
+        let server = socket(AF_INET6, SOCK_DGRAM, 0)
+        defer { close(server) }
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        XCTAssertEqual(inet_pton(AF_INET6, "fe80::1", &address.sin6_addr), 1)
+        address.sin6_scope_id = if_nametoindex("lo0")
+        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(server, $0, length) == 0 && getsockname(server, $0, &length) == 0
+            }
+        }
+        guard bound else { throw XCTSkip("lo0 has no fe80::1: errno \(errno)") }
+        let port = Int(UInt16(bigEndian: address.sin6_port))
+        let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 1, serverEndpoint: { DNSFailoverEndpoint(host: $0, port: port) })
+        relays.append(relay)
+        XCTAssertEqual(relay.start(targetPort: 9), [])
+        relay.setFailoverServers(["fe80::1%lo0"])
+        relay.setMode(.vpn)
+        _ = ask(relay, timeout: 0.1)
+        var readiness = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&readiness, 1, 1_000), 1)
     }
 
     /// Each start meets a taken TCP port about once in 80, so 400 of them fail without a second try.

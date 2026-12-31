@@ -414,7 +414,12 @@ enum DNSEntryScenarios {
             store.failsRead = true
             store.failsRemove = true
             store.closeLeavesKey = true
-            try rig.machine.execute(.stopDNSRelay, values: [])
+            do {
+                try rig.machine.execute(.stopDNSRelay, values: [])
+                check("a Stop that left the entry behind is no success", false)
+            } catch {
+                check("a Stop that left the entry behind is no success", "\(error)".contains("refused to remove"))
+            }
             await rig.conduit.stop()
             check("a removal nobody can confirm leaves the key pending", store.ownKey != nil
                 && rig.machine.dnsEntryOutcomes.contains { if case .cleanupPending = $0 { true } else { false } })

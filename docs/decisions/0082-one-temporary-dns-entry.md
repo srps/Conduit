@@ -122,14 +122,14 @@ The design is disproved if macOS asks another resolver first on a supported netw
 - Conduit: [`DNSEntryPolicy.swift`](../../Sources/PlatformMac/DNSEntryPolicy.swift) says what to ask for, [`DNSEntryController.swift`](../../Sources/PlatformMac/DNSEntryController.swift) asks and reports the `dns.entry_*` events, and [`RuntimeHostDNSEntry.swift`](../../Sources/ConduitRuntime/RuntimeHostDNSEntry.swift) asks again after each change and every 30 s.
 - Existing installs (item 9): [`ReplacedDNSSettings.swift`](../../Sources/PlatformMac/ReplacedDNSSettings.swift). The code that wrote and repaired DNS settings, `SystemDNSManager` and the second relay are gone.
 - The model, [`VPNDNSOverride.tla`](../../formal/vpn-detection/VPNDNSOverride.tla), covers the entry with and without a VPN. It found five faults in the first version of this code. Each is fixed, and has a test and a mutant (see the [verification log](../../formal/CHANGELOG.md)).
-- An independent review found six more, all fixed with tests. One needed a choice that item 4 does not spell out. If macOS refuses to remove an entry that should be gone, and no full tunnel is up, the relay asks the network's own servers until the entry is gone. Without that, every lookup would ask a Conduit that has stopped. While Conduit wants the entry, item 4 holds as written.
+- Two independent reviews found ten more, all fixed with tests except two limits that `main` has too. After a put-back that fails, a Quit or a crash leaves that service on `127.0.0.1` with no relay until the next start (0053, kept by item 9). When a call to the helper fails just as a VPN disconnects, Conduit keeps that VPN's servers until a call succeeds. One fix needed a choice that item 4 does not spell out. If macOS refuses to remove an entry that should be gone, and no full tunnel is up, the relay asks the network's own servers until the entry is gone. Without that, every lookup would ask a Conduit that has stopped. A server whose reading fails is kept only for the network it came from. While Conduit wants the entry, item 4 holds as written.
 
 | Invariant | Unit tests | `pm-sim` |
 | --- | --- | --- |
 | No DNS servers written | `RuntimeHostDNSEntryTests.testADNSStartPublishesTheEntryAndWritesNoNetworkSettings` | `dns-entry-without-vpn` |
 | A relay and a recent answer behind the entry | `DNSEntryPublisherTests.testWithoutAVPNAHungForwarderLosesTheEntryAfterThreeTicksAndGetsItBack`, `testTheWatchdogRemovesTheKeyAtTheBoundWhileTheLoopIsHeld`, `testARefusedRemovalNobodyCanConfirmStaysPendingUntilAReadShowsTheKeyGone` | `dns-entry-conduit-hung`, `dns-own-key-cleanup-pending` |
 | No other server outside a full tunnel | `DNSEntryPublisherTests.testWithoutAVPNOneAskStartsTheRelayAndPublishes`, `testWithoutAVPNARequestAfterALingeringKeyKnowsOnlyConduitAgain` | `dns-entry-without-vpn`, `dns-vpn-override-split-tunnel` |
-| Lookups answered behind an entry macOS will not remove | `DNSEntryPublisherTests.testWithoutAVPNALingeringKeyIsServedByTheNetworksOwnServersUntilItIsGone` | `dns-entry-removal-refused` |
+| Lookups answered behind an entry macOS will not remove | `DNSEntryPublisherTests.testWithoutAVPNALingeringKeyIsServedByTheNetworksOwnServersUntilItIsGone`, `testAnIPv6OnlyNetworksServersAnswerBehindALingeringKey`, `testTheNetworksServersNeverSeeTheNamesOfAVPNWhoseKeyIsUnreadable` | `dns-entry-removal-refused` |
 | The VPN's own DNS while Conduit cannot answer for it | `DNSEntryPublisherTests.testAVPNWithoutAUsableServerKeepsItsOwnDNSFirst` | `dns-entry-vpn-without-usable-server` |
 | Gone after a death | `HelperDNSEntryTests.testTheOwnersExitLeavesNothingBehind`, `testTheHelpersDeathTakesTheEntryAndAnAskOfTheNextOneBringsItBack`, `RuntimeHostDNSEntryTests.testAHelperThatDiedIsAskedAgainAtOnce` | `dns-entry-conduit-gone`, `dns-own-key-helper-dies` |
 | 0049 under a full tunnel | [`DNSEntryPublisherTests.swift`](../../Tests/ConduitTests/DNSEntryPublisherTests.swift), [`RuntimeHostDNSEntryTests.swift`](../../Tests/ConduitTests/RuntimeHostDNSEntryTests.swift) | the `dns-own-key-*` and `dns-vpn-override-*` scenarios |
@@ -141,4 +141,6 @@ Does not prove: anything about an installed build. The unit tests and `pm-sim` u
 
 ## Open questions
 
-None. The owner accepted three choices by name: lookups tied to an interface skip Conduit, a hung Conduit loses the entry (item 5), and with an older helper Conduit leaves the Mac's DNS alone (item 10).
+One, for the owner: whether the relay may ask the network's own servers behind an entry that macOS refuses to remove (see the evidence above). Item 4 says it never sends a lookup to another server outside a full tunnel.
+
+The owner accepted three choices by name: lookups tied to an interface skip Conduit, a hung Conduit loses the entry (item 5), and with an older helper Conduit leaves the Mac's DNS alone (item 10).
