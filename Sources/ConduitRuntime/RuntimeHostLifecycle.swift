@@ -792,7 +792,7 @@ extension RuntimeHost {
             cancelNetworkPathSettle()
         }
         if remaining.contains(.tunnels) {
-            if goesOn(.tunnels) { await orchestrator.stopTunnels() }
+            if goesOn(.tunnels), !closedItself(.tunnels, under: effect) { await orchestrator.stopTunnels() }
             if !goesOn(.tunnels) { remaining.remove(.tunnels) }
         }
         if remaining.contains(.proxy), !(await tearDownProxy(under: effect, config: config, platform: platform, terminal: terminal)) {
@@ -800,6 +800,18 @@ extension RuntimeHost {
         }
         if !remaining.isEmpty { logStopped(remaining) }
         return remaining
+    }
+
+    /// Whether `module` failed to start under `effect` and the kernel closed what it had bound. Its state then says `failed` and why, for the
+    /// status, the menu and the app, until the next Start or Stop. Stopping it as well would replace the reason with `stopped`.
+    private func closedItself(_ module: ControlModule, under effect: RuntimeLifecycleEffect) -> Bool {
+        guard effect.results[module] == .failed else { return false }
+        let snapshot = orchestrator.snapshot
+        return switch module {
+        case .proxy: snapshot.runtimeStatus.state == .failed && snapshot.bindings.proxyPort == nil
+        case .tunnels: snapshot.tunnelsRunState == .failed && snapshot.bindings.tunnels.isEmpty
+        case .dns: false
+        }
     }
 
     /// The DNS module's part of `tearDown`. Returns whether it ran to its end. Outside a terminal teardown, a restore that fails while a
@@ -882,7 +894,7 @@ extension RuntimeHost {
         terminal: Bool
     ) async -> Bool {
         guard terminal || holdsLane(effect, .proxy) else { return false }
-        await orchestrator.stopProxy()
+        if !closedItself(.proxy, under: effect) { await orchestrator.stopProxy() }
         guard terminal || holdsLane(effect, .proxy) else { return false }
         let token = effect.token(.proxy)
         let systemProxy = systemConduit
