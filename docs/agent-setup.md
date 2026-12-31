@@ -100,7 +100,7 @@ test -x /Library/PrivilegedHelperTools/io.github.srps.Conduit.Helper && echo ins
 Check helper status in **Settings > General** for the following features.
 
 - **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
-- **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
+- **Manage system DNS**, with or without a VPN.
 - **Manage /etc/resolver split DNS**.
 - **DNS Intercept + Transparent Proxy**, and names for tunnels.
 

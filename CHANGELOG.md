@@ -31,6 +31,20 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Network settings and DNS
 
+- **Manage system DNS** no longer changes your network settings. While
+  Conduit serves DNS, macOS asks Conduit first through a temporary entry.
+  When Conduit stops, quits or crashes, the entry goes and your own DNS
+  servers answer again. Before, a crash could leave the Mac without DNS
+  until Conduit started again. **This needs a new helper: choose
+  Update Helper or Reinstall Helper in Settings.** Until then Conduit
+  leaves the Mac's DNS alone and says so.
+- The first DNS start after the upgrade puts back the DNS servers that
+  earlier versions replaced, for every network location. If one cannot be
+  put back, Conduit keeps serving it and tries again at the next start.
+- If Conduit's DNS stops answering, macOS goes back to your own DNS servers
+  within about 30 seconds, and to Conduit once it answers again.
+- Programs that send their lookups through one chosen network interface now
+  use that network's DNS servers instead of Conduit.
 - Pending DNS lookups wait for the applicable trust decision, cancellation
   or expiry. A retired network probe can no longer resolve a replacement
   probe for the same network (#453).
@@ -45,7 +59,7 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   It recognizes numeric loopback addresses and `localhost` regardless
   of case, then checks whether the setting belongs to Conduit (#447).
 - With **Manage system DNS** on, changing the DNS port no longer cuts off
-  every lookup on the Mac. The relay on port 53 and the intercept resolver
+  every lookup on the Mac. macOS's lookups and the intercept resolver
   files follow the port the forwarder is bound to (#451).
 - Changing the DNS port to one another process holds leaves DNS on the
   port it had, with a notice. Before, DNS went down (#451).

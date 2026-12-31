@@ -2,7 +2,7 @@
 
 - Date: 2026-12-31
 - Decision: accepted (owner, 2026-12-31, #592)
-- Implementation: planned
+- Implementation: implemented
 - Validation: none
 - Supersedes: 0077
 - Superseded by: none
@@ -118,9 +118,24 @@ The design is disproved if macOS asks another resolver first on a supported netw
 
 ## Implementation evidence
 
-None yet. The entry, the exit watch, the probe rules and the relay exist for 0049.
+- The helper: [`DNSEntryPublisher.swift`](../../Sources/HelperSupport/DNSEntryPublisher.swift) decides when the entry is published, [`DNSEntryExpiry.swift`](../../Sources/HelperSupport/DNSEntryExpiry.swift) bounds the time without an answer, [`DNSEntryAdapters.swift`](../../Sources/ConduitHelper/DNSEntryAdapters.swift) holds it in the store, and [`DNSFailoverRelay.swift`](../../Sources/ProxyKernel/Network/DNSFailoverRelay.swift) is the one relay. One request, `serve-dns` in [`HelperContract.swift`](../../Sources/ConduitShared/HelperContract.swift), starts the relay and asks for the entry. The commands that wrote DNS servers and that armed the VPN override are gone.
+- Conduit: [`DNSEntryPolicy.swift`](../../Sources/PlatformMac/DNSEntryPolicy.swift) says what to ask for, [`DNSEntryController.swift`](../../Sources/PlatformMac/DNSEntryController.swift) asks and reports the `dns.entry_*` events, and [`RuntimeHostDNSEntry.swift`](../../Sources/ConduitRuntime/RuntimeHostDNSEntry.swift) asks again after each change and every 30 s.
+- Existing installs (item 9): [`ReplacedDNSSettings.swift`](../../Sources/PlatformMac/ReplacedDNSSettings.swift). The code that wrote and repaired DNS settings, `SystemDNSManager` and the second relay are gone.
+- The model, [`VPNDNSOverride.tla`](../../formal/vpn-detection/VPNDNSOverride.tla), covers the entry with and without a VPN. It found five faults in the first version of this code. Each is fixed, and has a test and a mutant (see the [verification log](../../formal/CHANGELOG.md)).
 
-Does not prove: anything about an installed build. The test above used a stand-in server, one Mac and one network.
+| Invariant | Unit tests | `pm-sim` |
+| --- | --- | --- |
+| No DNS servers written | `RuntimeHostDNSEntryTests.testADNSStartPublishesTheEntryAndWritesNoNetworkSettings` | `dns-entry-without-vpn` |
+| A relay and a recent answer behind the entry | `DNSEntryPublisherTests.testWithoutAVPNAHungForwarderLosesTheEntryAfterThreeTicksAndGetsItBack`, `testTheWatchdogRemovesTheKeyAtTheBoundWhileTheLoopIsHeld`, `testARefusedRemovalNobodyCanConfirmStaysPendingUntilAReadShowsTheKeyGone` | `dns-entry-conduit-hung`, `dns-own-key-cleanup-pending` |
+| No other server outside a full tunnel | `DNSEntryPublisherTests.testWithoutAVPNOneAskStartsTheRelayAndPublishes` | `dns-entry-without-vpn`, `dns-vpn-override-split-tunnel` |
+| The VPN's own DNS while Conduit cannot answer for it | `DNSEntryPublisherTests.testAVPNWithoutAUsableServerKeepsItsOwnDNSFirst` | `dns-entry-vpn-without-usable-server` |
+| Gone after a death | `HelperDNSEntryTests.testTheOwnersExitLeavesNothingBehind`, `testTheHelpersDeathTakesTheEntryAndAnAskOfTheNextOneBringsItBack`, `RuntimeHostDNSEntryTests.testAHelperThatDiedIsAskedAgainAtOnce` | `dns-entry-conduit-gone`, `dns-own-key-helper-dies` |
+| 0049 under a full tunnel | [`DNSEntryPublisherTests.swift`](../../Tests/ConduitTests/DNSEntryPublisherTests.swift), [`RuntimeHostDNSEntryTests.swift`](../../Tests/ConduitTests/RuntimeHostDNSEntryTests.swift) | the `dns-own-key-*` and `dns-vpn-override-*` scenarios |
+| Existing installs get their servers back | [`ReplacedDNSSettingsTests.swift`](../../Tests/ConduitTests/ReplacedDNSSettingsTests.swift), `RuntimeHostDNSEntryTests.testARefusedRestoreIsTriedAgainAtTheNextDNSStart` | `dns-entry-puts-servers-back` |
+
+The scenarios are in [`DNSEntryScenarios.swift`](../../Sources/pm-sim/DNSEntryScenarios.swift) and [`DNSEntryWithoutVPNScenarios.swift`](../../Sources/pm-sim/DNSEntryWithoutVPNScenarios.swift).
+
+Does not prove: anything about an installed build. The unit tests and `pm-sim` use a stand-in for macOS's store and settings. The test on a real Mac used a stand-in server, one Mac and one network. The owner's checks above are open.
 
 ## Open questions
 
