@@ -71,7 +71,9 @@ checks in [Owner and release checks](#owner-and-release-checks).
   combine explicit requests into one follow-up and discard work from a
   previous run after restart ([#181](https://github.com/srps/Conduit/issues/181)).
 - **DNS after a failure.** Distinguish a failed launch repair ([#281](https://github.com/srps/Conduit/issues/281)),
-  a dead runtime with a live helper ([#274](https://github.com/srps/Conduit/issues/274)) and a hung helper ([#335](https://github.com/srps/Conduit/issues/335)). Extend
+  a dead runtime with a live helper ([#274](https://github.com/srps/Conduit/issues/274), implemented by
+  [0077](docs/decisions/0077-dns-keeps-answering-after-a-crash.md), with one check on a real Mac due) and a hung
+  helper ([#335](https://github.com/srps/Conduit/issues/335)). Extend
   the DNS override model for the hung case. Coordinate restoration authority
   with the daemon design below so two processes cannot overwrite a later edit.
 

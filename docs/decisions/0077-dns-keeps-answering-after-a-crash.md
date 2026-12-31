@@ -2,8 +2,8 @@
 
 - Date: 2026-12-30
 - Decision: accepted (owner, 2026-12-30, #584)
-- Implementation: planned
-- Validation: none
+- Implementation: implemented
+- Validation: pending
 - Supersedes: none
 - Superseded by: none
 
@@ -83,9 +83,20 @@ The design is disproved if a lookup on port 53 hangs after the exit while the ne
 
 ## Implementation evidence
 
-None yet.
+- [`DNSRelayKeeper`](../../Sources/HelperSupport/DNSRelayKeeper.swift) is the policy: who has the relay, when the fallback starts, which servers it uses, and what a restarted helper does (items 1 to 5 and 7).
+- [`SystemDNSRelay`](../../Sources/ProxyKernel/Network/SystemDNSRelay.swift) owns port 53. The listeners that serve Conduit are given no server at all, so a lookup cannot reach the network while Conduit lives (item 4). The fallback has listeners of its own, and only one of the two pairs is open at a time.
+- The fallback is the VPN override's relay ([0049](0049-take-the-default-resolver-back-from-a-full-tunnel.md)) with one addition: it drops lookups for the reserved probe name (item 6).
+- [`DNSRelayRecordFile`](../../Sources/HelperSupport/DNSRelayRecord.swift) is the file of item 7, `dns-relay.json` beside the helper's caller pin. [`RootOwnedFile`](../../Sources/ConduitShared/RootOwnedFile.swift) reads and writes it, and refuses one that anyone but root could have changed. [`uninstall-helper.sh`](../../uninstall-helper.sh) removes it.
+- The file also holds the process ID and start time of the Conduit that started the relay, which item 7 does not list. A helper can restart while Conduit runs. Without them it would send lookups to the network although Conduit lives, against item 4. With them it goes back to Conduit.
+- In that case the helper also starts the VPN override's relay again. Conduit's health check finds port 53 answering and would no longer ask for it.
 
-Does not prove: anything about the running system. The proposal rests on reading the code and on 0050's record of where macOS keeps the network's servers.
+Evidence:
+
+- [`pm-sim dns-after-crash`](../../Sources/pm-sim/DNSAfterCrashScenarios.swift) and its three companions (`-restarts`, `-networks`, `-next-launch`) cover each invariant above. They use the real relay and policy, real sockets on free ports, and real processes killed with `SIGKILL` and watched through the kernel. In a run on 2026-12-31 the first answer came about 1 ms after the kill. The network settings and the helper's file are fakes there.
+- [`DNSRelayKeeperTests`](../../Tests/ConduitTests/DNSRelayKeeperTests.swift) cover the policy, the file and the watch, failures included. `SystemDNSRelayTests` in [`DNSFailoverRelayTests`](../../Tests/ConduitTests/DNSFailoverRelayTests.swift) cover the two routes over UDP and TCP.
+- [`VPNDNSOverride.tla`](../../formal/vpn-detection/VPNDNSOverride.tla) now has the helper's restart under a Conduit that still runs. Every property holds at full bounds, and every mutant is caught.
+
+Does not prove: the installed helper on a real Mac, on port 53, with launchd and macOS's own resolver. That is the owner check above.
 
 ## Open questions
 

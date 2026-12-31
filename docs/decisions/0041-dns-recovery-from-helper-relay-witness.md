@@ -38,6 +38,8 @@ reports, not from a timed probe of `:53`.
   `notRunning`.
 - The command and its two optional reply fields (`dnsRelay`, and `features` on
   the ping reply) are added within helper protocol v5, without a version bump.
+- (Since [0077](0077-dns-keeps-answering-after-a-crash.md) an orphaned relay sends
+  lookups to the network's servers. It still never answers the probe name.)
 - The relay's forwarding is unchanged. An orphaned relay never answers clients
   in its target's place.
 - Launch recovery restores on `refused`, or on `notRunning` with `:53` refusing.
