@@ -27,7 +27,7 @@ Keep one current worker and at most one draining worker per factory. Allow at mo
 
 The worker adds a process, two local socket pairs and a launch cost on the first attempt and at rotation. The measured 32 or 224 bytes per ordinary start correspond to about 128 or 896 KiB per 4,096 starts. These figures describe the observed allocation alone. Process footprint also includes the runtime, GSS state, diagnostics and outstanding contexts. The draining worker can overlap the new one.
 
-The [threat model](../threat-model.md) describes the peer checks and token boundary. Each exchange has a 15-second I/O deadline. A worker stuck inside a native call exits after 17 seconds. A lost worker fails the affected handshakes. A later fresh handshake can replace it. A worker fault never permits a switch to NTLM. Once a macOS fix is verified across supported versions, remove the worker and reassess the bundle setting in 0066.
+The [threat model](../threat-model.md) describes the peer checks and token boundary. Each exchange has a 15-second I/O deadline. A worker stuck inside a native call exits after 17 seconds. A lost worker fails the affected handshakes. A later fresh handshake can replace it. A worker fault never permits a switch to NTLM. [0084](0084-restore-kerberos-key-exchange.md) removes the bundle override. Once a macOS fix is verified across supported versions, the worker can be removed independently.
 
 ## Invariants and verification
 

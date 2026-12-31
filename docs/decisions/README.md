@@ -89,7 +89,7 @@ Each record carries three statuses, because merged does not mean it works:
 | [0063](0063-documentation-skips-the-mac-jobs.md) | A documentation-only pull request skips the Mac jobs | accepted | implemented | none |
 | [0064](0064-one-list-of-checks.md) | One list of checks, run by CI and before a push | accepted | implemented | none |
 | [0065](0065-a-start-waits-for-the-store.md) | A saved Start waits briefly for the configuration store | accepted | implemented | none |
-| [0066](0066-verify-the-proxys-kerberos-proof.md) | Verify the proxy's Kerberos proof, and turn off the key exchange that leaks | accepted | implemented | pending |
+| [0066](0066-verify-the-proxys-kerberos-proof.md) | Verify the proxy's Kerberos proof, and turn off the key exchange that leaks | superseded | implemented | pending |
 | [0067](0067-ci-runs-what-a-change-needs.md) | CI runs what a change needs, and code cannot leave its model behind | accepted | implemented | none |
 | [0068](0068-pull-requests-start-from-mains-build.md) | Pull requests start from main's build | accepted | implemented | none |
 | [0069](0069-build-tests-once-per-run.md) | Build ConduitTests once and share the test bundle across CI shards | accepted | implemented | passed |
@@ -107,3 +107,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0081](0081-the-daemon-keeps-running-what-should-run.md) | The daemon keeps running what should run | accepted | implemented | none |
 | [0082](0082-one-temporary-dns-entry.md) | One temporary DNS entry instead of changed network settings | accepted | planned | none |
 | [0083](0083-retire-kerberos-workers.md) | Retire Kerberos workers to reclaim Heimdal allocations | proposed | implemented | pending |
+| [0084](0084-restore-kerberos-key-exchange.md) | Restore Kerberos key exchange and keep proxy proof checks | proposed | implemented | pending |

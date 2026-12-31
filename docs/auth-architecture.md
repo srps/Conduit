@@ -35,7 +35,7 @@ The kernel owns the [`ProxyAuthenticator` protocol](../Sources/ProxyKernel/Abstr
 
 [KerberosAuthenticator](../Sources/ProxyAuth/KerberosAuth.swift) uses the system GSS provider for the proxy's `HTTP@host` service. It requests mutual authentication and keeps the context for the challenge and final proof. Reset releases the context.
 
-[Decision 0066](decisions/0066-verify-the-proxys-kerberos-proof.md) defines the response policy and explains the app's process-local Kerberos setting to reduce retained memory.
+The app and daemon leave Kerberos key exchange to macOS. A compatible peer can negotiate forward secrecy for the Kerberos session key. Verifying a proxy's proof does not establish whether the peer accepted that exchange. [Decision 0084](decisions/0084-restore-kerberos-key-exchange.md) retains the following proof policy.
 
 | Proof in an accepted Kerberos response | Result |
 | --- | --- |

@@ -1,11 +1,11 @@
 # 0066: Verify the proxy's Kerberos proof, and turn off the key exchange that leaks
 
 - Date: 2026-12-26
-- Decision: accepted (owner, 2026-12-26, #422)
+- Decision: superseded (owner, 2026-12-26, #422)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 0084
 
 ## Context
 
@@ -49,7 +49,7 @@ No byte from a proxy whose proof is wrong reaches a client. A genuine proxy refu
 
 On 2026-12-26, over a VPN, this build opened 15 tunnels through each of three corporate proxies. The two that require a sign-in sent a proof that verified, and a copy of it with one byte changed was refused. The third sends no proof and was used. The leak per tunnel was 32 bytes with the bundled setting and 224 without it, and the time to a finished TLS handshake was the same.
 
-On 2026-12-31 the offline test in [0083](0083-retire-kerberos-workers.md) measured the remaining allocation inside replaceable workers. The existing proof policy and bundle setting still apply.
+On 2026-12-31 [0084](0084-restore-kerberos-key-exchange.md) kept the proof policy and removed the bundle override after [0083](0083-retire-kerberos-workers.md) moved the allocation into replaceable workers.
 
 Does not prove: the leak rate of an installed build over a day.
 
