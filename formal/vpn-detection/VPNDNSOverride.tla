@@ -141,13 +141,17 @@ AppAwake == app.alive /\ fwd # "silent"
 \* The publisher's own steps, over a record of what it may change: [h, relay, okey].
 Pub(hh, rl, ok) == [h |-> hh, relay |-> rl, okey |-> ok]
 
+\* F(v), with v worked out once. Under ENABLED, which the fairness and `Terminal` use, TLC works out an argument again
+\* at each use. The steps below take one another's results, so without this TLC needs over ten times as long.
+Once(v, F(_)) == CHOOSE y \in {F(x) : x \in {v}} : TRUE
+
 \* `setMode`: the VPN's servers can be turned to only while there are some.
 ToVPN(hh, rl) == IF Up(rl) /\ hh.srv # NONE THEN "vpn" ELSE rl
 ToConduit(hh, rl) == IF Up(rl) /\ ~hh.pending /\ hh.failing = {} THEN "conduit" ELSE rl
 
 \* The relay gets a full tunnel's servers, without loopback ones, and none without a full tunnel. It turns to them at
 \* once when Conduit already missed a probe or lost lookups.
-Routed(p) ==
+Routed(before) == Once(before, LAMBDA p :
     LET srv == CASE svc /\ vkey \in Versions -> vkey
                  [] svc /\ vkey = LB /\ ~FiltersLoopback -> LB
                  [] ~svc /\ ~ForgetsServersOffVPN -> p.h.srv
@@ -156,7 +160,7 @@ Routed(p) ==
         missed == hh.refused > 0 \/ hh.silent > 0 \/ hh.failing # {}
     IN [p EXCEPT !.h = hh, !.relay = CASE srv = NONE /\ @ = "vpn" -> "conduit"
                                        [] TurnsWhenServersCome /\ missed -> ToVPN(hh, @)
-                                       [] OTHER -> @]
+                                       [] OTHER -> @])
 
 \* No full tunnel, or the one Conduit named, with the servers it named. A key without a usable server names nothing.
 Named(hh) == \/ ~svc
@@ -179,7 +183,7 @@ Lost(hh, rl) == IF ~svc THEN {} ELSE
 \* Real queries a partial forwarder lost while the relay sent them to it count the tick as silent, and so does every
 \* later answered probe until the recheck, a real question asked of the forwarder directly over the half that lost it,
 \* is answered.
-Confirmed(p, dt) ==
+Confirmed(before, dt) == Once(before, LAMBDA p :
     LET hh == p.h
         lost == Lost(hh, p.relay)
         probe == CASE ~Up(p.relay) -> "notRunning" [] hh.sockFails -> "failed"
@@ -199,7 +203,7 @@ Confirmed(p, dt) ==
                         !.relay = ToVPN(hh, @)]
          [] OTHER ->
               LET ok == [hh EXCEPT !.refused = 0, !.silent = 0, !.unverified = 0, !.probeOK = TRUE, !.failing = {}]
-              IN [p EXCEPT !.h = ok, !.relay = ToConduit(ok, @)]
+              IN [p EXCEPT !.h = ok, !.relay = ToConduit(ok, @)])
 
 \* A removal the store refuses, which closing the session does not complete either, leaves the key in place and the
 \* cleanup pending until a later try succeeds. Such a key keeps naming the relay, which turns to the VPN's servers.
@@ -214,11 +218,11 @@ Removed(p, r) ==
                   relay |-> IF stops THEN "off" ELSE p.relay, okey |-> FALSE]
 
 \* Publishes, republishes or withdraws the key to match what holds. Nothing is published while a cleanup is pending.
-Reconciled(p, r) ==
+Reconciled(before, r) == Once(before, LAMBDA p :
     LET q == IF p.h.pending THEN Removed(p, r) ELSE p
     IN IF q.h.pending THEN q
        ELSE IF ~Ready(q.h, q.relay) THEN Removed(q, r)
-       ELSE [q EXCEPT !.h = [@ EXCEPT !.pub = TRUE], !.okey = @ \/ ~q.h.pub \/ NoticesOwnKey]
+       ELSE [q EXCEPT !.h = [@ EXCEPT !.pub = TRUE], !.okey = @ \/ ~q.h.pub \/ NoticesOwnKey])
 
 Dropped(p, r) == Removed([p EXCEPT !.h = [@ EXCEPT !.want = FALSE, !.tun = NONE, !.owner = 0, !.probeOK = FALSE,
                                                    !.refused = 0, !.silent = 0, !.unverified = 0]], r)
@@ -244,12 +248,12 @@ RelayOnly(p, r) == LET q == Routed(Dropped(Started(p), r)) IN [q EXCEPT !.relay 
 \* One step of the publisher. `r`: the store refuses the removal it makes, if it makes one.
 Step(P(_), extra) ==
     \E r \in (IF okey /\ budget.refusals > 0 THEN BOOLEAN ELSE {FALSE}) :
-        LET p == P(r)
-        IN /\ r => (p.okey /\ ~p.h.pub)
-           /\ h' = p.h /\ relay' = p.relay /\ okey' = p.okey
-           /\ budget' = [extra EXCEPT !.refusals = IF r THEN @ - 1 ELSE @]
-           /\ LET writes == WritesVPNKey /\ svc /\ p.h.pub /\ ~h.pub
-              IN vkey' = (IF writes THEN LO ELSE vkey) /\ ghost' = [ghost EXCEPT !.vwritten = @ \/ writes]
+        \E p \in {P(r)} :
+            /\ r => (p.okey /\ ~p.h.pub)
+            /\ h' = p.h /\ relay' = p.relay /\ okey' = p.okey
+            /\ budget' = [extra EXCEPT !.refusals = IF r THEN @ - 1 ELSE @]
+            /\ LET writes == WritesVPNKey /\ svc /\ p.h.pub /\ ~h.pub
+               IN vkey' = (IF writes THEN LO ELSE vkey) /\ ghost' = [ghost EXCEPT !.vwritten = @ \/ writes]
 Now == Pub(h, relay, okey)
 
 -----------------------------------------------------------------------------
