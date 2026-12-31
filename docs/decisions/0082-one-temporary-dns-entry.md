@@ -141,6 +141,6 @@ Does not prove: anything about an installed build. The unit tests and `pm-sim` u
 
 ## Open questions
 
-One, for the owner: whether the relay may ask the network's own servers behind an entry that macOS refuses to remove (see the evidence above). Item 4 says it never sends a lookup to another server outside a full tunnel.
+None. On 2026-12-31 the owner accepted one exception to item 4 (#593): behind an entry that macOS refuses to remove, the relay may ask the network's own servers until the entry is gone. The owner kept the fallback of item 5, and asked for a decision of its own on how Conduit looks up a proxy's address while the network's DNS answers for the Mac.
 
 The owner accepted three choices by name: lookups tied to an interface skip Conduit, a hung Conduit loses the entry (item 5), and with an older helper Conduit leaves the Mac's DNS alone (item 10).
