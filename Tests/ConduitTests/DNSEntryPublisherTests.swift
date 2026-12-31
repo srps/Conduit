@@ -169,6 +169,20 @@ final class DNSEntryPublisherTests: XCTestCase {
         XCTAssertEqual(rig.relay.rechecked, [])
     }
 
+    func testLookupsLostUnderTheVPNDoNotCountOnceItIsGone() {
+        let rig = asked(rig())
+        rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 4, lastUnanswered: true)
+        rig.tick()
+        XCTAssertEqual(rig.relay.mode, .vpn)
+        let rechecked = rig.relay.rechecked
+
+        rig.store.clientRemove(service)
+        rig.tick()
+        XCTAssertEqual(rig.relay.mode, .conduit, "only the probe counts without a VPN")
+        XCTAssertEqual(rig.relay.rechecked, rechecked)
+        XCTAssertEqual(rig.store.ownKey, key)
+    }
+
     func testAPrimaryServiceThatCannotBeReadWithholdsTheEntry() {
         for vpn in [false, true] {
             let rig = asked(rig(vpn: vpn), vpn: vpn)
