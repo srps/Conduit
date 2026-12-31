@@ -172,12 +172,13 @@ class ShardTests(Case):
         # TLC took about 40 and 75 minutes on liveness and helper-faults at full bounds, and a release
         # runner can be 1.5 times slower: together in one 180-minute job they timed out (decision 0057).
         full = frozenset({"override"})
-        for shard, slow in (("liveness", "override-liveness"), ("helper-faults", "override-helper-faults")):
+        for shard, slow in (("liveness", ["override-liveness", "override-liveness-lost-reply"]),
+                            ("helper-faults", ["override-helper-faults", "override-helper-faults-ipv4-flap"])):
             checks, _ = quietly(check.select, spec="override", shard=shard, full_specs=full, mutants=True)
-            self.assertEqual([c.name for c, _ in checks], [slow], shard)
+            self.assertEqual([c.name for c, _ in checks], slow, shard)
         rest = names(check.select(spec="override", shard="rest", full_specs=full, mutants=True))
         self.assertIn("ov-no-per-query-failover", rest)
-        self.assertFalse({"override-liveness", "override-helper-faults"} & set(rest))
+        self.assertFalse([name for name in rest if name.startswith(("override-liveness", "override-helper-faults"))])
 
     def test_large_searches_move_with_their_mutants_only_at_full_bounds(self):
         for spec, shard, cases in (

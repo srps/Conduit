@@ -30,6 +30,29 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-31: the DNS entry with and without a VPN (0082)
+
+- Intent: check that one temporary entry can carry all of the Mac's DNS ([decision 0082](../docs/decisions/0082-one-temporary-dns-entry.md)). It must never outlive Conduit or the helper, never name a relay that is gone, and never let a server other than Conduit answer outside a full tunnel.
+- Change: `VPNDNSOverride.tla` starts with or without a full tunnel, and follows the request that names a tunnel, the helper's reply to it and a set held until the helper lets go. New properties `KeyHasRelay`, `OffVPNOnlyConduit`, `StopEndsEntry` and `LatestSetWins`. `AsksOnlyWhileDNSOn`, `NamesOnlyWhileFollowing` and `AsksKeepUp` replace `ArmsOnlyWhileDNSOn`, `ArmsOnlyWhileFollowing` and `RestartLeavesPass`. New mutants `ov-servers-kept-off-vpn`, `ov-unusable-vpn-list-matches`, `ov-servers-come-late`, `ov-stop-drops-set-first`, `ov-held-set-outlives-newer` and `ov-failed-request-counts`. Three are renamed with the code: `ov-named-before-live-set`, `ov-set-dropped-before-release` and `ov-kept-stop-asks`. `ov-unconfirmed-arm-kept` went with the arm request.
+- Bounds: two starting states double most searches. At the default tier `override-safety-relay` leaves its gate flap to `--full`, which has two lists instead of three. The second fault of three full checks moves to a check of its own: `override-liveness-lost-reply`, `override-helper-faults-ipv4-flap` and `override-dns-edit-forwarder-fault`.
+- Coverage: the model found five faults in the first version of the code. Each is fixed, with a test and a mutant: `ov-unusable-vpn-list-matches`, `ov-servers-come-late`, `ov-stop-drops-set-first`, `ov-held-set-outlives-newer` and `ov-failed-request-counts`. All 29 mutants are caught by the property they should break. Distinct states and depth:
+
+| Check | Default | Full |
+| --- | --- | --- |
+| `override-safety-client` | 2,483,143 at 25 | 12,027,342 at 29 |
+| `override-safety-process` | 1,312,903 at 28 | 10,955,841 at 31 |
+| `override-safety-relay` | 5,045,943 at 27 | 30,362,627 at 32 |
+| `override-liveness` | 4,995,062 at 31 | 15,647,042 at 33 |
+| `override-liveness-lost-reply` | not run | 13,553,899 at 33 |
+| `override-helper-faults` | 3,486,766 at 31 | 12,372,652 at 33 |
+| `override-helper-faults-ipv4-flap` | not run | 12,440,840 at 35 |
+| `override-dns-edit` | 1,499,870 at 26 | 6,905,325 at 28 |
+| `override-dns-edit-forwarder-fault` | not run | 17,505,456 at 28 |
+
+- Jobs: both full tiers together now expect 157 results instead of 139: 68 from tlx, 67 from TLC, and 22 progress proofs and controls.
+- Evidence: local runs with tlx 0.2.1 of both tiers with `--mutants`.
+- Limits: a bug that needs both separated faults in one run is out of reach. An earlier local run had both together for liveness (42,919,947 states at 34) and for the helper's faults (44,007,534 at 37), and passed. It is not repeated in CI, and the same run of `override-dns-edit` was stopped past 65M states without an answer. The model has no saved DNS settings, so putting an older version's servers back is covered by tests alone. It knows nothing of how macOS orders its resolvers.
+
 ## 2026-12-30: silence counts only against an upstream that answers nobody (#579)
 
 - Intent: a site that a proxy blocks by not replying must not move other requests off that proxy, and a proxy that hangs must still step back.

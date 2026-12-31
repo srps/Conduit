@@ -300,7 +300,7 @@ jobs:
         echo "Every detection shard passed"
 
   vpn-model-override:
-    # The TLA+ model of the 0049 resolver override (skill
+    # The TLA+ model of Conduit's DNS entry (skill
     # vpn-dns-override-model), in one job with tlx; same tiers as detection.
     # It runs even when the plan failed, to fail rather than show as skipped.
     needs: vpn-model-plan

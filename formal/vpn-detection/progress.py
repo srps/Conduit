@@ -19,7 +19,7 @@ def validate(spec, text, proof):
     else:
         actions = proof.split("Owed ==")[-1].split("CanProgress ==")[0]
         used = set(re.findall(r"->\s*(\w+)", actions))
-        valid = used <= fair and len(used) == 7
+        valid = used <= fair and len(used) == 6
         goals = {"EventuallyWithdrawn": "[]<>WithdrawalOK", "KeyReturns": "[]<>ReturnOK"}
     lines = text.splitlines()
     valid = valid and r"Spec == Init /\ [][Next]_vars /\ Fairness" in lines
