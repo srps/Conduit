@@ -521,6 +521,54 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertEqual(running.lines.filter { $0.hasPrefix("dns.entry_failed operation=stop") }.count, 1)
     }
 
+    @RuntimeActor func testTurningTheSwitchBackAfterAFailureLeavesTheMacAsItNowSays() async throws {
+        let running = try await start(manages: false) { harness, _ in harness.dnsEntryCheckInterval = .milliseconds(150) }
+        let turn = { (on: Bool) in
+            try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: on), in: running.harness.environment)
+            _ = await running.host.reloadConfiguration()
+            await running.host.deliveries.drain()
+        }
+        running.machine.privilege.failsDNSEntry = true
+        try await turn(true)
+        try await turn(false)
+        running.machine.privilege.failsDNSEntry = false
+        XCTAssertEqual(running.host.dnsServing, .off)
+        XCTAssertNil(running.host.dnsEntryCheck, "nothing goes on asking for the entry")
+
+        try await turn(true)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+        running.machine.privilege.failing = [.stopDNSRelay]
+        try await turn(false)
+        try await turn(true)
+        running.machine.privilege.failing = []
+        XCTAssertEqual(running.host.dnsServing, .entry)
+        running.host.requestDNSEntry(refresh: true)
+        await running.host.deliveries.drain()
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// The forwarder runs on after a switch-off, so a set that waited for the helper's answer must still reach it. No VPN event comes with
+    /// this change of servers, so nothing else asks for a pass.
+    @RuntimeActor func testServersThatChangeDuringASwitchOffStillReachTheForwarder() async throws {
+        let running = try await start(vpn: true)
+        await running.report(.connected, live: ["utun6"])
+        running.harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
+        try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: running.harness.environment)
+        let off = Task { _ = await running.host.reloadConfiguration() }
+        await running.harness.hold.waitUntilReached()
+        running.harness.pushedResolvers.emit(PushedResolverReading(resolvers: [PushedResolver(
+            serviceID: vpn, searchOrder: 1, interface: "utun6", domains: ["corp.example"], servers: ["192.0.2.54"], overridesPrimary: true
+        )]))
+        let waits = try await running.eventually { running.host.dnsEntryHeldSet != nil && !running.host.dnsEntryRunning }
+        XCTAssertTrue(waits, "the helper may still send the old server's names here")
+        running.harness.hold.release()
+        await off.value
+        await running.host.deliveries.drain()
+        XCTAssertNil(running.host.dnsEntryHeldSet)
+        XCTAssertEqual(running.host.orchestrator.detectedSplitDNSRules.flatMap(\.servers), ["192.0.2.54"])
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+    }
+
     // MARK: - An install from before decision 0082
 
     /// The launch puts the servers back when nobody answers for them; here it is refused, and the DNS Start does it once the entry is up.
@@ -597,6 +645,15 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         }
         XCTAssertEqual(try running.dns(1), .list(["127.0.0.1"]))
         await running.host.stopRuntime()
+        XCTAssertEqual(try running.dns(1), .list(["127.0.0.1"]))
+    }
+
+    /// The record can be gone while the service is not.
+    @RuntimeActor func testALoopbackServiceIsReportedWithoutAnyRecord() async throws {
+        let running = try await start { _, locations in
+            locations.edit { $0.services[1].dns = ["ServerAddresses": .list(["127.0.0.1"])] }
+        }
+        XCTAssertEqual(running.lines.filter { $0.hasPrefix("platform.dns_release_residue") }.count, 1, "\(running.lines)")
         XCTAssertEqual(try running.dns(1), .list(["127.0.0.1"]))
     }
 

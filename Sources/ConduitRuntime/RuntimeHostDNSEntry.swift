@@ -28,7 +28,10 @@ extension RuntimeHost {
             return .relayKept
         }
         let ended = await dnsEntry.stop(leftover: restoration != .nothingRecorded)
-        if quit == nil { scheduleDNSEntryCheck() } // Drops one a pass that ran beside the stop left.
+        if quit == nil {
+            scheduleDNSEntryCheck() // Drops one a pass that ran beside the stop left.
+            if dnsEntryHeldSet != nil { requestDNSEntry(refresh: false) } // It waited for this answer, and nothing else is due.
+        }
         return ended && restoration.isComplete ? .restored : .notRestored
     }
 
@@ -115,7 +118,7 @@ extension RuntimeHost {
         guard dnsServing == .entry, dnsEntry.state.isAnswer else { return }
         if replacedDNSDue {
             replacedDNSDue = false
-            let restoration = await restoreReplacedDNS()
+            let restoration = await restoreReplacedDNS(lookingForUnrecorded: true)
             guard dnsServing == .entry else { return }
             switch restoration {
             case .nothingRecorded: replacedDNSOnRelay = nil
@@ -128,12 +131,14 @@ extension RuntimeHost {
         await dnsEntry.setOutdatedRelay(port: onRelay ? orchestrator.snapshot.bindings.dnsPort : nil)
     }
 
-    /// Runs the restore, and names each service it leaves on 127.0.0.1 with no record: it may be the user's own resolver.
-    private func restoreReplacedDNS() async -> ReplacedDNSSettings.Restoration {
+    /// Runs the restore, and names each service it leaves on 127.0.0.1 with no record: it may be the user's own resolver. Without any record
+    /// it reads the settings only when `lookingForUnrecorded`.
+    private func restoreReplacedDNS(lookingForUnrecorded: Bool = false) async -> ReplacedDNSSettings.Restoration {
         let replaced = replacedDNS, logger = self.logger
         let (restoration, reading) = await platformWork.run { () -> (ReplacedDNSSettings.Restoration, SystemDNSReleaseReading) in
             let restoration = replaced.restore(logger: logger)
-            return (restoration, restoration == .nothingRecorded ? .released : replaced.releaseReading())
+            let reads = restoration != .nothingRecorded || lookingForUnrecorded
+            return (restoration, reads ? replaced.releaseReading() : .released)
         }
         if restoration.isComplete { surfaceWritten(.systemDNS) }
         switch reading {
@@ -186,6 +191,7 @@ extension RuntimeHost {
         case .published(first: false): "System DNS not applied: macOS asks another DNS server before Conduit."
         case .withheld(.targetRefused), .withheld(.targetSilent), .withheld(.targetUnverified):
             "System DNS not applied: Conduit's DNS does not answer the helper."
+        case .withheld(.networkUnreadable): "System DNS not applied: the helper cannot read the Mac's network state."
         case .withheld(.publishCollision): "System DNS not applied: another program holds Conduit's DNS entry."
         case .withheld: "System DNS not applied"
         case .helperMissing: "System DNS not applied: Manage system DNS needs the helper. Install it in Settings."

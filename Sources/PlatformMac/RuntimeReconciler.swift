@@ -96,6 +96,9 @@ package final class RuntimeReconciler {
     /// The platform integration flags the machine was last brought in line with. Same role as `lastReconciledConfig` for the other half of a
     /// save: a flag that changed since is a surface to apply or clear now, not at the next restart (#13).
     package private(set) var lastReconciledPlatformConfig: PlatformIntegrationConfig
+    /// The last **Manage system DNS** action failed. The host goes on trying what it asked for, so the next pass acts on the switch whatever
+    /// its value: turned back, it is no return to a baseline that still holds.
+    private var systemDNSUnsettled = false
     /// What the last save asked for. The baseline above advances to what the machine holds and never to a request; this does not, so
     /// `retryRequest` can reach it again without whatever the host has been edited to since (#176).
     package private(set) var requestedConfig: ProxyConfig
@@ -166,7 +169,7 @@ package final class RuntimeReconciler {
 
     /// Whether the baseline is behind `config`: an action that did not land left it there, so the next save retries that action.
     package func lags(config: ProxyConfig, platformConfig: PlatformIntegrationConfig) -> Bool {
-        ConfigDiff(old: lastReconciledConfig, new: config).inputChanged || lastReconciledPlatformConfig != platformConfig
+        ConfigDiff(old: lastReconciledConfig, new: config).inputChanged || lastReconciledPlatformConfig != platformConfig || systemDNSUnsettled
     }
 
     /// Whether an action the last save asked for did not land.
@@ -256,8 +259,10 @@ package final class RuntimeReconciler {
         let new = lastReconciledConfig
 
         let runtime = host.runtimeState()
+        var actedOn = oldPlatform
+        if systemDNSUnsettled { actedOn.manageSystemDNS = !newPlatform.manageSystemDNS }
         let platformActions = PlatformIntegrationReconciler.actions(
-            old: oldPlatform,
+            old: actedOn,
             new: newPlatform,
             proxyIsUp: runtime.proxyIsUp,
             dnsIsUp: runtime.dnsIsUp
@@ -323,7 +328,11 @@ package final class RuntimeReconciler {
         let landed = await host.perform(
             action, config: config, previousConfig: previousConfig, platform: newPlatform, previousPlatform: oldPlatform
         )
-        if landed { adopt(action, from: newPlatform) }
+        if landed {
+            adopt(action, from: newPlatform)
+        } else if FlagGroup(action) == .systemDNS {
+            systemDNSUnsettled = true
+        }
     }
 
     /// An immediate action, before any pass: the event, then the host's synchronous answer.
@@ -358,6 +367,7 @@ package final class RuntimeReconciler {
             lastReconciledPlatformConfig.manageDNSResolvers = new.manageDNSResolvers
         case .systemDNS:
             lastReconciledPlatformConfig.manageSystemDNS = new.manageSystemDNS
+            systemDNSUnsettled = false
         }
     }
 
