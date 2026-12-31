@@ -5,7 +5,7 @@ description: Model-check Conduit's DNS entry (decision 0082, with 0049's rules u
 
 # DNS entry model
 
-Decision 0082 makes macOS ask Conduit first through one temporary dynamic-store key of the helper's own, with or without a VPN, and never changes a saved DNS setting or a VPN client's keys. The key names the helper's relay, which forwards to Conduit's forwarder. Under a full-tunnel VPN the relay fails each lookup over to that VPN's servers, read live from the VPN's untouched key (decision 0049), and the key is published only once Conduit named that tunnel with those servers. Without one, Conduit is the only server the relay knows. The spec keeps its older name, `formal/vpn-detection/VPNDNSOverride.tla`.
+Decision 0082 makes macOS ask Conduit first through one temporary dynamic-store key of the helper's own, with or without a VPN, and never changes a saved DNS setting or a VPN client's keys. The key names the helper's relay, which forwards to Conduit's forwarder. Under a full-tunnel VPN the relay fails each lookup over to that VPN's servers, read live from the VPN's untouched key (decision 0049), and the key is published only once Conduit named that tunnel with those servers. Without one, Conduit is the only server the relay knows, except behind a key that should be gone and that the store will not remove: then the network's own servers answer. The spec keeps its older name, `formal/vpn-detection/VPNDNSOverride.tla`.
 
 It models one VPN service, present or absent at the start: its DNS key and IPv4 key and the VPN gate; configd's restarts; Conduit's key; the helper (up or down, what it was asked for and by whom, the port and servers its relay has, its probe streaks and the ticks since its last confirmed answer, a failing probe socket, a cleanup the store refused and a relay stop deferred for it, the halves with a real-query failure awaiting the recheck, a command that holds its loop while time passes, its view of the store) and its owner watch; the expiry watchdog, which acts between the loop's steps and may be refused; the relay's mode; Conduit's forwarder, which may answer the probe name and lose real queries over both halves or over TCP only, and may move to another port; and the app's reading, its split-DNS set in use, held and last taken, its one request to the helper and what it knows of the tunnel the helper holds, whether it follows the VPN's resolvers, and a DNS section edit's restart of the forwarder. The model checker visits every interleaving of those steps under small bounds. It is a separate spec from `VPNDetection.tla` (skill `vpn-detection-model`), which models the gate's own chain and the entry files.
 
@@ -27,7 +27,7 @@ prints `override` when covered code's file, the spec or this skill changed since
 python3 formal/vpn-detection/check.py --spec override --mutants
 ```
 
-That runs the six default checks and every mutant (times in **Bounds**). `--full=override` runs the larger bounds and three more checks; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0057; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
+That runs the six checks and every mutant (times in **Bounds**). `--full=override` runs the larger bounds; `--only <check or mutant>` runs one. It runs tlx 0.2.1 in TLC-compatible mode where a pinned build exists (macOS arm64, glibc Linux) and TLC 1.7.4 elsewhere, and says which; `--engine both` runs both and fails on any difference in verdict, violated property, or states and depth of a completed search (decision 0057; the detection skill's **Run it** has the details). The first run fetches the pinned tlx archive, or `tla2tools.jar` for TLC (Java 11 or later), into `formal/.tools/` and checks its SHA-256. Each run writes `formal/vpn-detection/.out/<name>/tlx.out` or `tlc.out`, and a tlx violation also `trace.json`. tlx names the temporal property it finds violated, so a liveness mutant must violate exactly the one it expects.
 
 Pull requests and pushes to `main` that change either override module or the shared `check.py`, `ci.py` or `progress.py` run this spec at default bounds with mutants on tlx alone. Changing either checker's version, target or digest also runs the TLC reference and platform jobs, as does unreadable history ([decision 0070](../../../docs/decisions/0070-tlx-on-pull-requests-and-main.md)). Preview the plan with `python3 formal/vpn-detection/check.py --ci-plan pull_request origin/main`.
 
@@ -45,7 +45,8 @@ Each property's comment in the spec says what it guarantees.
 
 - `KeyHasRelay`. While the helper is up, a key in the store has a relay behind it. A relay whose thread died is exempt until the helper restarts it. Harm: every lookup is refused.
 - `KeyAnswered`. Under a full tunnel, once the helper has handled the VPN's last change, every lookup is answered by Conduit or by that VPN's servers. The one exception is `Unnoticed`: a forwarder that answers the probe name and loses real queries over a half, before a tick or a request has seen the loss there. Harm: every system-resolved name hangs (0049, experiment 2).
-- `OffVPNOnlyConduit`. Without a full tunnel the relay knows no server but Conduit, however slow Conduit is. Harm: the network answers a proxy's name while Conduit sends credentials to it (0082, item 4).
+- `OffVPNOnlyConduit`. Without a full tunnel the relay of a key that is wanted knows no server but Conduit, however slow Conduit is. Harm: the network answers a proxy's name while Conduit sends credentials to it (0082, item 4).
+- `LingeringKeyServed`. Without a full tunnel, behind a key whose removal the store refused, the relay asks the network's own servers. Harm: after a Stop or a crash every lookup asks a Conduit that is gone, for as long as the store refuses.
 - `BoundHeld`. A published key never goes more than `UnverifiedTicks` (30 s) without a confirmed answer, whether or not a tick runs. Harm: a command that holds the helper's loop keeps a key in front of a Conduit nobody has confirmed. Without a VPN this is what ends a hung Conduit's hold on the Mac's DNS.
 - `VPNKeyUntouched`. Nothing Conduit does writes the VPN's DNS key. Harm: Conduit fights the client over its own state.
 - `NoLoopbackTarget`. The relay never fails a lookup over to a loopback server taken from the VPN's key. Harm: the lookup loops or reaches a server that is not the VPN's.
@@ -68,6 +69,7 @@ Each must be caught. The `swift` text in `check.py` names the change in the code
 - `ov-key-points-at-conduit` (`KeyAnswered`). The key names Conduit's forwarder instead of the relay.
 - `ov-failover-to-loopback` (`NoLoopbackTarget`). The relay keeps a loopback server from the VPN's key.
 - `ov-servers-kept-off-vpn` (`OffVPNOnlyConduit`). The relay keeps a VPN's servers after the disconnect.
+- `ov-lingering-key-unserved` (`LingeringKeyServed`). Without a full tunnel the relay gets no server behind a key that should be gone. `DNSEntryPublisherTests.testWithoutAVPNALingeringKeyIsServedByTheNetworksOwnServersUntilItIsGone` replays it.
 - `ov-unusable-vpn-list-matches` (`KeyWithdrawn`). A full tunnel whose key lists no usable server matches a request that names no tunnel. Found by this model; `DNSEntryPublisherTests.testAVPNWithoutAUsableServerKeepsItsOwnDNSFirst` replays it.
 - `ov-servers-come-late` (`KeyAnswered`). Servers that come after Conduit already lost lookups are not turned to until the next tick. Found by this model; `DNSEntryPublisherTests.testServersThatComeWhileConduitLosesLookupsAreTurnedToAtOnce` replays it.
 - `ov-key-kept-after-owner-exit` (`KeyWithdrawn`). The owner's exit ends the watch but leaves the key.
@@ -113,12 +115,10 @@ Every check starts from `OVERRIDE_NONE` (one server list, no fault), with and wi
 
 - `override-safety-client` (`OVERRIDE_CLIENT`): three lists, a disconnect, a gate flap, an IPv4 flap, a loopback list, a configd restart, a DNS Stop. `--full` adds a list and an app exit.
 - `override-safety-process` (`OVERRIDE_PROCESS`): two lists, a disconnect, an IPv4 flap, an app exit, a helper crash or SIGTERM, a DNS Stop, a lost reply, a refused removal. `--full` adds a list and a configd restart.
-- `override-safety-relay` (`OVERRIDE_RELAY`): two lists, a disconnect, a loopback list, a relay death, a forwarder fault, a DNS Stop. `--full` adds a gate flap and an app exit.
-- `override-liveness` (`OVERRIDE_LIVE`): two lists, a disconnect, an IPv4 flap, a configd restart, an app exit, a relay death, a forwarder fault; checks both liveness properties. `--full` adds a gate flap.
-- `override-helper-faults` (`OVERRIDE_HELPER_FAULTS`): one list, a disconnect, an app exit, a forwarder fault, a DNS Stop, a refused removal, a failing probe socket, a command that holds the loop; checks the safety and liveness properties together. `--full` adds a relay death.
-- `override-dns-edit` (`OVERRIDE_DNS_EDIT`): two lists, a gate flap, a lost reply, a DNS Stop, two DNS section edits and following turned off. `--full` adds a disconnect. The other checks keep `MaxDNSEdits` and `MaxFollowOffs` at 0.
-
-Three checks run only with `--full`. Each takes the second fault that its sibling leaves out, because the two together make a search of more than 40M states: `override-liveness-lost-reply`, `override-helper-faults-ipv4-flap` and `override-dns-edit-forwarder-fault`. A bug that needs both of those faults in one run is out of reach of every tier.
+- `override-safety-relay` (`OVERRIDE_RELAY`): two lists, a disconnect, a loopback list, a gate flap, a relay death, a forwarder fault, a DNS Stop. `--full` adds a list and an app exit.
+- `override-liveness` (`OVERRIDE_LIVE`): two lists, a disconnect, an IPv4 flap, a configd restart, an app exit, a relay death, a forwarder fault; checks both liveness properties. `--full` adds a gate flap and a lost reply.
+- `override-helper-faults` (`OVERRIDE_HELPER_FAULTS`): one list, a disconnect, an app exit, a forwarder fault, a DNS Stop, a refused removal, a failing probe socket, a command that holds the loop; checks the safety and liveness properties together. `--full` adds a relay death and an IPv4 flap.
+- `override-dns-edit` (`OVERRIDE_DNS_EDIT`): two lists, a gate flap, a lost reply, a DNS Stop, two DNS section edits and following turned off. `--full` adds a disconnect and a forwarder fault. The other checks keep `MaxDNSEdits` and `MaxFollowOffs` at 0.
 
 Safety mutants run at `OVERRIDE_MUTANT`; the others at the bound named in `check.py`.
 
@@ -127,16 +127,15 @@ Distinct states and depth with tlx 0.2.1:
 | Check | Default | Full |
 | --- | --- | --- |
 | `override-safety-client` | 2,483,143 at 25 | 12,027,342 at 29 |
-| `override-safety-process` | 1,312,903 at 28 | 10,955,841 at 31 |
-| `override-safety-relay` | 5,045,943 at 27 | 30,362,627 at 32 |
-| `override-liveness` | 4,995,062 at 31 | 15,647,042 at 33 |
-| `override-liveness-lost-reply` | not run | 13,553,899 at 33 |
-| `override-helper-faults` | 3,486,766 at 31 | 12,372,652 at 33 |
-| `override-helper-faults-ipv4-flap` | not run | 12,440,840 at 35 |
-| `override-dns-edit` | 1,499,870 at 26 | 6,905,325 at 28 |
-| `override-dns-edit-forwarder-fault` | not run | 17,505,456 at 28 |
+| `override-safety-process` | 1,295,755 at 28 | 10,747,333 at 31 |
+| `override-safety-relay` | 14,734,232 at 28 | 105,565,233 at 33 |
+| `override-liveness` | 4,995,062 at 31 | 42,919,947 at 34 |
+| `override-helper-faults` | 3,486,370 at 31 | 43,983,360 at 37 |
+| `override-dns-edit` | 1,499,870 at 26 | 80,355,463 at 32 |
 
-On an 18-core laptop with other work running, the default tier with its mutants takes about a minute (57 s) and the full tier about eight. [Decision 0071](../../../docs/decisions/0071-parallel-vpn-model-checks.md) has the TLC times on hosted runners.
+On an 18-core laptop with other work running, the default tier with its mutants takes about a minute, and the full tier's checks about 20 minutes with four workers each. [Decision 0071](../../../docs/decisions/0071-parallel-vpn-model-checks.md) has the TLC times on hosted runners.
+
+`Once` keeps the searches fast. Under `ENABLED`, which the fairness conditions and the search for a stuck state use, TLC works an operator's argument out again at every use. `Step` is a chain of operators that each use the one before several times, so without `Once` the same step costs over ten times as much. Pass a computed record through it when you add a link to the chain.
 
 ## Coverage record
 
@@ -148,13 +147,13 @@ Reviewed through `bbaf9775` for 0.8.1, then rewritten for decision 0082. Compare
 | `vgate`, `GateFlap`, `GateBack` | `SplitDNSVPNGate.entriesWanted` (its chain is `VPNDetection.tla`) |
 | `okey`, `ConfigdRestart` | Conduit's temporary key in the helper's session store; configd dropping temporary keys on restart |
 | `h.want`, `h.tun`, `h.owner`, `h.pub`, `h.seen`, `Ready`, `Named`, `WithholdsUnnamed`, `AgeGate`, `Reconciled`, `HSync`, `NoticesOwnKey`, `WritesVPNKey` | `Sources/HelperSupport/DNSEntryPublisher.swift`: `DNSEntryIntent`, `hold` (`Ready`; `confirmedWithinBound` is `AgeGate`, `relayStopPending` the stop hold), `updateRoute` (`Named`: `.direct`, `.tunnel` or `.withheld`), `reconcile` (publish, withdraw, republish when `ownKeyState` reads absent); the store in `Sources/ConduitHelper/DNSEntryAdapters.swift`, whose notifications reach `HelperEventLoop`'s `storeChanged` |
-| `h.srv`, `Routed`, `ForgetsServersOffVPN`, `TurnsWhenServersCome`, `FiltersLoopback` | `DNSEntryPublisher.updateRoute`: `setFailoverServers` with the tunnel's usable servers, with none for a primary service that is no full tunnel, and `setMode(.vpn)` for servers that come after Conduit lost lookups; `DNSEntryValidation.failoverServers` and `DNSFailoverRoute.setServers` |
+| `h.srv`, `Routed`, `Redirected`, `DirectServers`, `NET`, `ServesLingeringKey`, `ForgetsServersOffVPN`, `TurnsWhenServersCome`, `FiltersLoopback` | `DNSEntryPublisher.updateRoute`: `setFailoverServers` with the tunnel's usable servers, and `setMode(.vpn)` for servers that come after Conduit lost lookups or to a key that should be gone; `turnToNetwork` for a primary service that is no full tunnel: no server, or `DNSEntryStore.networkServers` (`NET`) while a cleanup is pending; `DNSEntryValidation.failoverServers` and `DNSFailoverRoute.setServers` |
 | `HAccept`, `Serve`, `RelayOnly`, `Ended`, `Started`, `Dropped`, `h.port` | `Sources/ConduitHelper/HelperDaemon.swift` `processRequest`: `serveDNS` (`DNSEntryPublisher.serve`), `startDNSRelay` (`relayOnly`) and `stopDNSRelay` (`stopRelay`); in the publisher `startRelay`, `dropIntent`, `endRelay` |
 | `HTick`, `Confirmed`, `h.probeOK`, `h.refused`, `h.silent`, `h.unverified`, `UnverifiedTicks`, `ProbeBounded` | `DNSEntryPublisher.tick` and `confirm`: `relay.probe()`, `refusedTicksToWithdraw`, `silentTicksToWithdraw`, `unverifiedSecondsToWithdraw` over `tickSeconds`, `lastConfirmed`, `relay.setMode` |
 | `h.failing`, `Lost`, `LosesOn`, `RecheckOver`, `SticksRealQueryFailure`, `RechecksPerTransport`, `Partial`, `Unnoticed` | `DNSEntryPublisher.consumeProgress`, `screened` and `toConduit` (`failing`), which count nothing without a full tunnel; `DNSFailoverRoute.conduitProgress(_:)`, `DNSFailoverUDPRelay` and `DNSFailoverTCPRelay.answerFirstFromConduit` counting, `DNSFailoverRelay.recheck(_:)` over `ask` or `askTCP` |
 | `h.busy`, `h.wdOff`, `HBusy`, `HBusyEnd`, `Elapse`, `Watchdog`, `RetriesExpiry` | a request `HelperDaemon.processRequest` serves on the loop; `Sources/HelperSupport/DNSEntryExpiry.swift` (`step`, which every publisher entry point runs under, sets the deadline; `expire` keeps a refused removal due); `DNSEntryPublisher.step` retiring the publication the watchdog removed; `DNSEntryWatchdog` in `DNSEntryAdapters.swift`; `DNSEntryPublisher.checkExpiry` after every loop event |
 | `h.sockFails`, `ProbeSocketFails`, `ProbeSocketRecovers` | `DNSFailoverRelay.probeUDP` / `probeTCP` returning `.failed`, read by `confirm` as no confirmation |
-| `h.pending`, `Refusals`, `Removed`, `TracksPendingCleanup`, `KeepsRelayWhilePending` | `DNSEntryPublisher.removeKey` (`cleanupPending`, the relay put on the VPN's servers when it has any), `reconcile` retrying it, `toConduit` |
+| `h.pending`, `Refusals`, `Removed`, `TracksPendingCleanup`, `KeepsRelayWhilePending` | `DNSEntryPublisher.removeKey` (`cleanupPending`, and `turnToNetwork` as the cleanup begins and ends), `reconcile` retrying it, `toConduit` |
 | `h.stopPending`, `StopsBeforePublish`, `HDeferredStop` | `DNSEntryPublisher.endRelay` (`relayStopPending`), `removeKey` stopping the relay as the cleanup completes, `startRelay` cancelling it. `HDeferredStop` is reachable only in `ov-relay-stopped-after-publish` |
 | `HOwnerExit`, `ExitPending`, `HelperFree`, `WatchOwner`, `WithdrawsOnExit` | `HelperDaemon.followOwner` and `serveDNS` watching the owner, `run`'s `.ownerExited` calling `DNSEntryPublisher.ownerExited`; `Sources/ConduitHelper/HelperEventLoop.swift` `ordered` |
 | `HelperDown`, `HStart` | the helper killed or stopped (configd removing a dead session's key); launchd starting it with nothing published and no relay, because it keeps no file (0082, item 7) |
@@ -176,7 +175,7 @@ Reviewed through `bbaf9775` for 0.8.1, then rewritten for decision 0082. Compare
 2. configd removes a dead session's temporary key as the session's port dies, in the same step as the helper going down. A gap between the two is left out; launchd's restart throttle is longer than it.
 3. A removal of Conduit's key succeeds unless the store refuses it (`MaxRemovalRefusals`); the publisher then closes its session and tries again.
 4. The VPN's servers answer while the VPN publishes them (`VPNUsable`): its service is up and its key holds a list that is not loopback. A disconnect, a flap or a loopback-only list is as bad without Conduit, so `KeyAnswered` does not ask for an answer then.
-5. Without a full tunnel no server but Conduit is modelled, because the relay may use none. `BoundHeld` and `EventuallyWithdrawn` say how long a Conduit that does not answer can stay first.
+5. Without a full tunnel the network's own servers are one value, `NET`, and only a key that should be gone uses them. That they answer is assumed. `BoundHeld` and `EventuallyWithdrawn` say how long a Conduit that does not answer can stay first.
 6. Per-query failover is abstracted to `Answers`: a lookup the relay sends to a Conduit that refuses or is silent is answered by the VPN's servers. Its timing (1 s, a 500 ms probe) and caps (1,024 pending queries, three servers) belong to the relay tests.
 7. A healthy monitor reads on a store notification, and on the host's request after a wake, a material path change or a settled one (decision 0061); two changes between reads are one reading. `AppRead` takes a reading whenever the store differs from the last one taken. Conduit's own key notifies it only in `ov-reads-own-key`.
 8. A request is one step in the helper: it starts the relay, takes the servers, asks the forwarder once and publishes. A lost reply leaves the app unsure which tunnel the helper holds (`UNSURE`) until the next reply.

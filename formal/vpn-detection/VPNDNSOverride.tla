@@ -33,6 +33,8 @@ LO == 100
 LB == 101
 NOHELD == 102
 UNSURE == 103
+\* The servers macOS asks without a full tunnel and without the entry.
+NET == 104
 Versions == 1..MaxVersions
 NEVER == <<ABSENT, FALSE, FALSE>>
 
@@ -40,6 +42,7 @@ KeyTargetsRelay == TRUE
 PerQueryFailover == TRUE
 FiltersLoopback == TRUE
 ForgetsServersOffVPN == TRUE
+ServesLingeringKey == TRUE
 WithholdsUnnamed == TRUE
 TurnsWhenServersCome == TRUE
 NoticesOwnKey == TRUE
@@ -149,15 +152,22 @@ Once(v, F(_)) == CHOOSE y \in {F(x) : x \in {v}} : TRUE
 ToVPN(hh, rl) == IF Up(rl) /\ hh.srv # NONE THEN "vpn" ELSE rl
 ToConduit(hh, rl) == IF Up(rl) /\ ~hh.pending /\ hh.failing = {} THEN "conduit" ELSE rl
 
-\* The relay gets a full tunnel's servers, without loopback ones, and none without a full tunnel. It turns to them at
-\* once when Conduit already missed a probe or lost lookups.
+\* Without a full tunnel the relay knows no server but Conduit, except behind a key that should be gone: its lookups go to
+\* the network's own servers, as they would without it.
+DirectServers(hh) == IF hh.pending /\ ServesLingeringKey THEN NET ELSE NONE
+\* The same as a cleanup begins or ends, by the network the helper last saw.
+Redirected(hh) == IF hh.seen[2] \/ ~ForgetsServersOffVPN THEN hh ELSE [hh EXCEPT !.srv = DirectServers(hh)]
+
+\* The relay gets a full tunnel's servers, without loopback ones. It turns to them at once when Conduit already missed a
+\* probe or lost lookups, or behind a key that should be gone.
 Routed(before) == Once(before, LAMBDA p :
     LET srv == CASE svc /\ vkey \in Versions -> vkey
                  [] svc /\ vkey = LB /\ ~FiltersLoopback -> LB
                  [] ~svc /\ ~ForgetsServersOffVPN -> p.h.srv
+                 [] ~svc -> DirectServers(p.h)
                  [] OTHER -> NONE
         hh == [p.h EXCEPT !.seen = <<vkey, svc>>, !.srv = srv, !.failing = IF svc THEN @ ELSE {}]
-        missed == hh.refused > 0 \/ hh.silent > 0 \/ hh.failing # {}
+        missed == hh.pending \/ hh.refused > 0 \/ hh.silent > 0 \/ hh.failing # {}
     IN [p EXCEPT !.h = hh, !.relay = CASE srv = NONE /\ @ = "vpn" -> "conduit"
                                        [] TurnsWhenServersCome /\ missed -> ToVPN(hh, @)
                                        [] OTHER -> @])
@@ -211,11 +221,12 @@ Confirmed(before, dt) == Once(before, LAMBDA p :
 Removed(p, r) ==
     IF ~(p.h.pub \/ p.h.pending) THEN p
     ELSE IF r /\ p.okey
-         THEN [h |-> [p.h EXCEPT !.pub = FALSE, !.pending = TracksPendingCleanup],
-               relay |-> IF TracksPendingCleanup THEN ToVPN(p.h, p.relay) ELSE p.relay, okey |-> TRUE]
+         THEN LET kept == Redirected([p.h EXCEPT !.pub = FALSE, !.pending = TracksPendingCleanup])
+              IN [h |-> kept, relay |-> IF TracksPendingCleanup THEN ToVPN(kept, p.relay) ELSE p.relay, okey |-> TRUE]
          ELSE LET stops == p.h.stopPending /\ StopsBeforePublish
-              IN [h |-> [p.h EXCEPT !.pub = FALSE, !.pending = FALSE, !.stopPending = @ /\ ~stops],
-                  relay |-> IF stops THEN "off" ELSE p.relay, okey |-> FALSE]
+                  gone == Redirected([p.h EXCEPT !.pub = FALSE, !.pending = FALSE, !.stopPending = @ /\ ~stops])
+              IN [h |-> gone, okey |-> FALSE,
+                  relay |-> IF stops THEN "off" ELSE IF gone.srv = NONE /\ p.relay = "vpn" THEN "conduit" ELSE p.relay]
 
 \* Publishes, republishes or withdraws the key to match what holds. Nothing is published while a cleanup is pending.
 Reconciled(before, r) == Once(before, LAMBDA p :
@@ -593,7 +604,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK ==
     /\ vkey \in {ABSENT, LB} \cup Versions /\ svc \in BOOLEAN /\ ver \in {0} \cup Versions /\ vgate \in BOOLEAN
     /\ okey \in BOOLEAN /\ h.up \in BOOLEAN /\ h.pub \in BOOLEAN /\ h.want \in BOOLEAN /\ h.tun \in {NONE} \cup Versions
-    /\ h.srv \in {NONE, LB} \cup Versions /\ h.port \in {0, 1}
+    /\ h.srv \in {NONE, LB, NET} \cup Versions /\ h.port \in {0, 1}
     /\ h.refused \in 0..2 /\ h.silent \in 0..3 /\ h.unverified \in 0..(UnverifiedTicks + 1)
     /\ h.pending \in BOOLEAN /\ h.sockFails \in BOOLEAN /\ h.failing \subseteq Transports /\ h.stopPending \in BOOLEAN
     /\ h.busy \in BOOLEAN /\ h.wdOff \in BOOLEAN
@@ -615,9 +626,13 @@ KeyAnswered == (okey /\ h.up /\ relay # "dead" /\ HelperCurrent /\ VPNUsable /\ 
 \* A published key never outlives the bound without a confirmed answer, ticks or none.
 BoundHeld == (okey /\ h.pub) => h.unverified <= UnverifiedTicks
 
-\* Without a full tunnel the relay knows no server but Conduit, however slow Conduit is. Harm: the network answers a
-\* proxy's name while Conduit sends credentials to it.
-OffVPNOnlyConduit == (h.up /\ HelperCurrent /\ ~svc) => (h.srv = NONE /\ relay # "vpn")
+\* Without a full tunnel the relay of a key that is wanted knows no server but Conduit, however slow Conduit is. Harm: the
+\* network answers a proxy's name while Conduit sends credentials to it.
+OffVPNOnlyConduit == (h.up /\ HelperCurrent /\ ~svc /\ ~h.pending) => (h.srv = NONE /\ relay # "vpn")
+
+\* Behind a key that should be gone, the network's own servers answer. Harm: after a Stop or a crash every lookup asks a
+\* forwarder that is gone, for as long as the store refuses the removal.
+LingeringKeyServed == (okey /\ h.up /\ h.pending /\ HelperCurrent /\ ~svc /\ relay # "dead") => (h.srv = NET /\ relay = "vpn")
 
 VPNKeyUntouched == ~ghost.vwritten
 

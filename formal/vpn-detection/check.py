@@ -119,7 +119,7 @@ SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPu
           "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession", "PromptRead"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
 OVERRIDE_SAFETY = ["TypeOK", "KeyHasRelay", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
-                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "OffVPNOnlyConduit", "AsksOnlyWhileDNSOn",
+                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "OffVPNOnlyConduit", "LingeringKeyServed", "AsksOnlyWhileDNSOn",
                    "StopEndsEntry", "NamesOnlyWhileFollowing", "AsksKeepUp", "LatestSetWins"]
 OVERRIDE_LIVENESS = ["EventuallyWithdrawn", "KeyReturns"]
 TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
@@ -570,6 +570,12 @@ MUTANTS += [
         "without a read showing it gone, so a key the closed session still holds is never removed",
         [("TracksPendingCleanup == TRUE", "TracksPendingCleanup == FALSE")],
         "KeyHasRelay", bounds=OVERRIDE_REFUSED_EXIT),
+    override_mutant(
+        "ov-lingering-key-unserved",
+        "DNSEntryPublisher.turnToNetwork: give the relay no server without a full tunnel, so behind a key the store "
+        "will not remove every lookup asks a Conduit that is gone",
+        [("ServesLingeringKey == TRUE", "ServesLingeringKey == FALSE")],
+        "LingeringKeyServed", bounds=OVERRIDE_REFUSED_EXIT),
     override_mutant(
         "ov-failed-probe-keeps-key",
         "DNSEntryPublisher.confirm: a `.failed` probe keeps `probeOK` and nothing bounds the time since the "
