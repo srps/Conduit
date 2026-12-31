@@ -249,6 +249,22 @@ final class DNSEntryControllerTests: XCTestCase {
         XCTAssertEqual(controller.consecutiveFailures, 3, "each try waits longer")
     }
 
+    /// A Start takes over a Stop still in flight: the Stop's answer comes first and says nothing about the Start's ask.
+    @RuntimeActor func testAStopThatAnswersAfterANewerAskLeavesTheAskStanding() async {
+        let held = HeldEntryClient(holdsStops: true)
+        let controller = controller(held)
+        await controller.send(plain)
+        let stop = Task { @RuntimeActor in await controller.stop() }
+        while !held.isHeld { await Task.yield() }
+        let ask = Task { @RuntimeActor in await controller.send(self.plain) }
+        for _ in 0..<100 { await Task.yield() }
+        held.release()
+        _ = await stop.value
+        await ask.value
+        XCTAssertTrue(controller.state.isPublished)
+        XCTAssertEqual(controller.asked, plain, "so the next switch-off asks the helper to end it")
+    }
+
     /// The answer to an ask that a Stop overtook must not read as a published entry.
     @RuntimeActor func testAnAnswerThatArrivesAfterAStopChangesNothing() async {
         let held = HeldEntryClient()
@@ -289,16 +305,24 @@ final class DNSEntryControllerTests: XCTestCase {
 private final class HeldEntryClient: PrivilegeClient, @unchecked Sendable {
     private let gate = DispatchSemaphore(value: 0)
     private let held = NIOLockedValueBox(false)
+    private let holdsStops: Bool
+
+    /// Holds each ask, or only each stop.
+    init(holdsStops: Bool = false) { self.holdsStops = holdsStops }
 
     var isHeld: Bool { held.withLockedValue { $0 } }
     func release() { gate.signal() }
 
-    func execute(_ operation: PrivilegedOperation, values: [String]) throws {}
+    func execute(_ operation: PrivilegedOperation, values: [String]) throws { if holdsStops { hold() } }
     func dnsRelayStatus() throws -> DNSRelayStatus? { nil }
     func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        if !holdsStops { hold() }
+        return .published
+    }
+
+    private func hold() {
         held.withLockedValue { $0 = true }
         _ = gate.wait(timeout: .now() + 10)
-        return .published
     }
 }
 

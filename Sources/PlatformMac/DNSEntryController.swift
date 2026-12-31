@@ -182,8 +182,10 @@ package final class DNSEntryController {
         switch result {
         case .success:
             consecutiveFailures = 0
-            asked = nil
-            heldTunnel = .nothing
+            if issued == sequence { // A later ask is already out, and what the helper then holds is its.
+                asked = nil
+                heldTunnel = .nothing
+            }
             return true
         case .failure(let error):
             consecutiveFailures += 1
