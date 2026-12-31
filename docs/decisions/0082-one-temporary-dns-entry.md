@@ -1,19 +1,17 @@
 # 0082: One temporary DNS entry instead of changed network settings
 
 - Date: 2026-12-31
-- Decision: proposed
+- Decision: accepted (owner, 2026-12-31, #592)
 - Implementation: planned
 - Validation: none
-- Supersedes: none
+- Supersedes: 0077
 - Superseded by: none
-
-If the owner accepts this, it supersedes [0077](0077-dns-keeps-answering-after-a-crash.md), and both records get their links then.
 
 ## Context
 
 With **Manage system DNS** on, Conduit writes `127.0.0.1` over the DNS servers of every network service. It keeps the earlier servers in its journal and writes them back on Stop, on Quit and at the next launch. Most of the DNS repair work follows from that write:
 
-- After a crash, the Mac's DNS points at a relay with nothing behind it ([0041](0041-dns-recovery-from-helper-relay-witness.md), 0077).
+- After a crash, the Mac's DNS points at a relay with nothing behind it ([0041](0041-dns-recovery-from-helper-relay-witness.md), [0077](0077-dns-keeps-answering-after-a-crash.md)).
 - A failed restore leaves a service on `127.0.0.1`. [0053](0053-keep-dns-serving-while-a-service-uses-it.md) keeps DNS serving then, and calls itself the safety fix until DNS ownership is redesigned.
 - Each network location has its own settings to write and restore.
 - Servers set by hand are gone from the settings, so 0077 has to copy them to the helper. Its implementation ([#591](https://github.com/srps/Conduit/pull/591)) keeps at most four and cannot follow every move after a crash.
@@ -60,7 +58,7 @@ The timing runs count a lookup as ended when it returned. They do not tell "no s
 9. **Existing installs are put back once.** When Conduit starts DNS and its journal still holds DNS servers it replaced, it publishes the entry first and then writes those servers back, for every location. A write that fails keeps its record and is tried again at the next start. Until the journal is empty, 0053's rule for a Stop still holds. A service on `127.0.0.1` with no record may be the user's own resolver, so Conduit reports it and leaves it, as today. This step stays for at least two minor releases after the one that ships it.
 10. **An older helper gets no fallback to the old way.** Conduit restores the settings, leaves the Mac's DNS alone, and says that **Manage system DNS** needs the helper update.
 
-What this replaces, once accepted:
+What this replaces:
 
 - 0077, whole. #591 closes without a merge.
 - 0041's recovery of DNS at launch, and 0053's rules for a kept Stop and for uninstalling, except for the settings of item 9.
@@ -126,4 +124,4 @@ Does not prove: anything about an installed build. The test above used a stand-i
 
 ## Open questions
 
-None. Accepting this record also accepts three choices the owner may want to change: lookups tied to an interface skip Conduit, a hung Conduit loses the entry (item 5), and an older helper leaves the Mac's DNS alone (item 10).
+None. The owner accepted three choices by name: lookups tied to an interface skip Conduit, a hung Conduit loses the entry (item 5), and with an older helper Conduit leaves the Mac's DNS alone (item 10).
