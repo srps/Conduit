@@ -4,6 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SWIFT="${SWIFT:-xcrun swift}"
 READY_BUDGET_MS="${PM_READY_BUDGET_MS:-200}"
+# A busy machine only ever adds time, so one launch within the budget shows that startup fits it. Ten CI runs took 35 to
+# 107 ms and the next took 250 ms on the same Swift code (run 52971962056). Startup work that does not fit is over the
+# budget in every launch, except work that only the first launch after a build does.
+READY_ATTEMPTS=5
 MAX_RSS_BYTES="${PM_PERF_MAX_RSS_BYTES:-209715200}"
 MAX_WALL_SECONDS="${PM_PERF_MAX_WALL_SECONDS:-20}"
 
@@ -22,17 +26,20 @@ state_dir="$(mktemp -d /tmp/pm-perf-XXXXXX)"
 trap 'rm -rf "$state_dir"' EXIT
 
 # A failing step does not stop the script here: the last step explains every failure.
-ready_status=0
-ready_output="$(
-  "$BIN_DIR/pm-proxy" \
-    --minimal \
-    --state-dir "$state_dir" \
-    --port 0 \
-    --exit-after-ready \
-    --assert-ready-under-ms "$READY_BUDGET_MS"
-)" || ready_status=$?
-
-echo "$ready_output"
+for ((attempt = 1; attempt <= READY_ATTEMPTS; attempt++)); do
+  ready_status=0
+  ready_output="$(
+    "$BIN_DIR/pm-proxy" \
+      --minimal \
+      --state-dir "$state_dir/$attempt" \
+      --port 0 \
+      --exit-after-ready \
+      --assert-ready-under-ms "$READY_BUDGET_MS"
+  )" || ready_status=$?
+  echo "$ready_output"
+  # Only a slow launch is tried again. Any other failure, such as a crash or a refused start, counts at once.
+  if ! [[ "$ready_output" =~ \"startupMilliseconds\":([0-9]+) && "${BASH_REMATCH[1]}" -gt "$READY_BUDGET_MS" ]]; then break; fi
+done
 
 perf_status=0
 perf_output="$(
@@ -64,6 +71,7 @@ PY
 echo "$perf_output"
 
 PERF_OUTPUT="$perf_output" PERF_STATUS="$perf_status" READY_STATUS="$ready_status" READY_BUDGET_MS="$READY_BUDGET_MS" \
+  READY_ATTEMPTS="$READY_ATTEMPTS" \
   MAX_RSS_BYTES="$MAX_RSS_BYTES" MAX_WALL_SECONDS="$MAX_WALL_SECONDS" python3 - <<'PY'
 import json
 import os
@@ -116,8 +124,8 @@ ready_status = int(os.environ["READY_STATUS"])
 if ready_status != 0:
     failures.append(problem(
         "ready-budget",
-        f"pm-proxy --minimal did not reach ready within {os.environ['READY_BUDGET_MS']} ms (exit {ready_status}); "
-        "its own message is above",
+        f"pm-proxy --minimal did not reach ready within {os.environ['READY_BUDGET_MS']} ms: it was slow in "
+        f"{os.environ['READY_ATTEMPTS']} launches, or failed otherwise (exit {ready_status}); its own messages are above",
         "profile startup (pm-proxy --minimal --verbose) and move the new work off the path before the ready event"))
 perf_status = int(os.environ["PERF_STATUS"])
 if perf_status == 124:
