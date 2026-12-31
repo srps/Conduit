@@ -107,7 +107,7 @@ package final class DNSFailoverRoute: @unchecked Sendable {
     private var _mode: DNSFailoverMode = .conduit
     private var _servers: [String] = []
     private var _socketEpoch: UInt64 = 0
-    private var observers: [@Sendable () -> Void] = []
+    private var observers: [@Sendable (Change) -> Void] = []
     private var _progress: [DNSFailoverTransport: DNSFailoverProgress] = [:]
     private var _lastUnanswered: [DNSFailoverTransport: [UInt8]] = [:]
 
@@ -150,26 +150,37 @@ package final class DNSFailoverRoute: @unchecked Sendable {
 
     /// `vpn` while there are no servers to turn to changes nothing.
     package func setMode(_ mode: DNSFailoverMode) {
-        let notify = lock.withLock { () -> [@Sendable () -> Void] in
+        let notify = lock.withLock { () -> [@Sendable (Change) -> Void] in
             guard mode == .conduit || !_servers.isEmpty else { return [] }
             let switched = _mode == .conduit && mode == .vpn
             _mode = mode
             return switched ? observers : []
         }
-        for observer in notify { observer() }
+        for observer in notify { observer(.toVPN) }
     }
 
     /// Loopback and unspecified addresses never become a failover target.
     package func setServers(_ servers: [String]) {
         let usable = DNSFailoverServers.usable(servers)
-        lock.withLock {
+        let notify = lock.withLock { () -> [@Sendable (Change) -> Void] in
+            let dropped = !Set(_servers).isSubset(of: usable)
             _servers = usable
             if usable.isEmpty { _mode = .conduit }
+            return dropped ? observers : []
         }
+        for observer in notify { observer(.servers(usable)) }
     }
 
-    /// Called, outside the lock, each time the mode turns from Conduit to the VPN's servers.
-    package func onSwitchToVPN(_ observer: @escaping @Sendable () -> Void) {
+    /// What ends sessions that already have a target.
+    package enum Change: Sendable {
+        /// The mode turned from Conduit to the servers.
+        case toVPN
+        /// A server left the list, which is now this.
+        case servers([String])
+    }
+
+    /// Called, outside the lock, after each `Change`.
+    package func onChange(_ observer: @escaping @Sendable (Change) -> Void) {
         lock.withLock { observers.append(observer) }
     }
 }
@@ -778,7 +789,14 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
     private final class Sessions: @unchecked Sendable {
         struct Session {
             var target: Int32 = -1
-            var toConduit = false
+            var server: String?
+
+            func ends(after change: DNSFailoverRoute.Change) -> Bool {
+                switch change {
+                case .toVPN: server == nil
+                case .servers(let left): server.map { !left.contains($0) } ?? false
+                }
+            }
         }
 
         private let lock = NSLock()
@@ -793,10 +811,11 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             }
         }
 
-        func attach(_ client: Int32, target: Int32, toConduit: Bool) -> Bool {
+        /// `server` is nil for a session to Conduit.
+        func attach(_ client: Int32, target: Int32, server: String?) -> Bool {
             lock.withLock {
                 guard !retired, sessions[client] != nil else { return false }
-                sessions[client] = Session(target: target, toConduit: toConduit)
+                sessions[client] = Session(target: target, server: server)
                 return true
             }
         }
@@ -816,9 +835,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             }
         }
 
-        func closeConduitSessions() {
+        /// The resolver's retry then takes the relay's mode and servers.
+        func close(after change: DNSFailoverRoute.Change) {
             lock.withLock {
-                for (client, session) in sessions where session.toConduit {
+                for (client, session) in sessions where session.target >= 0 && session.ends(after: change) {
                     shutdown(client, SHUT_RDWR)
                     shutdown(session.target, SHUT_RDWR)
                 }
@@ -852,8 +872,8 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         self.maximumSessions = maximumSessions
         self.serverEndpoint = serverEndpoint
         self.refusedAtCapacity = refusedAtCapacity
-        route.onSwitchToVPN { [weak self] in
-            self?.lock.withLock { self?.sessions }?.closeConduitSessions()
+        route.onChange { [weak self] change in
+            self?.lock.withLock { self?.sessions }?.close(after: change)
         }
     }
 
@@ -961,11 +981,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         }
         let isProbe = DNSWireFormat.isForwarderProbe(first)
         var target: Int32?
-        var toConduit = false
+        var server: String?
         if route.mode == .conduit || isProbe,
            let fd = FailoverSocket.stream(DNSFailoverEndpoint(host: "127.0.0.1", port: targetPort), timeoutMilliseconds: timeout) {
             target = fd
-            toConduit = true
         }
         if target == nil, isProbe {
             if let refused = DNSWireFormat.emptyRefusedResponse(originalQuery: first) { _ = FailoverSocket.writeFramed(client, refused) }
@@ -974,9 +993,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             return
         }
         if target == nil {
-            for server in route.servers.prefix(DNSFailoverUDPRelay.maximumServersPerQuery) {
-                if let fd = FailoverSocket.stream(serverEndpoint(server), timeoutMilliseconds: timeout) {
+            for candidate in route.servers.prefix(DNSFailoverUDPRelay.maximumServersPerQuery) {
+                if let fd = FailoverSocket.stream(serverEndpoint(candidate), timeoutMilliseconds: timeout) {
                     target = fd
+                    server = candidate
                     break
                 }
             }
@@ -987,7 +1007,9 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             return
         }
         defer { close(target) }
-        guard sessions.attach(client, target: target, toConduit: toConduit), isProbe || !(toConduit && route.mode == .vpn) else {
+        // Read after the attach: a change before it found no session to close.
+        guard sessions.attach(client, target: target, server: server),
+              isProbe || server.map(route.servers.contains) ?? (route.mode == .conduit) else {
             sessions.leave(client)
             return
         }
@@ -997,7 +1019,7 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             sessions.leave(client)
             return
         }
-        if toConduit, !isProbe {
+        if server == nil, !isProbe {
             relayCounted(first, client: client, target: target)
         } else {
             TCPRelay.relayBidirectional(fd1: client, fd2: target)

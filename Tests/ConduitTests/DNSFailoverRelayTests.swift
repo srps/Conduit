@@ -907,10 +907,13 @@ final class DNSFailoverRelayTests: XCTestCase {
         defer { close(fd) }
         XCTAssertEqual(try exchange(fd), conduitIP)
         relay.setMode(.vpn)
+        XCTAssertTrue(endsWithinASecond(fd), "closed, so the resolver's retry reaches the VPN")
+    }
+
+    private func endsWithinASecond(_ fd: Int32) -> Bool {
         var byte: UInt8 = 0
         var readiness = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        XCTAssertEqual(poll(&readiness, 1, 1_000), 1, "the session is closed, so the resolver's retry reaches the VPN")
-        XCTAssertLessThanOrEqual(read(fd, &byte, 1), 0)
+        return poll(&readiness, 1, 1_000) == 1 && read(fd, &byte, 1) <= 0
     }
 
     /// Each start meets a taken TCP port about once in 80, so 400 of them fail without a second try.
@@ -935,6 +938,22 @@ final class DNSFailoverRelayTests: XCTestCase {
             defer { relay.stop() }
             XCTAssertEqual(relay.start(targetPort: 9), [], "start \(attempt)")
         }
+    }
+
+    /// A VPN that disconnects takes its servers along; a session it left open would keep asking one that is gone.
+    func testASessionToAServerThatLeftIsClosedAndTheOthersStay() throws {
+        let conduit = try standIn(conduitIP, tcp: true)
+        let vpn = try standIn(vpnIP, tcp: true)
+        let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
+        relay.setMode(.vpn)
+        let fd = try connectTCP(relay)
+        defer { close(fd) }
+        XCTAssertEqual(try exchange(fd), vpnIP)
+        relay.setFailoverServers(["192.0.2.53", "192.0.2.54"])
+        XCTAssertEqual(try exchange(fd), vpnIP, "its server is still in use")
+        relay.setFailoverServers([])
+        XCTAssertTrue(endsWithinASecond(fd), "closed, so the resolver's retry reaches Conduit")
+        XCTAssertEqual(try askTCP(relay), conduitIP)
     }
 
     private func connectTCP(_ relay: DNSFailoverRelay) throws -> Int32 {
