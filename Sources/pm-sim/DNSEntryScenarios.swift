@@ -9,7 +9,7 @@ import NIOPosix
 import PlatformMac
 import ProxyKernel
 
-enum VPNDNSOverrideScenarios {
+enum DNSEntryScenarios {
     private static let corpIP = "198.51.100.10"
     private static let publicIP = "203.0.113.7"
     private static let vpnAnswerIP = "198.51.100.20"
@@ -17,39 +17,107 @@ enum VPNDNSOverrideScenarios {
     private static let publicName = "www.example.com"
     private static let service = "com.cisco.anyconnect"
     private static let tunnelServers = ["192.0.2.53"]
-    private static let overrideEvents: Set<String> = [
-        "dns.vpn_override_armed", "dns.vpn_override_disarmed", "dns.vpn_override_published",
-        "dns.vpn_override_withdrawn", "dns.vpn_override_failed", "dns.vpn_override_not_first",
-        "dns.vpn_override_order_unreadable",
+    private static let entryEvents: Set<String> = [
+        "dns.entry_published", "dns.entry_withheld", "dns.entry_withdrawn", "dns.entry_failed", "dns.entry_not_first",
+        "dns.entry_order_unreadable",
     ]
+
+    /// 0082 without a VPN: one DNS Start publishes the entry, a Stop ends it, and no DNS server is written anywhere.
+    @RuntimeActor
+    static func withoutVPN() async throws -> ScenarioResult {
+        try await run(name: "dns-entry-without-vpn") { stage, check in
+            check("the DNS Start returns with the entry published", stage.ownKey == DNSEntryPublisher.ownKey)
+            check("the relay serves the forwarder", stage.machine.dnsRelay.target == stage.host.status().bindings.dnsPort)
+            check("with no VPN the relay knows no other server", stage.machine.fakeRelay?.servers == [])
+            check("no error is shown", stage.host.snapshot()?.dnsError == nil)
+            check("Conduit answers", try await stage.resolve(publicName) == publicIP)
+            stage.machine.resolverOrderIgnoresOwnKey = true
+            stage.vpn.emit(.unknown)
+            check("an order that puts another resolver first is reported and shown", try await stage.until {
+                stage.events.contains { $0.event == "dns.entry_not_first" } && stage.host.snapshot()?.dnsError != nil
+            })
+            stage.machine.resolverOrderIgnoresOwnKey = false
+            stage.vpn.emit(.disconnected(reason: .userInitiated))
+            check("and no longer once the entry is first", try await stage.until { stage.host.snapshot()?.dnsError == nil })
+            await stage.host.stopRuntime()
+            check("a Stop ends the entry and the relay", stage.ownKey == nil && !stage.machine.dnsRelayRunning)
+            check("no DNS server was written into the network settings",
+                  stage.machine.privilege.commands.allSatisfy { $0.0 == .stopDNSRelay })
+        } verify: { events, check in
+            check("the entry is published once and withdrawn once, by the Stop",
+                  names(events).filter { $0.hasPrefix("dns.entry_published") || $0.hasPrefix("dns.entry_withdrawn") }
+                      == ["dns.entry_published service=none", "dns.entry_withdrawn reason=stop"])
+        }
+    }
+
+    /// An older helper knows nothing of the entry: the Mac's DNS is left alone, the reason is shown, and the update is picked up.
+    @RuntimeActor
+    static func olderHelper() async throws -> ScenarioResult {
+        try await run(name: "dns-entry-older-helper", prepare: { $0.privilege.dnsEntryReply = .helperOutdated }, relayRuns: false) { stage, check in
+            check("no entry and no relay", stage.ownKey == nil && !stage.machine.dnsRelayRunning)
+            check("nothing is written into the network settings", stage.machine.privilege.commands.isEmpty)
+            check("DNS shows that the helper needs the update",
+                  stage.host.snapshot()?.dnsError?.contains("needs a newer helper") == true)
+            check("the forwarder still answers whoever asks it", try await stage.resolve(publicName) == publicIP)
+            stage.machine.privilege.dnsEntryReply = .published
+            stage.vpn.emit(.unknown)
+            check("after the update the entry is published", try await stage.until {
+                stage.ownKey != nil && stage.host.snapshot()?.dnsError == nil
+            })
+        } verify: { events, check in
+            check("one event names the older helper", names(events).filter { $0.hasPrefix("dns.entry_withheld") }
+                == ["dns.entry_withheld reason=helper_outdated"])
+        }
+    }
+
+    /// No helper at all, and one whose path another program holds: neither takes the Mac's DNS, and each says what to do.
+    @RuntimeActor
+    static func noEntryPossible() async throws -> ScenarioResult {
+        try await run(name: "dns-entry-not-possible", prepare: { $0.privilege.dnsEntryReply = .helperMissing }, relayRuns: false) { stage, check in
+            check("without a helper there is no entry and no relay", stage.ownKey == nil && !stage.machine.dnsRelayRunning)
+            check("DNS shows that it needs the helper", stage.host.snapshot()?.dnsError?.contains("needs the helper") == true)
+            check("the forwarder still answers whoever asks it", try await stage.resolve(publicName) == publicIP)
+
+            let foreign: [String: DNSEntryValue] = ["ServerAddresses": .strings(["127.0.0.2"])]
+            stage.machine.dnsEntryStore.placeForeignKey(foreign)
+            stage.machine.privilege.dnsEntryReply = .published
+            stage.vpn.emit(.unknown)
+            check("another program's key is reported", try await stage.until {
+                stage.host.snapshot()?.dnsError?.contains("another program holds") == true
+            })
+            check("and left alone", stage.ownKey == foreign)
+            await stage.host.stopRuntime()
+            check("by a Stop too", stage.ownKey == foreign)
+            stage.machine.dnsEntryStore.configdRestart()
+        } verify: { events, check in
+            check("each cause is told once", names(events).filter { $0.hasPrefix("dns.entry_withheld") }
+                == ["dns.entry_withheld reason=helper_missing", "dns.entry_withheld reason=publish_collision service=none"])
+        }
+    }
 
     @RuntimeActor
     static func publishes() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-publishes") { stage, check in
             try await stage.connect()
             check("the helper publishes its own key once the set is live", try await stage.until { stage.ownKey != nil })
-            check("the key names the relay's port as a domainless supplemental resolver",
-                  stage.ownKey == DNSEntryPublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort))
-            check("the VPN's key keeps its servers", stage.machine.vpnDNSStore.serverAddresses(service) == tunnelServers)
+            check("the key is a domainless supplemental resolver", stage.ownKey == DNSEntryPublisher.ownKey)
+            check("the VPN's key keeps its servers", stage.machine.dnsEntryStore.serverAddresses(service) == tunnelServers)
             stage.publish()
             try await stage.pass()
             check("with the own key in the store, the tunnel's server still answers internal names",
                   try await stage.resolve(internalName) == corpIP)
-            check("one arm, with the servers the client published",
-                  stage.arms == [.arm(service: service, servers: tunnelServers)])
+            check("the tunnel is named once, with the servers the client published", stage.tunnelAsks == [nil, tunnelServers])
         } verify: { events, check in
             let lines = names(events)
             let set = lines.firstIndex { $0.hasPrefix("dns.split_table_changed detected_domains=1") }
-            let armed = lines.firstIndex { $0 == "dns.vpn_override_armed service=\(service) servers=1" }
-            let published = lines.firstIndex { $0 == "dns.vpn_override_published service=\(service)" }
-            check("the set is in use before the arm, and the arm before the key",
-                  set != nil && armed != nil && published != nil && set! < armed! && armed! < published!)
+            let published = lines.firstIndex { $0 == "dns.entry_published service=\(service)" }
+            check("the set is in use before the entry comes before the VPN's servers", set != nil && published != nil && set! < published!)
             check("the parser ignored the own key: the set never changed",
                   events.filter { $0.event == "dns.split_detected" }.compactMap(\.detail)
                       == ["interface=utun6 domains=corp.example servers=1 outcome=applied",
                           "interface=utun6 domains=corp.example servers=1 outcome=cleared"])
-            check("resolver #1 is the helper's", !lines.contains { $0.hasPrefix("dns.vpn_override_not_first") || $0.hasPrefix("dns.vpn_override_order_unreadable") })
-            check("nothing failed", !lines.contains { $0.hasPrefix("dns.vpn_override_failed") })
+            check("resolver #1 is the helper's", !lines.contains { $0.hasPrefix("dns.entry_not_first") || $0.hasPrefix("dns.entry_order_unreadable") })
+            check("nothing failed", !lines.contains { $0.hasPrefix("dns.entry_failed") })
         }
     }
 
@@ -57,32 +125,29 @@ enum VPNDNSOverrideScenarios {
     static func disconnect() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-disconnect") { stage, check in
             try await stage.connect()
-            check("the key lands", try await stage.until { stage.ownKey != nil })
-            stage.publish()
+            check("the app has seen the key under the VPN", try await stage.landed())
 
-            check("the app has seen it", try await stage.landed())
-            stage.machine.vpnDNSStore.clientRemove(service)
-            check("a removed VPN key withdraws the own key at once", stage.ownKey == nil)
+            stage.machine.dnsEntryStore.clientRemove(service)
+            check("the key stays when the VPN goes", stage.ownKey != nil)
+            check("and the relay forgets the VPN's servers", stage.machine.fakeRelay?.servers == [])
             stage.publish()
-            check("the reading without the tunnel disarms", try await stage.disarmed(1))
+            check("the reading without the tunnel stops naming it", try await stage.until { stage.tunnelAsks == [nil, tunnelServers, nil] })
             try await stage.report(.disconnected(reason: .userInitiated), live: [])
             try await stage.pass()
-            check("the disconnect has nothing left to disarm", stage.disarms == 1)
+            check("the key is still there", stage.ownKey != nil)
 
             try await stage.connect()
-            check("a reconnect publishes again", try await stage.landed(2))
+            check("a reconnect publishes under the VPN again", try await stage.landed(2))
             stage.publish()
             try await stage.report(.disconnected(reason: .networkLost), live: [])
-            check("the gate turning off disarms and withdraws", try await stage.disarmed(2) && stage.ownKey == nil)
+            check("the gate turning off gives the VPN's own DNS its place back", try await stage.until { stage.ownKey == nil })
+            try await stage.pass()
         } verify: { events, check in
             let lines = names(events)
-            check("the removed key disarms as not_in_use, the gate as gate",
-                  lines.filter { $0.hasPrefix("dns.vpn_override_disarmed") }
-                      == ["dns.vpn_override_disarmed reason=not_in_use", "dns.vpn_override_disarmed reason=gate"])
-            check("resolver #1 was the helper's while the app read it", !lines.contains { $0.hasPrefix("dns.vpn_override_not_first") || $0.hasPrefix("dns.vpn_override_order_unreadable") })
-            let gate = lines.lastIndex { $0 == "dns.vpn_override_disarmed reason=gate" }
+            check("resolver #1 was the helper's while the app read it", !lines.contains { $0.hasPrefix("dns.entry_not_first") || $0.hasPrefix("dns.entry_order_unreadable") })
+            let gate = lines.lastIndex { $0.hasPrefix("dns.entry_withdrawn reason=vpn_changed") }
             let dropped = lines.lastIndex { $0.hasPrefix("dns.split_table_changed detected_domains=0") && $0.hasSuffix("reason=vpn_disconnected") }
-            check("the gate's disarm lands before the set drops", gate != nil && dropped != nil && gate! < dropped!)
+            check("the key goes before the set drops", gate != nil && dropped != nil && gate! < dropped!)
         }
     }
 
@@ -90,50 +155,48 @@ enum VPNDNSOverrideScenarios {
     static func stop() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-stop") { stage, check in
             try await stage.connect()
-            check("the key lands", try await stage.until { stage.ownKey != nil })
-            stage.publish()
+            check("the key lands", try await stage.landed())
 
             try await stage.setManageSystemDNS(false)
             check("turning Manage system DNS off withdraws the key and stops the relay",
                   try await stage.until { stage.ownKey == nil && !stage.machine.dnsRelayRunning })
-            check("the disarm comes before the relay stops", stage.disarmThenRelayStop(since: 0))
             stage.publish()
+            try await stage.pass()
+            check("and nothing asks for it again", stage.ownKey == nil)
 
             try await stage.setManageSystemDNS(true)
-            check("turning it back on publishes again after the relay starts",
-                  try await stage.until { stage.ownKey != nil && stage.machine.dnsRelayRunning })
+            check("turning it back on publishes again", try await stage.until { stage.ownKey != nil && stage.machine.dnsRelayRunning })
             stage.publish()
-            let mark = stage.machine.vpnDNSOverrideOutcomes.count
             await stage.host.stopRuntime()
-            check("a Stop withdraws the key", try await stage.until { stage.ownKey == nil })
-            check("the Stop's disarm comes before the relay stops", stage.disarmThenRelayStop(since: mark))
+            check("a Stop withdraws the key and stops the relay", stage.ownKey == nil && !stage.machine.dnsRelayRunning)
         } verify: { events, check in
-            // A pass beside an explicit disarm may report the same reason again.
-            let disarms = names(events).filter { $0.hasPrefix("dns.vpn_override_disarmed") }
-                .reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
-            check("the toggle disarms first as manage_off, the Stop as stop",
-                  Array(disarms.prefix(2)) == ["dns.vpn_override_disarmed reason=manage_off", "dns.vpn_override_disarmed reason=stop"])
+            check("each withdrawal is the stop's", names(events).filter { $0.hasPrefix("dns.entry_withdrawn reason=stop") }.count == 2)
+            check("nothing failed", !names(events).contains { $0.hasPrefix("dns.entry_failed") })
         }
     }
 
     @RuntimeActor
     static func tcpBindFails() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-tcp-bind-fails", prepare: { $0.dnsTCPRelayBindFails = true }) { stage, check in
-            check("the UDP relay serves without the TCP one", stage.machine.dnsRelayRunning && !stage.machine.dnsTCPRelayRunning)
+            check("the UDP half serves without the TCP one", stage.machine.dnsRelayRunning && !stage.machine.dnsTCPRelayRunning)
             try await stage.connect()
-            check("the app arms", try await stage.until { stage.arms.count == 1 })
             try await stage.pass()
             check("the helper holds the key back while its relay has no TCP half", stage.ownKey == nil)
             check("internal names still reach the tunnel's servers", try await stage.resolve(internalName) == corpIP)
+            stage.machine.dnsTCPRelayBindFails = false
+            // One tick brings the relay's TCP half back, the next one's probe is answered.
+            stage.machine.tickHelper()
+            stage.machine.tickHelper()
+            check("the helper's own retry brings the relay and the key, with no new ask", stage.ownKey != nil)
         } verify: { events, check in
-            check("nothing was published", !names(events).contains { $0.hasPrefix("dns.vpn_override_published") })
+            check("the failure is reported once", names(events).filter { $0.hasPrefix("dns.entry_failed operation=serve") }.count == 1)
         }
     }
 
     @RuntimeActor
     static func splitTunnel() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-split-tunnel") { stage, check in
-            stage.machine.vpnDNSStore.setTunnel("split", .init(dns: [
+            stage.machine.dnsEntryStore.setTunnel("split", .init(dns: [
                 "ServerAddresses": .strings(tunnelServers),
                 "SupplementalMatchDomains": .strings(["corp.example"]),
             ], overridePrimary: false))
@@ -141,10 +204,36 @@ enum VPNDNSOverrideScenarios {
             try await stage.report(.connected, live: ["utun3"])
             check("the split tunnel's server answers its domain", try await stage.resolve(internalName) == corpIP)
             try await stage.pass()
-            check("the helper is never asked to arm", stage.arms.isEmpty)
-            check("no own key", stage.ownKey == nil)
+            check("no tunnel is named to the helper", stage.tunnelAsks == [nil])
+            check("the key stays, as without a VPN", stage.ownKey != nil)
+            check("and the relay knows no other server", stage.machine.fakeRelay?.servers == [])
         } verify: { events, check in
-            check("no override event", !events.contains { overrideEvents.contains($0.event) })
+            check("the entry never went before the Stop", names(events.filter { entryEvents.contains($0.event) })
+                == ["dns.entry_published service=none", "dns.entry_withdrawn reason=stop"])
+        }
+    }
+
+    /// A full tunnel whose client lists no server Conduit could ask keeps its own DNS, until it lists one.
+    @RuntimeActor
+    static func noUsableServer() async throws -> ScenarioResult {
+        try await run(name: "dns-entry-vpn-without-usable-server") { stage, check in
+            check("without a VPN the entry is up", stage.ownKey != nil)
+            try await stage.connect(servers: ["127.0.0.1"])
+            check("the VPN's own DNS comes first", try await stage.until { stage.ownKey == nil })
+            stage.publish()
+            try await stage.pass()
+            check("no tunnel is named to the helper", stage.tunnelAsks == [nil])
+            check("the relay knows no other server", stage.machine.fakeRelay?.servers == [])
+
+            try await stage.republishDNS()
+            check("a server it can ask brings the entry back", try await stage.landed())
+            check("internal names reach it", try await stage.resolve(internalName) == corpIP)
+        } verify: { events, check in
+            let lines = names(events.filter { entryEvents.contains($0.event) })
+            check("the withdrawal and the return are told once each", lines == [
+                "dns.entry_published service=none", "dns.entry_withdrawn reason=vpn_changed service=none",
+                "dns.entry_published service=\(service)", "dns.entry_withdrawn reason=stop",
+            ])
         }
     }
 
@@ -152,48 +241,32 @@ enum VPNDNSOverrideScenarios {
     static func flap() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-flap") { stage, check in
             try await stage.connect()
-            check("the key lands", try await stage.until { stage.ownKey != nil })
-            stage.publish()
-            try await stage.pass()
+            check("the key lands", try await stage.landed())
 
             for round in 1...5 {
                 try await stage.withdrawIPv4()
-                check("withdrawal \(round) withdraws the key at once", stage.ownKey == nil)
+                check("flap \(round): the key stays while the VPN is not primary", stage.ownKey != nil)
                 if round == 1 {
                     try await stage.report(.reasserting, live: ["utun6"])
                     try await stage.report(.connected, live: ["utun6"])
                 }
                 try await stage.republishDNS()
                 try await stage.republish(primary: false)
-                check("flap \(round): no key while the VPN's service is not primary", stage.ownKey == nil)
                 try await stage.republish(primary: true)
-                check("flap \(round): the key is back once the VPN republishes", try await stage.until { stage.ownKey != nil })
+                check("flap \(round): the key is up once the VPN republishes", try await stage.until { stage.ownKey != nil })
             }
             check("the internal name still resolves through the tunnel's server", try await stage.resolve(internalName) == corpIP)
-
-            stage.machine.resolverOrderIgnoresOwnKey = true
-            try await stage.withdrawIPv4()
-            try await stage.republish(primary: true)
-            check("a resolver order that skips the own key is reported",
-                  try await stage.until { stage.events.contains { $0.event == "dns.vpn_override_not_first" } })
         } verify: { events, check in
-            let lines = names(events)
-            check("nothing failed", !lines.contains { $0.hasPrefix("dns.vpn_override_failed") })
-            check("the order is reported once", lines.filter { $0.hasPrefix("dns.vpn_override_not_first") }
-                == ["dns.vpn_override_not_first service=\(service)"])
+            check("nothing failed", !names(events).contains { $0.hasPrefix("dns.entry_failed") })
         }
     }
 
-    /// DNS section edits while the key is published: each restarts the forwarder, a VPN report during the rebind asks for a pass
-    /// that may disarm for `relay_not_serving`, and the restart's end asks for the pass that publishes the key again (#403). Whether
-    /// that pass decides inside the rebind is up to the scheduler; `RuntimeHostDNSEntryTests` holds the rebind to make sure.
+    /// DNS section edits while the key is published: each restarts the forwarder on a port of its own, and the relay follows it (0073, #403).
     @RuntimeActor
     static func dnsEdit() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-dns-edit") { stage, check in
             try await stage.connect()
-            check("the key lands", try await stage.until { stage.ownKey != nil })
-            stage.publish()
-            try await stage.pass()
+            check("the key lands", try await stage.landed())
 
             for round in 1...5 {
                 var edited = try ProxyConfigPersistence.load(in: stage.environment)
@@ -207,20 +280,15 @@ enum VPNDNSOverrideScenarios {
                 stage.vpn.emit(.connected)
                 _ = await reload.value
                 try await stage.pass()
-                check("edit \(round): the key is published after the restart, with no health reading",
-                      stage.ownKey != nil && stage.host.status().dnsRunState == "running")
+                check("edit \(round): the key is published after the restart, and the relay serves the forwarder's port",
+                      stage.ownKey != nil && stage.host.status().dnsRunState == "running"
+                          && stage.machine.dnsRelay.target == stage.host.status().bindings.dnsPort)
             }
         } verify: { events, check in
             let lines = names(events)
             check("each edit restarted the forwarder",
                   lines.filter { $0.hasPrefix("config.dns_restart") }.count == 5)
-            // The run ends with a Stop, which disarms as `stop`.
-            let disarms = lines.filter { $0.hasPrefix("dns.vpn_override_disarmed") && $0 != "dns.vpn_override_disarmed reason=stop" }
-            check("before the Stop, a disarm comes only from a pass during a rebind",
-                  disarms.allSatisfy { $0 == "dns.vpn_override_disarmed reason=relay_not_serving" })
-            check("every disarm is followed by an arm",
-                  lines.filter { $0.hasPrefix("dns.vpn_override_armed") }.count == disarms.count + 1)
-            check("nothing failed", !lines.contains { $0.hasPrefix("dns.vpn_override_failed") })
+            check("nothing failed", !lines.contains { $0.hasPrefix("dns.entry_failed") })
         }
     }
 
@@ -228,19 +296,21 @@ enum VPNDNSOverrideScenarios {
     static func ownKeyHelperDies() async throws -> ScenarioResult {
         try await run(name: "dns-own-key-helper-dies") { stage, check in
             try await stage.connect()
-            check("the key lands", try await stage.until { stage.ownKey != nil })
-            stage.publish()
-            try await stage.pass()
+            check("the key lands", try await stage.landed())
 
-            stage.machine.killVPNDNSOverrideHelper()
+            stage.machine.killHelper()
             check("configd removes the dead session's key", stage.ownKey == nil)
-            check("the app restarts the relay, re-arms the fresh helper and the key returns",
-                  try await stage.until(seconds: 60) { stage.ownKey != nil && stage.arms.count == 2 })
-            check("lookups resolve again", try await stage.resolve(internalName) == corpIP)
+            stage.publish()
+            check("the app sees it go and reports the helper it cannot reach",
+                  try await stage.until { stage.events.contains { $0.event == "dns.entry_failed" } })
+            let began = ContinuousClock.now
+            stage.machine.startHelper()
+            check("the app asks the fresh helper and the key returns", try await stage.until { stage.ownKey != nil })
+            check("without waiting for the 30 s check", ContinuousClock.now - began < .seconds(8))
+            check("lookups resolve", try await stage.resolve(internalName) == corpIP)
+            check("no error is left", try await stage.until { stage.host.snapshot()?.dnsError == nil })
         } verify: { events, check in
-            let lines = names(events)
-            check("the app saw the key go with the helper", lines.contains("dns.vpn_override_withdrawn reason=helper_stopping"))
-            check("and published again", lines.filter { $0.hasPrefix("dns.vpn_override_published") }.count == 2)
+            check("and published again", names(events).filter { $0 == "dns.entry_published service=\(service)" }.count == 2)
         }
     }
 
@@ -251,15 +321,15 @@ enum VPNDNSOverrideScenarios {
             check("the key lands", try await stage.until { stage.ownKey != nil })
             stage.publish()
             try await stage.pass()
-            let arms = stage.arms.count
+            let asks = stage.machine.privilege.dnsEntryRequests.count
+            let before = publishes(stage.machine)
 
-            stage.machine.vpnDNSStore.configdRestart()
+            stage.machine.dnsEntryStore.configdRestart()
             check("the helper republishes the key a configd restart dropped", stage.ownKey != nil)
-            check("on its own, with no new arm", stage.arms.count == arms)
-            let published = stage.machine.vpnDNSOverrideOutcomes.filter { if case .published = $0 { true } else { false } }
-            check("two publishes, one store call each", published.count == 2)
+            check("on its own, with no new ask", stage.machine.privilege.dnsEntryRequests.count == asks)
+            check("once", publishes(stage.machine) == before + 1)
         } verify: { events, check in
-            check("nothing failed", !names(events).contains { $0.hasPrefix("dns.vpn_override_failed") })
+            check("nothing failed", !names(events).contains { $0.hasPrefix("dns.entry_failed") })
         }
     }
 
@@ -269,13 +339,12 @@ enum VPNDNSOverrideScenarios {
             check("Conduit answers through the relay", try await rig.lookup().answer == publicIP)
             await rig.conduit.stop()
             let gone = try await rig.lookup()
-            check("the key stays published until owner exit", rig.machine.vpnDNSStore.ownKey != nil)
+            check("the key stays published until owner exit", rig.machine.dnsEntryStore.ownKey != nil)
             check("after the forwarder stops, the relay returns the VPN's answer", gone.answer == vpnAnswerIP)
             check("at once, on the refusal", gone.seconds < 1.0)
-            rig.machine.vpnDNSOverrideOwnerExited()
-            check("the owner's exit withdraws the key", rig.machine.vpnDNSStore.ownKey == nil)
-            check("and leaves the relay on the VPN's servers", rig.relay.mode == .vpn)
-            check("a lookup still in flight to the relay is answered", try await rig.lookup().answer == vpnAnswerIP)
+            rig.machine.ownerExited()
+            check("the owner's exit withdraws the key and stops the relay",
+                  rig.machine.dnsEntryStore.ownKey == nil && rig.relay.listeningPort == nil)
         }
     }
 
@@ -289,16 +358,16 @@ enum VPNDNSOverrideScenarios {
             check("within the probe's budget", hung.seconds >= 1.0 && hung.seconds < 2.5)
             check("the relay switched to the VPN's servers", rig.relay.mode == .vpn)
             check("the next lookup goes to them at once", try await rig.lookup().seconds < 0.5)
-            rig.machine.tickVPNDNSOverride()
-            rig.machine.tickVPNDNSOverride()
-            check("two silent ticks keep the key", rig.machine.vpnDNSStore.ownKey != nil)
-            rig.machine.tickVPNDNSOverride()
-            check("the third withdraws it", rig.machine.vpnDNSStore.ownKey == nil
-                && rig.machine.vpnDNSOverrideOutcomes.contains(.withdrawn(service: service, reason: .targetSilent)))
+            rig.machine.tickHelper()
+            rig.machine.tickHelper()
+            check("two silent ticks keep the key", rig.machine.dnsEntryStore.ownKey != nil)
+            rig.machine.tickHelper()
+            check("the third withdraws it", rig.machine.dnsEntryStore.ownKey == nil
+                && rig.machine.dnsEntryOutcomes.contains(.withdrawn(service: service, reason: .targetSilent)))
             rig.conduit.silent = false
-            rig.machine.tickVPNDNSOverride()
+            rig.machine.tickHelper()
             check("an answered probe brings the key and Conduit back",
-                  rig.machine.vpnDNSStore.ownKey != nil && rig.relay.mode == .conduit)
+                  rig.machine.dnsEntryStore.ownKey != nil && rig.relay.mode == .conduit)
             check("Conduit answers again", try await rig.lookup().answer == publicIP)
         }
     }
@@ -316,23 +385,23 @@ enum VPNDNSOverrideScenarios {
             check("then the VPN answers it, on the asker's own socket", first.answer == vpnAnswerIP)
             check("the lookup Conduit lost is counted", rig.relay.conduitProgress(.udp).unanswered == 1)
             for tick in 1...2 {
-                rig.machine.tickVPNDNSOverride()
+                rig.machine.tickHelper()
                 check("tick \(tick): the answered probe does not send the lookups back to Conduit", rig.relay.mode == .vpn)
                 check("tick \(tick): they keep reaching the VPN's servers at once", try await rig.lookup().seconds < 0.5)
             }
-            check("two ticks keep the key", rig.machine.vpnDNSStore.ownKey != nil)
-            rig.machine.tickVPNDNSOverride()
-            check("the third withdraws it", rig.machine.vpnDNSStore.ownKey == nil
-                && rig.machine.vpnDNSOverrideOutcomes.contains(.withdrawn(service: service, reason: .targetSilent)))
-            rig.machine.tickVPNDNSOverride()
-            check("a probe answer alone does not bring it back", rig.machine.vpnDNSStore.ownKey == nil
-                && rig.machine.vpnDNSOverrideOutcomes.contains { outcome in
+            check("two ticks keep the key", rig.machine.dnsEntryStore.ownKey != nil)
+            rig.machine.tickHelper()
+            check("the third withdraws it", rig.machine.dnsEntryStore.ownKey == nil
+                && rig.machine.dnsEntryOutcomes.contains(.withdrawn(service: service, reason: .targetSilent)))
+            rig.machine.tickHelper()
+            check("a probe answer alone does not bring it back", rig.machine.dnsEntryStore.ownKey == nil
+                && rig.machine.dnsEntryOutcomes.contains { outcome in
                     if case .queriesUnanswered(_, .udp, 0, .silent) = outcome { true } else { false }
                 })
             rig.conduit.probeOnly = false
-            rig.machine.tickVPNDNSOverride()
+            rig.machine.tickHelper()
             check("Conduit answering the dropped question brings the key and Conduit back",
-                  rig.machine.vpnDNSStore.ownKey != nil && rig.relay.mode == .conduit)
+                  rig.machine.dnsEntryStore.ownKey != nil && rig.relay.mode == .conduit)
             check("Conduit answers again", try await rig.lookup().answer == publicIP)
         }
     }
@@ -341,30 +410,30 @@ enum VPNDNSOverrideScenarios {
     static func ownKeyCleanupPending() async throws -> ScenarioResult {
         try await rig(name: "dns-own-key-cleanup-pending") { rig, check in
             check("Conduit answers through the relay", try await rig.lookup().answer == publicIP)
-            let store = rig.machine.vpnDNSStore
+            let store = rig.machine.dnsEntryStore
             store.failsRead = true
             store.failsRemove = true
             store.closeLeavesKey = true
             try rig.machine.execute(.stopDNSRelay, values: [])
             await rig.conduit.stop()
             check("a removal nobody can confirm leaves the key pending", store.ownKey != nil
-                && rig.machine.vpnDNSOverrideOutcomes.contains { if case .cleanupPending = $0 { true } else { false } })
+                && rig.machine.dnsEntryOutcomes.contains { if case .cleanupPending = $0 { true } else { false } })
             check("the relay the key names stays up, on the VPN's servers",
                   rig.relay.listeningPort != nil && rig.relay.mode == .vpn)
             check("so lookups are still answered", try await rig.lookup().answer == vpnAnswerIP)
-            rig.machine.tickVPNDNSOverride()
+            rig.machine.tickHelper()
             check("a tick that still cannot remove it keeps both", store.ownKey != nil && rig.relay.listeningPort != nil)
             store.failsVPNRead = true
-            rig.machine.tickVPNDNSOverride()
+            rig.machine.tickHelper()
             check("a tick that cannot read the VPN's key keeps its servers",
                   rig.relay.route.servers == tunnelServers && store.ownKey != nil)
             check("so the lingering key is still answered", try await rig.lookup().answer == vpnAnswerIP)
             store.failsVPNRead = false
             store.failsRead = false
             store.failsRemove = false
-            rig.machine.tickVPNDNSOverride()
+            rig.machine.tickHelper()
             check("the next tick removes the key, and only then stops the relay", store.ownKey == nil
-                && Array(rig.machine.vpnDNSOverrideOutcomes.suffix(2)) == [
+                && Array(rig.machine.dnsEntryOutcomes.suffix(2)) == [
                     .withdrawn(service: service, reason: .relayStopped), .relayStoppedAfterCleanup(service: service),
                 ])
             check("the relay is stopped", rig.relay.listeningPort == nil)
@@ -387,13 +456,13 @@ enum VPNDNSOverrideScenarios {
         try JSONEncoder().encode(VPNDNSOverrideLegacyRecord(serviceID: service, originals: tunnelServers))
             .write(to: URL(fileURLWithPath: file.path))
         let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
-        let store = machine.vpnDNSStore
+        let store = machine.dnsEntryStore
         store.connectFullTunnel(service, servers: ["127.0.0.1"])
 
         let started = VPNDNSOverrideLegacyCheck.check(file: file) { _ in }
         check("the start reports the record and names the reconnect", started == .awaitingRecovery(service: service)
             && started.logLine.contains("Reconnect the VPN"))
-        machine.tickVPNDNSOverride()
+        machine.tickHelper()
         store.configdRestart()
         check("no start, tick or store change touches the VPN's key", store.serverAddresses(service) == ["127.0.0.1"])
         check("the record stays where it is", FileManager.default.fileExists(atPath: file.path))
@@ -473,14 +542,13 @@ enum VPNDNSOverrideScenarios {
             self.environment = environment
         }
 
-        var ownKey: [String: DNSEntryValue]? { machine.vpnDNSStore.ownKey }
+        var ownKey: [String: DNSEntryValue]? { machine.dnsEntryStore.ownKey }
 
-        var arms: [VPNDNSOverrideRequest] {
-            machine.privilege.vpnDNSOverrideRequests.filter { if case .arm = $0 { true } else { false } }
-        }
-
-        var disarms: Int {
-            machine.privilege.vpnDNSOverrideRequests.filter { $0 == .disarm }.count
+        /// The tunnel's servers in each ask that differed from the one before it.
+        var tunnelAsks: [[String]?] {
+            machine.privilege.dnsEntryRequests.map { $0.tunnel?.servers }.reduce(into: []) { asks, next in
+                if asks.isEmpty || asks[asks.count - 1] != next { asks.append(next) }
+            }
         }
 
         var events: [RuntimeEvent] {
@@ -489,15 +557,8 @@ enum VPNDNSOverrideScenarios {
             } ?? []
         }
 
-        func disarmThenRelayStop(since mark: Int) -> Bool {
-            let log = Array(machine.vpnDNSOverrideOutcomes.dropFirst(mark))
-            return log.contains(.withdrawn(service: service, reason: .disarmed))
-                && !log.contains(.withdrawn(service: service, reason: .relayStopped))
-                && !machine.dnsRelayRunning
-        }
-
         func connect(servers: [String] = tunnelServers) async throws {
-            machine.vpnDNSStore.connectFullTunnel(service, servers: servers, extra: ["DomainName": .string("corp.example")])
+            machine.dnsEntryStore.connectFullTunnel(service, servers: servers, extra: ["DomainName": .string("corp.example")])
             publish()
             try await report(.connected, live: ["utun6"])
         }
@@ -505,10 +566,10 @@ enum VPNDNSOverrideScenarios {
         var ipv6Published: Set<String> = []
 
         func withdrawIPv4() async throws {
-            guard var tunnel = machine.vpnDNSStore.tunnel(service) else { return }
+            guard var tunnel = machine.dnsEntryStore.tunnel(service) else { return }
             tunnel.ipv4 = false
-            machine.vpnDNSStore.setTunnel(service, tunnel)
-            machine.vpnDNSStore.primary = nil
+            machine.dnsEntryStore.setTunnel(service, tunnel)
+            machine.dnsEntryStore.primaryService = nil
             ipv6Published.insert(service)
             publish()
             try await pass()
@@ -516,17 +577,17 @@ enum VPNDNSOverrideScenarios {
 
         func republishDNS() async throws {
             ipv6Published.remove(service)
-            machine.vpnDNSStore.clientRewrite(service, servers: tunnelServers)
+            machine.dnsEntryStore.clientRewrite(service, servers: tunnelServers)
             publish()
             try await pass()
         }
 
         func republish(primary: Bool) async throws {
-            guard var tunnel = machine.vpnDNSStore.tunnel(service) else { return }
+            guard var tunnel = machine.dnsEntryStore.tunnel(service) else { return }
             tunnel.ipv4 = true
             tunnel.overridePrimary = true
-            machine.vpnDNSStore.setTunnel(service, tunnel)
-            machine.vpnDNSStore.primary = primary ? service : nil
+            machine.dnsEntryStore.setTunnel(service, tunnel)
+            machine.dnsEntryStore.primaryService = primary ? service : nil
             ipv6Published.insert(service)
             publish()
             try await pass()
@@ -536,7 +597,7 @@ enum VPNDNSOverrideScenarios {
         func publish() {
             var keys: [String: Any] = [:]
             for (id, interface) in [(service, "utun6"), ("split", "utun3")] {
-                guard let tunnel = machine.vpnDNSStore.tunnel(id) else { continue }
+                guard let tunnel = machine.dnsEntryStore.tunnel(id) else { continue }
                 if let dns = tunnel.dns { keys["State:/Network/Service/\(id)/DNS"] = dns.mapValues(Self.plist) }
                 if ipv6Published.contains(id) { keys["State:/Network/Service/\(id)/IPv6"] = ["InterfaceName": interface] }
                 if tunnel.ipv4 {
@@ -545,10 +606,11 @@ enum VPNDNSOverrideScenarios {
                     keys["State:/Network/Service/\(id)/IPv4"] = ipv4
                 }
             }
-            if let own = machine.vpnDNSStore.ownKey {
+            if let own = machine.dnsEntryStore.ownKey {
                 keys["State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS"] = own.mapValues(Self.plist)
             }
             pushed.emit(PushedResolverReading.parse(store: keys))
+            pushed.reportEntry(machine.dnsEntryStore.ownKey != nil)
         }
 
         private static func plist(_ value: DNSEntryValue) -> Any {
@@ -565,19 +627,11 @@ enum VPNDNSOverrideScenarios {
             await host.settleObserverDeliveries()
         }
 
-        /// The key is up and the app has confirmed its `count`th publish.
+        /// The key is up and the app has confirmed its `count`th publish under the VPN.
         func landed(_ count: Int = 1) async throws -> Bool {
             let seen = try await until {
-                ownKey != nil && events.filter { $0.event == "dns.vpn_override_published" }.count >= count
+                ownKey != nil && events.filter { $0.event == "dns.entry_published" && $0.detail == "service=\(service)" }.count >= count
             }
-            try await pass()
-            return seen
-        }
-
-        /// The helper took `count` disarms, and the pass that sent the last one has settled: the helper counts a disarm before the
-        /// app reads its reply, and a Stop that starts before then sends a disarm of its own.
-        func disarmed(_ count: Int) async throws -> Bool {
-            let seen = try await until { disarms == count }
             try await pass()
             return seen
         }
@@ -620,6 +674,10 @@ enum VPNDNSOverrideScenarios {
         }
     }
 
+    private static func publishes(_ machine: FakeMachine) -> Int {
+        machine.dnsEntryOutcomes.filter { if case .published = $0 { true } else { false } }.count
+    }
+
     private static func names(_ events: [RuntimeEvent]) -> [String] {
         events.map { "\($0.event) \($0.detail ?? "")" }
     }
@@ -628,6 +686,7 @@ enum VPNDNSOverrideScenarios {
     private static func run(
         name: String,
         prepare: (FakeMachine) -> Void = { _ in },
+        relayRuns: Bool = true,
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void,
         verify: ([RuntimeEvent], (String, Bool) -> Void) -> Void
     ) async throws -> ScenarioResult {
@@ -718,7 +777,7 @@ enum VPNDNSOverrideScenarios {
                 limits: try SplitDNSFollowsVPNScenarios.controlLimits(),
                 clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
             )
-            check("the helper's relay runs once DNS is managed", machine.dnsRelayRunning)
+            if relayRuns { check("the helper's relay runs once DNS is managed", machine.dnsRelayRunning) }
             let stage = Stage(
                 host: host, control: clients.control, machine: machine, vpn: vpn, pushed: pushed, corp: corp,
                 environment: environment
@@ -733,17 +792,17 @@ enum VPNDNSOverrideScenarios {
         let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
         let flush = await host.flushEvents()
         check("the host settles and flushes", settled == .settled && flush.allConfirmed)
-        check("no own key is left after the Stop", machine.vpnDNSStore.ownKey == nil)
+        check("no own key is left after the Stop", machine.dnsEntryStore.ownKey == nil)
         do {
             let events = try String(contentsOf: environment.eventsFile, encoding: .utf8).split(separator: "\n").map {
                 try CanonicalJSON.decoder().decode(RuntimeEvent.self, from: Data($0.utf8))
             }
             verify(events, check)
-            check("no override event names a server address", !events.contains {
-                overrideEvents.contains($0.event) && ($0.detail ?? "").contains("192.0.2.")
+            check("no entry event names a server address", !events.contains {
+                entryEvents.contains($0.event) && ($0.detail ?? "").contains("192.0.2.")
             })
             if assertions.contains(where: { !$0.passed }) {
-                notes.append("override events: \(names(events.filter { overrideEvents.contains($0.event) }))")
+                notes.append("entry events: \(names(events.filter { entryEvents.contains($0.event) }))")
             }
         } catch {
             notes.append("events unreadable: \(error)")
@@ -756,7 +815,7 @@ enum VPNDNSOverrideScenarios {
         } else {
             notes.append("shutdown not confirmed: scratch kept at \(scratch.path)")
         }
-        notes.append("helper override calls: \(machine.privilege.vpnDNSOverrideRequests.count); publisher outcomes: \(machine.vpnDNSOverrideOutcomes.count)")
+        notes.append("helper asks: \(machine.privilege.dnsEntryRequests.count); publisher outcomes: \(machine.dnsEntryOutcomes.count)")
         return result(name: name, began: began, assertions: assertions, notes: notes)
     }
 
@@ -814,19 +873,17 @@ enum VPNDNSOverrideScenarios {
             DNSFailoverEndpoint(host: "127.0.0.1", port: vpnPort)
         })
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(name)-\(UUID().uuidString)", isDirectory: true)
-        let machine = FakeMachine(resolverDirectory: scratch, failoverRelay: relay)
+        let machine = FakeMachine(resolverDirectory: scratch, dnsRelay: relay)
         defer {
             relay.stop()
             do { try FileManager.default.removeItem(at: scratch) } catch { fputs("scratch kept at \(scratch.path)\n", stderr) }
         }
 
         do {
-            machine.vpnDNSStore.connectFullTunnel(service, servers: tunnelServers)
-            try machine.execute(.startDNSRelay, values: ["\(conduit.port)"])
+            machine.dnsEntryStore.connectFullTunnel(service, servers: tunnelServers)
+            let reply = try machine.serveDNS(port: conduit.port, tunnel: DNSEntryTunnel(service: service, servers: tunnelServers))
             check("both halves of the relay listen", relay.listeningPort != nil)
-            _ = try machine.vpnDNSOverride(.arm(service: service, servers: tunnelServers))
-            check("the key is published, naming the relay's port",
-                  relay.listeningPort.map { machine.vpnDNSStore.ownKey == DNSEntryPublisher.ownKey(port: $0) } ?? false)
+            check("the key is published", reply == .published && machine.dnsEntryStore.ownKey == DNSEntryPublisher.ownKey)
             try await body(Rig(machine: machine, relay: relay, conduit: conduit, vpnServer: vpnServer), check)
         } catch {
             notes.append("failed: \(error)")

@@ -17,6 +17,8 @@ final class DaemonMac {
     let machine: FakeMachine
     let locations: FakeNetworkLocationStore
     let gate = CommandGate()
+    /// What a launch hears from port 53 when it asks whether another resolver runs there.
+    var dnsProbe = FakeDNSProbe()
     private let scratch: URL
     private var session: StateRootSession?
     private let releaseFailures = NIOLockedValueBox(0)
@@ -59,13 +61,13 @@ final class DaemonMac {
 
     private var home: URL { scratch.appendingPathComponent("home", isDirectory: true) }
 
-    var hasOwnDNS: Bool { dnsServers == Self.ownServers && !machine.dnsRelayRunning }
-    var hasConduitDNS: Bool { dnsServers == .list(["127.0.0.1"]) && machine.dnsRelayRunning }
+    var hasOwnDNS: Bool { dnsServers == Self.ownServers && machine.dnsEntryStore.ownKey == nil && !machine.dnsRelayRunning }
+    var hasConduitDNS: Bool { machine.dnsEntryStore.ownKey != nil && machine.dnsRelayRunning }
     private var dnsServers: NetworkSettingValue? { (try? locations.snapshot())?.services[0].dns["ServerAddresses"] }
 
     func launch() async throws -> RuntimeHost {
         guard let session else { throw ScenarioExecutionError(message: "this Mac's scenario has ended") }
-        let machine = machine, locations = locations, gate = gate, vpn = FakeVPNStatusObserver()
+        let machine = machine, locations = locations, gate = gate, dnsProbe = dnsProbe, vpn = FakeVPNStatusObserver()
         return try await RuntimeHost.open(
             stateSession: session, logger: DiscardingLogSink(), startupAllowsMissing: false,
             startedAt: Date(timeIntervalSince1970: 1_700_000_000), terminalExit: {},
@@ -74,7 +76,7 @@ final class DaemonMac {
                 credentials: InMemorySecretStore(), kerberosTicketRecovery: FakeKerberosTicketRecovery(), gss: .injected { NoGSS() },
                 pacEvaluator: FakePacEvaluator(), connectivityProbe: .injected(SimulatedUpstreams.unreachable),
                 portHolderProbe: FakeListenerPortHolderProbe(), loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
-                commandRunner: { gate.pass(); return try machine.run($0, $1) }, dnsProbe: FakeDNSProbe().liveness(onPort:), relayRecheckPause: { _ in },
+                commandRunner: { gate.pass(); return try machine.run($0, $1) }, dnsProbe: dnsProbe.liveness(onPort:), relayRecheckPause: { _ in },
                 networkPath: FakeNetworkPathObserver(), networkLocation: FakeNetworkLocationObserver(),
                 networkLocationStoreFactory: { _ in locations }, vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(), managedPreferences: FakeManagedPreferences(),
@@ -82,6 +84,12 @@ final class DaemonMac {
                 homeDirectory: home, resolverDirectory: machine.resolverDirectory.path, stateFiles: StateFileAccess.operatingSystem()
             )
         )
+    }
+
+    /// Leaves the Mac as a version before 0082 did while DNS ran: 127.0.0.1 in the network settings, the servers it replaced in the journal.
+    func replaceDNSAsBefore0082() throws {
+        try LocationSettingsRecovery(store: locations, journal: PlatformStateJournal(fileURL: environment.platformStateFile), emit: { _ in })
+            .apply(kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])], config: ProxyConfig())
     }
 
     /// Changes the settings file, as a person's editor does.

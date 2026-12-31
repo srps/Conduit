@@ -8,8 +8,13 @@ enum LaunchRecoveryScenarios {
     private struct Failure: Error, CustomStringConvertible { let description: String }
 
     private final class RelayHelper: PrivilegeClient, @unchecked Sendable {
-        let relay = UDPRelay()
+        let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 8)
         let recording = RecordingPrivilegeClient()
+
+        func start(targetPort: Int) throws {
+            let failures = relay.start(targetPort: targetPort)
+            guard failures.isEmpty else { throw Failure(description: failures.joined(separator: "; ")) }
+        }
 
         func dnsRelayStatus() throws -> DNSRelayStatus? { try relay.status() }
 
@@ -96,7 +101,7 @@ enum LaunchRecoveryScenarios {
 
         let real = RelayHelper()
         defer { real.relay.stop() }
-        try real.relay.start(listenPort: 0, targetPort: try closedPort())
+        try real.start(targetPort: closedPort())
         let realLaunch = launch(store: store, journal: journal, helper: real, dns: FakeDNSProbe(timingOut: [53]), proxy: FakeLoopbackPortProbe())
         let realRestored = try dnsDecision(realLaunch) == "platform.launch_recovery_restored surface=systemDNS stale=false evidence=relay_target_refused"
             && store.snapshot().services == services && !journal.hasRecords(for: .systemDNS)
@@ -109,7 +114,7 @@ enum LaunchRecoveryScenarios {
         }
         try Data("not json".utf8).write(to: corrupt)
         store.edit { $0.services[0].dns = ["ServerAddresses": .list(["127.0.0.1"])] }
-        try real.relay.start(listenPort: 0, targetPort: try closedPort())
+        try real.start(targetPort: closedPort())
         let corruptLaunch = launch(store: store, journal: PlatformStateJournal(fileURL: corrupt), helper: real,
                                    dns: FakeDNSProbe(timingOut: [53]), proxy: FakeLoopbackPortProbe())
         let orphanStopped = try corruptLaunch.contains { $0.event == "platform.launch_recovery_failed" && $0.detail?.hasPrefix("surface=systemDNS") == true }
@@ -146,8 +151,8 @@ enum LaunchRecoveryScenarios {
         let events = RuntimeEventLog(capacity: 16)
         let recovery = LocationSettingsRecovery(store: store, journal: journal, emit: { events.append($0) })
         LaunchRecovery.recoverPlatformSurfaces(
-            systemDNS: SystemDNSManager(privilegeClient: helper, journal: journal, resolverLiveness: dns.liveness(onPort:),
-                                        relayRecheckPause: recheck, locationRecovery: recovery),
+            systemDNS: ReplacedDNSSettings(settings: recovery, privilegeClient: helper, journal: journal,
+                                           resolverLiveness: dns.liveness(onPort:), relayRecheckPause: recheck),
             systemProxy: SystemProxyManager(privilegeClient: RecordingPrivilegeClient(), journal: journal,
                                             portProbe: proxy.liveness(port:), locationRecovery: recovery),
             resolvers: nil,

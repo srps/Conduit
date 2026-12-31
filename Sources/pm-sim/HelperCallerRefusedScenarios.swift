@@ -47,22 +47,12 @@ enum HelperCallerRefusedScenarios {
         let burstAsks = stand.requests.filter { $0 == .removeDNS }.count
         let status = client.status
 
-        // System DNS on a fake machine, through the same hold: still held, so the helper is not asked.
-        let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
-        machine.describe("Wi-Fi") { $0.dnsServers = ["192.0.2.1"] }
-        let systemDNS = SystemDNSManager(
-            privilegeClient: hold,
-            journal: PlatformStateJournal(fileURL: scratch.appendingPathComponent("platform-state.json")),
-            commandRunner: { try machine.run($0, $1) },
-            resolverLiveness: { _ in .notLive },
-            relayRecheckPause: { _ in }
-        )
-        try systemDNS.saveCurrentDNS(logger: nil)
-        var applyRefused = false
+        // The DNS entry through the same hold: still held, so the helper is not asked.
+        var entryRefused = false
         do {
-            try systemDNS.apply(forwarderPort: 5354, logger: nil)
+            _ = try hold.serveDNS(port: 5354, tunnel: nil)
         } catch PrivilegeClientError.refused(.unauthorized, let message) {
-            applyRefused = message.hasPrefix(HelperCallerRefusal.messagePrefix)
+            entryRefused = message.hasPrefix(HelperCallerRefusal.messagePrefix)
         }
         let asksBeforeRecheck = stand.requests.count
 
@@ -90,8 +80,7 @@ enum HelperCallerRefusedScenarios {
                 }()),
                 .init("all fifteen commands of the burst fail as refused", refusals == 15),
                 .init("the burst asks the helper once", burstAsks == 1),
-                .init("system DNS is not pointed at the relay, and the failure is the caller refusal",
-                      applyRefused && machine.service("Wi-Fi").dnsServers == ["192.0.2.1"]),
+                .init("the ask for the DNS entry fails as the caller refusal", entryRefused),
                 .init("nothing is asked while the refusal is held", asksBeforeRecheck == 2),
                 .init("past the interval one command rechecks, and the next is held again", asksAfterRecheck == asksBeforeRecheck + 1),
                 .init("one held episode: refused answers are each reported, the hold once",

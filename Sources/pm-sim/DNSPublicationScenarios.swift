@@ -20,10 +20,9 @@ enum DNSPublicationScenarios {
     /// port staying free, and a configured port of 0 can never pass for the bound one.
     @RuntimeActor
     static func portFollowsForwarder() async throws -> ScenarioResult {
-        let probe = HeldDNSProbe()
         return try await run(
             name: "dns-port-follows-forwarder", platform: PlatformIntegrationConfig(manageDNSResolvers: true, manageSystemDNS: true),
-            probe: probe, configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
+            configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
         ) { stage, check in
             try await stage.host.startRuntime()
             let first = stage.boundPort
@@ -36,28 +35,15 @@ enum DNSPublicationScenarios {
             check("the relay follows the forwarder to its new port", stage.relayTarget == second)
             check("the intercept file follows it too", stage.file(interceptDomain) == stage.forwarderFile)
 
-            let before = stage.relayStarts
-            probe.setAlive(false)
-            check("a failed health probe restarts the relay", try await eventually { stage.relayStarts > before })
-            check("the health probe's restart keeps the relay on the bound port", stage.relayTarget == second)
-            probe.setAlive(true)
-            check("the pipeline recovers", try await eventually { probe.answeredAliveSinceChange >= 2 })
-
-            // A reading asked for before Manage system DNS went off and on again describes a relay that was stopped since.
-            probe.holdNextAsDead()
-            check("a probe is out when the switch goes off", try await eventually { probe.isHeld })
             try await stage.switchSystemDNS(on: false)
-            check("the switch off stops the relay", !stage.machine.dnsRelayRunning)
+            check("the switch off stops the relay and withdraws the entry", !stage.machine.dnsRelayRunning && stage.machine.dnsEntryStore.ownKey == nil)
             try await stage.switchSystemDNS(on: true)
-            check("the switch on starts it at the bound port", stage.machine.dnsRelayRunning && stage.relayTarget == second)
-            let settled = stage.relayStarts
-            probe.release()
-            check("probes of the new run go on", try await eventually { probe.answeredAliveSinceRelease >= 5 })
-            check("the late reading restarts nothing", stage.relayStarts == settled)
+            check("the switch on starts it at the bound port", stage.relayTarget == second && stage.machine.dnsEntryStore.ownKey != nil)
+            check("the service's own servers were never touched", stage.serviceDNS == Stage.ownServers)
 
             _ = await stage.host.stopDNS()
-            check("a DNS Stop restores the service's servers and stops the relay",
-                  stage.serviceDNS == Stage.ownServers && !stage.machine.dnsRelayRunning)
+            check("a DNS Stop withdraws the entry and stops the relay",
+                  stage.serviceDNS == Stage.ownServers && stage.machine.dnsEntryStore.ownKey == nil && !stage.machine.dnsRelayRunning)
         }
     }
 
@@ -70,7 +56,7 @@ enum DNSPublicationScenarios {
         guard let taken = holder.localAddress?.port else { throw ScenarioExecutionError(message: "the held port has no address") }
         return try await run(
             name: "dns-port-taken", platform: PlatformIntegrationConfig(manageDNSResolvers: true, manageSystemDNS: true),
-            probe: HeldDNSProbe(), configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
+            configure: { $0.dnsInterceptRules = [intercept(interceptDomain)] }
         ) { stage, check in
             try await stage.host.startRuntime()
             let first = stage.boundPort
@@ -97,7 +83,7 @@ enum DNSPublicationScenarios {
         // Loopback, but no interface has it, so the listener cannot bind.
         let address = "127.99.99.99"
         return try await run(
-            name: "dns-intercept-withdrawn", platform: PlatformIntegrationConfig(manageDNSResolvers: true), probe: HeldDNSProbe(),
+            name: "dns-intercept-withdrawn", platform: PlatformIntegrationConfig(manageDNSResolvers: true),
             configure: {
                 $0.strictMode = true
                 $0.transparentProxyIP = address
@@ -138,7 +124,7 @@ enum DNSPublicationScenarios {
     @RuntimeActor
     static func resolverOwners() async throws -> ScenarioResult {
         try await run(
-            name: "dns-resolver-owners", platform: PlatformIntegrationConfig(manageDNSResolvers: true), probe: HeldDNSProbe(),
+            name: "dns-resolver-owners", platform: PlatformIntegrationConfig(manageDNSResolvers: true),
             configure: {
                 $0.dnsEntries = [DomainDNSEntry(domain: entryDomain, servers: ["192.0.2.53"])]
                 $0.dnsInterceptRules = [intercept(interceptDomain)]
@@ -237,8 +223,7 @@ enum DNSPublicationScenarios {
         }
 
         var boundPort: Int? { host.status().bindings.dnsPort }
-        var relayStarts: Int { machine.privilege.commands(matching: .startDNSRelay).count }
-        var relayTarget: Int? { machine.privilege.commands(matching: .startDNSRelay).last?.first.flatMap { Int($0) } }
+        var relayTarget: Int? { machine.dnsRelayRunning ? machine.dnsRelay.target : nil }
         var serviceDNS: NetworkSettingValue? { try? locations.snapshot().services[0].dns["ServerAddresses"] }
         var forwarderFile: String? { boundPort.map { "nameserver 127.0.0.1\nport \($0)" } }
         func file(_ domain: String) -> String? { machine.resolverFile(for: domain) }
@@ -278,7 +263,7 @@ enum DNSPublicationScenarios {
 
     @RuntimeActor
     private static func run(
-        name: String, platform: PlatformIntegrationConfig, probe: HeldDNSProbe, configure: (inout ProxyConfig) -> Void,
+        name: String, platform: PlatformIntegrationConfig, configure: (inout ProxyConfig) -> Void,
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void
     ) async throws -> ScenarioResult {
         let began = Date()
@@ -341,7 +326,7 @@ enum DNSPublicationScenarios {
                 portHolderProbe: FakeListenerPortHolderProbe(),
                 loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
                 commandRunner: { try machine.run($0, $1) },
-                dnsProbe: probe.liveness(onPort:),
+                dnsProbe: FakeDNSProbe(answering: [53]).liveness(onPort:),
                 relayRecheckPause: { _ in },
                 networkPath: FakeNetworkPathObserver(),
                 networkLocation: FakeNetworkLocationObserver(),
@@ -356,7 +341,7 @@ enum DNSPublicationScenarios {
                 resolverDirectory: machine.resolverDirectory.path,
                 stateFiles: StateFileAccess.operatingSystem()
             ),
-            dnsHealthProbeInterval: .milliseconds(20)
+            dnsEntryCheckInterval: .milliseconds(20)
         )
 
         do {
@@ -366,7 +351,6 @@ enum DNSPublicationScenarios {
             notes.append("failed: \(error)")
             check("the scenario ran to its end", false)
         }
-        probe.release()
 
         await host.stopRuntime()
         let settled = await host.settleStoppedEffects(until: ContinuousClock.now.advanced(by: .seconds(5)))
@@ -386,52 +370,5 @@ enum DNSPublicationScenarios {
             aggregateMBps: 0, minBytes: 0, maxBytes: 0, medianBytes: 0, earliestClose: nil, latestClose: nil,
             assertions: assertions, notes: notes
         )
-    }
-}
-
-/// The port 53 probe, scripted. One call can be held and then answered dead, as a probe that began before the relay it asked about went.
-private final class HeldDNSProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private let gate = DispatchSemaphore(value: 0)
-    private var alive = true
-    private var armed = false
-    private var held = false
-    private var released = false
-    private var aliveSinceChange = 0
-    private var aliveSinceRelease = 0
-
-    var isHeld: Bool { lock.withLock { held } }
-    var answeredAliveSinceChange: Int { lock.withLock { aliveSinceChange } }
-    var answeredAliveSinceRelease: Int { lock.withLock { aliveSinceRelease } }
-
-    func setAlive(_ value: Bool) { lock.withLock { alive = value; aliveSinceChange = 0 } }
-    func holdNextAsDead() { lock.withLock { armed = true } }
-
-    /// Idempotent, so the scenario's exit can release a hold a failed check left behind.
-    func release() {
-        let first = lock.withLock { () -> Bool in
-            defer { released = true; armed = false }
-            return !released
-        }
-        if first { gate.signal() }
-    }
-
-    func liveness(onPort port: Int) -> LoopbackLiveness {
-        let park = lock.withLock { () -> Bool in
-            guard armed else { return false }
-            armed = false
-            held = true
-            return true
-        }
-        if park {
-            _ = gate.wait(timeout: .now() + 10)
-            return .notLive
-        }
-        return lock.withLock {
-            guard alive else { return .notLive }
-            aliveSinceChange += 1
-            if released { aliveSinceRelease += 1 }
-            return .live
-        }
     }
 }

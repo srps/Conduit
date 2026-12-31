@@ -360,7 +360,7 @@ enum DNSResolverScenarios {
     /// | C | after A and B                                      | nothing cached for the name                   |
     /// | D | name under split-DNS entry `corp.local`, silent    | SERVFAIL, DoH never asked                     |
     /// | E | after A to D                                       | one `dns.split_dns_doh_fallback`, `answered`  |
-    /// | F | A's round trip                                     | inside `UDPRelay`'s pending window            |
+    /// | F | A's round trip                                     | inside the relay's pending window            |
     ///
     /// F matters because the helper's UDP relay sits between the system
     /// resolver and the forwarder and forgets a query it has not had a reply
@@ -442,7 +442,7 @@ enum DNSResolverScenarios {
             && fallbackEvents[0].detail?.hasPrefix("domain=corp.example name=gateway.corp.example ") == true
             && fallbackEvents[0].detail?.contains(" outcome=answered ") == true
 
-        let relayWindow = UDPRelay.staleTimeoutSeconds
+        let relayWindow = DNSFailoverRelay.queryLifetimeSeconds
         notes.append("F udp round trip \(String(format: "%.2f", udpSeconds))s, relay window \(Int(relayWindow))s")
         let passF = udpIP != nil && udpSeconds < relayWindow
 
@@ -468,7 +468,7 @@ enum DNSResolverScenarios {
                 .init("the public stand-in answer is not cached", passC),
                 .init("a name under a corp.local split-DNS entry gets SERVFAIL without asking DoH", passD),
                 .init("the UDP and TCP fallbacks report one dns.split_dns_doh_fallback, outcome=answered", passE),
-                .init("the fallback answer arrives inside UDPRelay's pending window", passF),
+                .init("the fallback answer arrives inside the relay's pending window", passF),
             ],
             notes: notes
         )
