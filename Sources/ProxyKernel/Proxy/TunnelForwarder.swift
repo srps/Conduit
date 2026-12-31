@@ -181,13 +181,15 @@ package final class TunnelHealthProber: @unchecked Sendable {
         previous?.cancel()
     }
 
+    private static let connectTimeoutMilliseconds: Int32 = 2000
+
+    /// Nonblocking, because `SO_SNDTIMEO` does not bound a `connect` on macOS: a listener with a full backlog held the queue, and so every
+    /// other tunnel's probe, for more than 7 s.
     private static func probeTCPConnect(host: String, port: Int) -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
-
-        var tv = timeval(tv_sec: 2, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return false }
 
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
@@ -200,7 +202,13 @@ package final class TunnelHealthProber: @unchecked Sendable {
                 Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        return result == 0
+        if result == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard poll(&descriptor, 1, connectTimeoutMilliseconds) == 1 else { return false }
+        var failure: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        return getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &length) == 0 && failure == 0
     }
 }
 
