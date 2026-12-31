@@ -774,6 +774,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
         var intents = RuntimeModuleIntents(dnsEnabled: dnsEnabled)
         var latest: RuntimeLifecycleTicket?
         var admittedFrom: [Int: RuntimeModuleIntents] = [:]
+        var observedOff = false
         for step in sequence {
             let before = intents
             switch step {
@@ -831,7 +832,9 @@ final class RuntimeModuleIntentTests: XCTestCase {
                     // A Start that replaced an unsettled authorized one restores that chain's prior; any other, what its admission found.
                     let found = origin.modules[module].authorized.map { ($0.priorEnabled, $0.priorFenced) }
                         ?? (origin.modules[module].enabled, origin.modules[module].fenced)
-                    if intents.modules[module].enabled != found.0 || intents.modules[module].fenced != found.1 {
+                    // A reload that found DNS off meanwhile took its permission for good.
+                    let keptEnabled = found.0 && (module != .dns || before.modules.dns.enabled || !observedOff)
+                    if intents.modules[module].enabled != keptEnabled || intents.modules[module].fenced != found.1 {
                         return "a held Start left \(module) different from its prior"
                     }
                     coverage["retire.restored", default: 0] += 1
@@ -850,6 +853,7 @@ final class RuntimeModuleIntentTests: XCTestCase {
                 }
             case .observeOn, .observeOff:
                 intents.observeDurableDNS(step == .observeOn)
+                if step == .observeOff { observedOff = true }
                 if before.modules.dns.enabled && !intents.modules.dns.enabled { coverage["observe.lowered", default: 0] += 1 }
             }
             if intents.counter < before.counter { return "the counter went back" }

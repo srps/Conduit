@@ -88,7 +88,7 @@ struct RuntimeLifecycleTicket: Equatable, Sendable {
 /// restores, so neither leaves a permission that a reload, a repair or a later companion could act on.
 struct RuntimeModuleStart: Equatable, Sendable {
     let group: Int
-    let priorEnabled: Bool
+    var priorEnabled: Bool
     let priorFenced: Bool
     /// Admitted as `configuredStart`: it stages and grants DNS's configured intent rather than an enable.
     var configured = false
@@ -477,16 +477,21 @@ struct RuntimeModuleIntents: Equatable, Sendable {
     // MARK: - Observation
 
     /// A reload's adopted `forwarderEnabled`. It is a durable fact, not a permission: it becomes the configured intent, can lower DNS's
-    /// permission and never raises it, and the fence stays (decisions 0027 and 0032). A pending Start, an authorized one, or a Stop's disable
-    /// save still owed keeps DNS's own intent; that save is owed until its write verifies. A facade's pending configured Start is no DNS
-    /// intent, so the fact is adopted under it: before its capture it becomes the captured value, and after it the group no longer stands
-    /// (decisions 0035 and 0037).
+    /// permission and never raises it, and the fence stays (decisions 0027 and 0032). Only a Stop's save still owed keeps DNS's own intent,
+    /// until its write verifies. A Start under way does not: the store reads and writes in turn, so what it reads now is newer than what
+    /// that Start wrote, and another group's write would put the old bit back over a person's edit (decision 0081). An explicit DNS Start
+    /// still stages its own enable. A configured one captures the new fact, or no longer stands if it had captured the old one (decisions
+    /// 0035 and 0037). A Start that then fails gives back no permission that the fact took.
     mutating func observeDurableDNS(_ enabled: Bool) {
-        let dns = modules.dns
-        let configuredOnly = if case .start(let start) = dns.pending { start.configured } else { false }
-        guard dns.pending == nil || configuredOnly, dns.authorized == nil else { return }
+        guard !owesDNSStopSave else { return }
         dnsConfigured = enabled
-        modules.dns.enabled = dns.enabled && enabled
+        guard !enabled else { return }
+        modules.dns.enabled = false
+        modules.dns.authorized?.priorEnabled = false
+        if case .start(var start) = modules.dns.pending {
+            start.priorEnabled = false
+            modules.dns.pending = .start(start)
+        }
     }
 }
 
