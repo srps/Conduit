@@ -263,75 +263,24 @@ package enum HelperCallerPolicyFile {
     /// a kilobyte; anything near this is not one of ours.
     package static let maxBytes = 4_096
 
-    /// Reads the pin without following links, and trusts it only if the file
-    /// *and* its directory are owned by `requiredOwner` (root in production)
-    /// and writable by nobody else. A directory someone else can write to
-    /// is where a pin could have been deleted from, so it is `untrusted`
-    /// even with no file in it; only a missing directory, or a sound one
-    /// with no file, is `unenforced`.
+    /// Trusts the pin only as `RootOwnedFile` does. Only a missing directory, or
+    /// a sound one with no file, is `unenforced`.
     package static func load(
         path: String = HelperConstants.callerRequirementPath,
         requiredOwner: uid_t = 0
     ) -> HelperCallerPolicy {
-        let directory = (path as NSString).deletingLastPathComponent
-        var dirStat = stat()
-        if lstat(directory, &dirStat) != 0 {
-            let code = errno
-            return code == ENOENT ? .unenforced : .untrusted(reason: "cannot inspect \(directory): \(String(cString: strerror(code)))")
-        }
-        if let problem = ownershipProblem(dirStat, requiredOwner: requiredOwner, expectDirectory: true) {
-            return .untrusted(reason: "\(directory) \(problem)")
-        }
-
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        if fd < 0 {
-            let code = errno
-            if code == ENOENT { return .unenforced }
-            if code == ELOOP { return .untrusted(reason: "\(path) is a symbolic link") }
-            return .untrusted(reason: "cannot open \(path): \(String(cString: strerror(code)))")
-        }
-        defer { close(fd) }
-        // Checked on the descriptor, not the path: what was vetted is what is read.
-        var fileStat = stat()
-        guard fstat(fd, &fileStat) == 0 else {
-            return .untrusted(reason: "cannot inspect \(path): \(String(cString: strerror(errno)))")
-        }
-        if let problem = ownershipProblem(fileStat, requiredOwner: requiredOwner, expectDirectory: false) {
-            return .untrusted(reason: "\(path) \(problem)")
-        }
-        guard fileStat.st_size <= maxBytes else {
-            return .untrusted(reason: "\(path) is \(fileStat.st_size) bytes, over \(maxBytes)")
-        }
-        var bytes = [UInt8](repeating: 0, count: maxBytes + 1)
-        var total = 0
-        while total < bytes.count {
-            let n = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress! + total, $0.count - total) }
-            if n < 0 {
-                if errno == EINTR { continue }
-                return .untrusted(reason: "cannot read \(path): \(String(cString: strerror(errno)))")
+        switch RootOwnedFile.read(path, maximumBytes: maxBytes, requiredOwner: requiredOwner) {
+        case .absent:
+            return .unenforced
+        case .untrusted(let reason):
+            return .untrusted(reason: reason)
+        case .contents(let data):
+            guard let text = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+                return .untrusted(reason: "\(path) is empty or not UTF-8")
             }
-            if n == 0 { break }
-            total += n
+            return .enforced(requirement: text)
         }
-        guard total <= maxBytes else {
-            return .untrusted(reason: "\(path) grew past \(maxBytes) bytes while being read")
-        }
-        guard let text = String(bytes: bytes[0..<total], encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
-            return .untrusted(reason: "\(path) is empty or not UTF-8")
-        }
-        return .enforced(requirement: text)
-    }
-
-    private static func ownershipProblem(_ info: stat, requiredOwner: uid_t, expectDirectory: Bool) -> String? {
-        let type = info.st_mode & S_IFMT
-        if expectDirectory, type != S_IFDIR { return "is not a directory" }
-        if !expectDirectory, type != S_IFREG { return "is not a regular file" }
-        if info.st_uid != requiredOwner { return "is owned by uid \(info.st_uid), not \(requiredOwner)" }
-        if info.st_mode & (S_IWGRP | S_IWOTH) != 0 {
-            return "is writable by group or others (mode \(String(info.st_mode & 0o7777, radix: 8)))"
-        }
-        return nil
     }
 }
 
