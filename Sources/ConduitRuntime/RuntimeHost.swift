@@ -409,7 +409,7 @@ package final class RuntimeHost {
         networkPathSettle: NetworkPathSettle = .standard,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
         dnsHealthProbeInterval: Duration = .seconds(30),
-        startStoreWait: Duration = .seconds(5)
+        storeWait: Duration = .seconds(5)
     ) async throws -> RuntimeHost {
         let store = ConfigurationStore(
             session: stateSession,
@@ -419,7 +419,7 @@ package final class RuntimeHost {
         // One incarnation for this host's whole life: its workflow's store contexts, its service, its snapshots and its replies.
         let incarnation = ControlHostIncarnation(rawValue: UUID())
         let workflow = RuntimeConfigurationWorkflow(
-            store: store, incarnation: incarnation, startupAllowsMissing: startupAllowsMissing, startStoreWait: startStoreWait
+            store: store, incarnation: incarnation, startupAllowsMissing: startupAllowsMissing, storeWait: storeWait
         )
         let opened: RuntimeConfigurationWorkflow.Opened
         do {

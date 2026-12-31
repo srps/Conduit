@@ -274,7 +274,7 @@ final class ConfigurationWorkflowPhaseTests: XCTestCase {
             let clock = ManualRuntimeTiming()
             let store = ConfigurationStore(session: session, access: files, work: PlatformWork(label: "test.start-cutoff"), timing: clock.timing)
             let workflow = RuntimeConfigurationWorkflow(
-                store: store, incarnation: RuntimeServiceFixtures.incarnation(1), startupAllowsMissing: true, startStoreWait: .seconds(5)
+                store: store, incarnation: RuntimeServiceFixtures.incarnation(1), startupAllowsMissing: true, storeWait: .seconds(5)
             )
             _ = try await workflow.open()
             files.arm(.read)

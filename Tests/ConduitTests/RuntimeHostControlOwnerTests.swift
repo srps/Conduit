@@ -3120,7 +3120,7 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         let occupied = try HeldTCPListener()
         let files = HeldStateFileRead()
         let composed = try await compose(dnsForwarderEnabled: false, stateFiles: files) { harness in
-            harness.startStoreWait = .milliseconds(50)
+            harness.storeWait = .milliseconds(50)
             var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
             config.localPort = occupied.port
             try ProxyConfigPersistence.save(config, in: harness.environment)
