@@ -54,9 +54,11 @@ The design is disproved by a running forwarder with a relay whose last successfu
 
 ## Implementation evidence
 
+[0082](0082-one-temporary-dns-entry.md) replaced the relay start, its event and the health timer: after a DNS edit the host asks for the entry again, with the port the forwarder is bound to, in [`RuntimeHostDNSEntry.swift`](../../Sources/ConduitRuntime/RuntimeHostDNSEntry.swift). `RuntimeHostDNSEntryTests` and `pm-sim dns-port-follows-forwarder` check the same rule. The resolver-file part is unchanged. Links below to removed files go to the code before 0082.
+
 - [`RuntimeHost.swift`](../../Sources/ConduitRuntime/RuntimeHost.swift): `followForwarderWithRelay`, `startDNSHealthTimer`, `handleDNSHealthResult`.
-- [`SystemDNSManager.swift`](../../Sources/PlatformMac/SystemDNSManager.swift): `startedRelayTarget`. [`DNSManager.swift`](../../Sources/PlatformMac/DNSManager.swift): `refreshInterceptFiles`.
-- [`DNSPublicationScenarios.swift`](../../Sources/pm-sim/DNSPublicationScenarios.swift), [`RuntimeHostDNSHealthTests.swift`](../../Tests/ConduitTests/RuntimeHostDNSHealthTests.swift).
+- [`SystemDNSManager.swift`](https://github.com/srps/Conduit/blob/9e1d9022/Sources/PlatformMac/SystemDNSManager.swift): `startedRelayTarget`. [`DNSManager.swift`](../../Sources/PlatformMac/DNSManager.swift): `refreshInterceptFiles`.
+- [`DNSPublicationScenarios.swift`](../../Sources/pm-sim/DNSPublicationScenarios.swift), [`RuntimeHostDNSHealthTests.swift`](https://github.com/srps/Conduit/blob/9e1d9022/Tests/ConduitTests/RuntimeHostDNSHealthTests.swift).
 
 Does not prove: a port edit on an installed build with the real helper, which binds port 53.
 

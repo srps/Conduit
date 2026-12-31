@@ -267,12 +267,8 @@ extension RuntimeHost {
         await lanes[running.lead].join(running.token(running.lead).generation)
     }
 
-    /// Ends every lane the effect holds, in one turn. A DNS operation that leaves the forwarder running under the health timer it found
-    /// takes the timer's readings over, and asks for the override pass a newly armed timer asks for.
+    /// Ends every lane the effect holds, in one turn.
     func endLanes(_ effect: RuntimeLifecycleEffect) {
-        if effect.scope.contains(.dns), adoptDNSHealthTimer(effect.token(.dns)) {
-            requestVPNDNSOverrideRun(pollStatus: true)
-        }
         for module in ControlModule.allCases where effect.scope.contains(module) {
             lanes[module].end(effect.token(module))
             if laneEffects[module] === effect { laneEffects[module] = nil }
@@ -511,9 +507,8 @@ extension RuntimeHost {
             if !config.dnsForwarderEnabled {
                 await leaveDNSUnconfigured(start, into: &unconfigured)
             } else if !start.owned.contains(.dns), orchestrator.snapshot.dnsRunState == .running {
-                // Running from the pushed pair already. A Stop that kept it serving gave back the services it could restore; the
-                // reconcile, once the lanes are idle, points them at the relay again.
-                deliveries.deliver { [weak self] in await self?.reconcileSystemDNSIfRunning() }
+                // Running from the pushed pair already. A Stop that kept it serving took the entry back.
+                if platform.manageSystemDNS { await serveSystemDNS() }
             } else if await startDNSModule(start, config: config, platform: platform, stands: {
                 workflow.holds(.dns, for: start.ticket) && start.prepared.map { workflow.holdsInput($0) } == true
             }) == .failed, holdsLane(start, .dns) {
@@ -613,10 +608,9 @@ extension RuntimeHost {
         case withdrawn
     }
 
-    /// The DNS module's physical start under `effect`'s DNS token, the explicit member's and the companion's alike: the capture of the
-    /// prior DNS servers, the forwarder, then the system DNS pointed at it and the intercept files, once the forwarder and the transparent
-    /// proxy they point clients at are both listening, then the health timer. A forwarder that does not come up gives the interfaces back
-    /// what was captured, withdraws the intercept files and starts no health timer.
+    /// The DNS module's physical start under `effect`'s DNS token, the explicit member's and the companion's alike: the forwarder, then the
+    /// intercept files, once the forwarder and the transparent proxy they point clients at are both listening, then the helper's DNS entry
+    /// for it. A forwarder that does not come up withdraws the intercept files and asks for no entry.
     ///
     /// `stands` is the caller's authority over its verified pair: the group's DNS member and its strict input for an explicit Start, the
     /// companion's conditional permission and its parent's strict input for a companion (decisions 0036 and 0037). It is checked, with the
@@ -629,80 +623,45 @@ extension RuntimeHost {
     ) async -> DNSModuleStart {
         let token = effect.token(.dns)
         let resolvers = dnsManager
-        let systemDNS = systemDNSManager
         let logger = self.logger
         func current() -> DNSModuleStart? {
             guard holdsLane(effect, .dns) else { return .superseded }
             return stands() ? nil : .withdrawn
         }
         if let stop = current() { return stop }
-        if platform.manageSystemDNS {
+        await orchestrator.startDNS()
+        if let stop = current() { return stop }
+        let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
+        let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
+        if platform.manageDNSResolvers {
+            // `applyProxySurfaces` wrote the split-DNS entry files only; the intercept files follow the forwarder here.
             await platformWork.run {
-                systemDNS.serialized {
+                resolvers.serialized {
                     guard !token.isSuperseded else { return }
                     do {
-                        try systemDNS.saveCurrentDNS(logger: logger)
+                        try resolvers.refreshInterceptFiles(
+                            config: config,
+                            interceptPort: interceptPort,
+                            forwarderRunning: forwarderRunning,
+                            logger: logger
+                        )
                     } catch {
-                        logger.log(.warning, "Could not save current DNS state (non-fatal): \(error.localizedDescription)", category: .system)
+                        logger.log(.warning, "Could not apply intercept resolver files (non-fatal): \(error.localizedDescription)", category: .system)
                     }
                 }
             }
             if let stop = current() { return stop }
         }
-        await orchestrator.startDNS()
-        if let stop = current() { return stop }
-        let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
-        let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
-        let forwarderPort = orchestrator.snapshot.bindings.dnsPort ?? config.dnsForwarderPort
-        let (systemDNSWasWritten, applyFailure) = await platformWork.run { () -> (Bool, (any Error)?) in
-            var written = false
-            var applyFailure: (any Error)?
+        guard forwarderRunning else {
             if platform.manageSystemDNS {
-                systemDNS.serialized {
-                    guard !token.isSuperseded else { return }
-                    do {
-                        if forwarderRunning {
-                            try systemDNS.apply(forwarderPort: forwarderPort, logger: logger)
-                            written = true
-                        } else {
-                            // A clear that restored only some interfaces returns normally and keeps the record for retry.
-                            try systemDNS.clear(logger: logger)
-                            written = !systemDNS.hasSavedState()
-                        }
-                    } catch {
-                        if forwarderRunning {
-                            applyFailure = error
-                        } else {
-                            logger.log(.warning, "Could not restore system DNS (non-fatal): \(error.localizedDescription)", category: .system)
-                        }
-                    }
-                }
+                _ = await endSystemDNS(operation: "start_failed", keepsServing: false, stands: { current() == nil })
+                if let stop = current() { return stop }
             }
-            // `applyProxySurfaces` wrote the split-DNS entry files only; the intercept files follow the forwarder here.
-            guard platform.manageDNSResolvers else { return (written, applyFailure) }
-            resolvers.serialized {
-                guard !token.isSuperseded else { return }
-                do {
-                    try resolvers.refreshInterceptFiles(
-                        config: config,
-                        interceptPort: interceptPort,
-                        forwarderRunning: forwarderRunning,
-                        logger: logger
-                    )
-                } catch {
-                    logger.log(.warning, "Could not apply intercept resolver files (non-fatal): \(error.localizedDescription)", category: .system)
-                }
-            }
-            return (written, applyFailure)
+            return .failed
         }
-        if systemDNSWasWritten { surfaceWritten(.systemDNS) }
-        if forwarderRunning, systemDNSWasWritten || applyFailure != nil { recordSystemDNSApply(failure: applyFailure) }
-        if let stop = current() { return stop }
-        guard forwarderRunning else { return .failed }
         if platform.manageSystemDNS {
-            // Whether or not `apply` succeeded: a refused or failed apply is what the probe's relay restart exists to retry.
-            startDNSHealthTimer()
-            requestVPNDNSOverrideRun(pollStatus: true)
+            await serveSystemDNS()
+            if let stop = current() { return stop }
         }
         return .running
     }
@@ -764,7 +723,7 @@ extension RuntimeHost {
     // MARK: Teardown
 
     /// The one physical teardown of `modules`, in DNS, tunnels, proxy order, under `effect`'s tokens, whichever Stop or Start runs it.
-    /// DNS restores the system DNS, stops its health timer and forwarder, and, while the proxy stays up, withdraws the intercept files that
+    /// DNS ends the entry and its check, stops the forwarder, and, while the proxy stays up, withdraws the intercept files that
     /// pointed at it. Tunnels stop their listeners. The proxy stops its listener and clears the system proxy, environment and resolver
     /// files. The runtime's observers stop only when no module stays up. It waits only for effects already in flight (`quiesceEffects`),
     /// never for a queued reconcile pass: that pass waits for the lanes these tokens hold. A module whose token a newer owner superseded
@@ -829,35 +788,18 @@ extension RuntimeHost {
         proxyStops: Bool
     ) async -> Bool {
         let token = effect.token(.dns)
-        let systemDNS = systemDNSManager
         let resolvers = dnsManager
         let logger = self.logger
-        let keepsServing = !terminal && Self.forwarderServes(orchestrator.snapshot.dnsRunState)
-        stopDNSHealthTimer()
-        // Before the relay stops, and outside the guards below: the VPN's DNS must never point at a dying relay (0049).
-        await vpnDNSOverride.disarm(.stop)
-        vpnDNSOverride.dnsStopped()
-        let restore = await platformWork.run { () -> SystemDNSTeardownRestore in
-            systemDNS.serialized { () -> SystemDNSTeardownRestore in
-                guard terminal || !token.isSuperseded else { return .notRestored }
-                guard platform.manageSystemDNS || systemDNS.hasSavedState() else { return .notRestored }
-                do {
-                    if case .relayKept(let reason, let services) = try systemDNS.clear(logger: logger, keepingRelayWhileInUse: keepsServing) {
-                        return .relayKept(reason: reason, loopbackServices: services)
-                    }
-                } catch {
-                    logger.log(.warning, "Could not restore system DNS: \(error.localizedDescription)", category: .system)
-                }
-                return systemDNS.hasSavedState() ? .notRestored : .restored
-            }
-        }
-        if case .relayKept(let reason, let services) = restore {
-            keptServing(operation: "stop", reason: reason, loopbackServices: services)
+        // Before the forwarder stops: the entry must never name a relay with nothing behind it.
+        let restore = await endSystemDNS(
+            operation: "stop",
+            keepsServing: !terminal && Self.forwarderServes(orchestrator.snapshot.dnsRunState),
+            stands: { terminal || holdsLane(effect, .dns) }
+        )
+        if restore == .relayKept {
             effect.keptServing.insert(.dns)
-            if holdsLane(effect, .dns), orchestrator.snapshot.bindings.dnsPort != nil { startDNSHealthTimer() }
             return false
         }
-        if restore == .restored { surfaceWritten(.systemDNS) }
         guard terminal || holdsLane(effect, .dns) else { return false }
         await orchestrator.stopDNS()
         // The proxy's own clear removes every resolver file; a proxy that stays up keeps its entry files.

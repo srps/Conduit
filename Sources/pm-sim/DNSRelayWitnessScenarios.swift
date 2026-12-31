@@ -8,13 +8,14 @@ enum DNSRelayWitnessScenarios {
 
     static func run() throws -> ScenarioResult {
         let started = Date()
-        let relay = UDPRelay()
+        let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 8)
         defer { relay.stop() }
 
         let closed = try boundSocket()
         let targetPort = try port(of: closed)
         close(closed)
-        try relay.start(listenPort: 0, targetPort: targetPort)
+        let failures = relay.start(targetPort: targetPort)
+        guard failures.isEmpty else { throw Failure(description: failures.joined(separator: "; ")) }
 
         let refusedStarted = Date()
         let refused = try relay.status(boundMilliseconds: 30_000)
@@ -57,7 +58,7 @@ enum DNSRelayWitnessScenarios {
                 .init("a target that replies is answered", answered == .relaying(targetPort: targetPort, target: .answered)),
                 .init("a stopped relay is not running", stopped == .notRunning),
             ],
-            notes: ["target=\(targetPort) refused_after_ms=\(Int(refusedSeconds * 1000)) silent_bound_ms=\(UDPRelay.statusBoundMilliseconds)"]
+            notes: ["target=\(targetPort) refused_after_ms=\(Int(refusedSeconds * 1000)) silent_bound_ms=\(DNSFailoverRelay.statusBoundMilliseconds)"]
         )
     }
 

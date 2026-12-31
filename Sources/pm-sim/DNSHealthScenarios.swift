@@ -419,7 +419,7 @@ enum DNSHealthScenarios {
     /// `pm-sim dns-internal-stage-budget` (#290 part 1). Six silent servers
     /// under one entry at the production timeouts: the 5 s budget fits two
     /// 2 s attempts, so the DoH answer reaches the client inside the helper
-    /// relay's pending window (`UDPRelay.staleTimeoutSeconds`) instead of
+    /// relay's pending window (`DNSFailoverRelay.queryLifetimeSeconds`) instead of
     /// 12 s later, and the servers the budget left unasked saw nothing.
     @RuntimeActor
     static func internalStageBudget(verbose: Bool) async throws -> ScenarioResult {
@@ -453,7 +453,7 @@ enum DNSHealthScenarios {
         let ip = reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip
         let counts = servers.map(\.queryCount)
         let fallbacks = events.withLockedValue { $0 }.filter { $0.event == "dns.split_dns_doh_fallback" }.map { $0.detail ?? "" }
-        let relayWindow = UDPRelay.staleTimeoutSeconds
+        let relayWindow = DNSFailoverRelay.queryLifetimeSeconds
         notes.append("A ip=\(ip ?? "none") in \(String(format: "%.2f", seconds))s, relay window \(Int(relayWindow))s")
         let passA = ip == publicIP && seconds < relayWindow
         notes.append("B servers saw \(counts)")
@@ -466,7 +466,7 @@ enum DNSHealthScenarios {
         return result(
             name: name, start: start, notes: notes, clients: 1, answered: reply == nil ? 0 : 1,
             assertions: [
-                .init("the fallback answer arrives inside UDPRelay's pending window with six silent servers", passA),
+                .init("the fallback answer arrives inside the relay's pending window with six silent servers", passA),
                 .init("two 2 s attempts fit the 5 s budget; the other four servers are not asked", passB),
                 .init("the fallback event lists the two servers asked", passC),
             ]

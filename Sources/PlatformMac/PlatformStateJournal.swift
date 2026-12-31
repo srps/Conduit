@@ -61,7 +61,7 @@ package struct PlatformStateRecord: Codable, Equatable, Sendable {
 /// ## Why this exists
 ///
 /// Four platform surfaces needed the same thing and had three different answers
-/// (or none). `SystemDNSManager` kept a bespoke `saved-dns.json` snapshot and
+/// (or none). System DNS kept a bespoke `saved-dns.json` snapshot and
 /// restored from it. `SystemProxyManager`, the launchd environment, and the
 /// resolver files kept nothing at all and tore down unconditionally — so the
 /// first stop, quit, or failed start silently erased a system proxy the user or

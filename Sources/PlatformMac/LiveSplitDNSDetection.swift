@@ -161,8 +161,8 @@ package final class LiveSplitDNSDetection: @unchecked Sendable {
         }
     }
 
-    /// The newest reading while following, and an empty one otherwise, so the VPN DNS override (decision 0049) never
-    /// arms from a reading that is not followed.
+    /// The newest reading while following, and an empty one otherwise, so the DNS entry (decision 0082) never
+    /// names a tunnel from a reading that is not followed.
     package var followedReading: PushedResolverReading {
         lock.withLock { state.following ? state.reading : PushedResolverReading() }
     }

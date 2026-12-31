@@ -87,25 +87,18 @@ enum NetworkLocationScenarios {
         let retryStore = FakeNetworkLocationStore(snapshot: .init(activeLocationID: home, services: services))
         let retryRecovery = LocationSettingsRecovery(store: retryStore, journal: journal, emit: { events.append($0) })
         let retryProxy = SystemProxyManager(privilegeClient: RecordingPrivilegeClient(), journal: journal, locationRecovery: retryRecovery)
-        let retryDNS = SystemDNSManager(privilegeClient: RecordingPrivilegeClient(), journal: journal, locationRecovery: retryRecovery)
+        let retryDNS = ReplacedDNSSettings(settings: retryRecovery, privilegeClient: RecordingPrivilegeClient(), journal: journal)
         try retryProxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-        try retryDNS.apply(forwarderPort: 15053, logger: nil)
         retryStore.edit { $0.activeLocationID = "55555555-5555-5555-5555-555555555555" }
-        var emptyFailures = 0
+        var emptyRefused = false
         do { try retryProxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true) }
-        catch NetworkSettingsError.unavailable { emptyFailures += 1 }
-        do { try retryDNS.reconcileLocation(apply: true, forwarderPort: 15053) }
-        catch NetworkSettingsError.unavailable { emptyFailures += 1 }
-        let emptyReleased = !journal.hasRecords(for: .systemProxy) && !journal.hasRecords(for: .systemDNS)
+        catch NetworkSettingsError.unavailable { emptyRefused = true }
+        let emptyReleased = !journal.hasRecords(for: .systemProxy)
         retryStore.edit { $0.activeLocationID = office }
         try retryProxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-        try retryDNS.reconcileLocation(apply: true, forwarderPort: 15053)
-        let retrySnapshot = try retryStore.snapshot()
-        let emptyRetrySucceeded = emptyFailures == 2 && emptyReleased
-            && retrySnapshot.services[1].proxies["HTTPProxy"] == .text(config.effectiveClientHost)
-            && retrySnapshot.services[1].dns == localDNS
+        let emptyRetrySucceeded = try emptyRefused && emptyReleased
+            && retryStore.snapshot().services[1].proxies["HTTPProxy"] == .text(config.effectiveClientHost)
         try retryProxy.clear(logger: nil)
-        try retryDNS.clear(logger: nil)
         var localPACConfig = config
         localPACConfig.localPACEnabled = true
         let localPAC = "http://127.0.0.1:63145/proxy.pac"
@@ -148,35 +141,21 @@ enum NetworkLocationScenarios {
         retryStore.edit { $0.activeLocationID = home }
         let beforeStoppedRecovery = try retryStore.snapshot()
         try retryProxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-        try retryDNS.apply(forwarderPort: 15053, logger: nil)
+        try retryRecovery.apply(kind: .dns, desired: localDNS, config: config)
         retryStore.edit { $0.activeLocationID = office }
         retryStore.refuseWrites(true)
         do { try retryProxy.clear(logger: nil) }
         catch { /* Retained proxy records are retried after returning to home. */ }
-        do { try retryDNS.clear(logger: nil) }
-        catch { /* Retained DNS records are retried after returning to home. */ }
-        let stoppedRecordsRetained = journal.hasRecords(for: .systemProxy) && journal.hasRecords(for: .systemDNS)
+        let refusedDNS = retryDNS.restore()
+        let stoppedRecordsRetained = !refusedDNS.isComplete && journal.hasRecords(for: .systemProxy) && journal.hasRecords(for: .systemDNS)
         retryStore.refuseWrites(false)
+        // The DNS servers go back while the other location is active.
+        let restoredInactive = try retryDNS.restore() == .restored && retryStore.snapshot().services[0].dns == services[0].dns
         retryStore.edit { $0.activeLocationID = home }
         try retryProxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: false)
-        try retryDNS.reconcileLocation(apply: false, forwarderPort: 0)
-        let stoppedActiveRestored = try stoppedRecordsRetained && retryStore.snapshot().services == beforeStoppedRecovery.services
+        let stoppedActiveRestored = try stoppedRecordsRetained && restoredInactive && retryStore.snapshot().services == beforeStoppedRecovery.services
             && !journal.hasRecords(for: .systemProxy) && !journal.hasRecords(for: .systemDNS)
-        let relayPrivilege = RecordingPrivilegeClient()
-        let relayDNS = SystemDNSManager(privilegeClient: relayPrivilege, journal: journal, locationRecovery: retryRecovery)
-        try relayDNS.apply(forwarderPort: 15053, logger: nil)
         retryStore.edit { $0.activeLocationID = office }
-        relayPrivilege.failing = [.startDNSRelay]
-        var failedRelayWithheld = false
-        do { try relayDNS.reconcileLocation(apply: true, forwarderPort: 15053) }
-        catch { failedRelayWithheld = true }
-        let afterRelayFailure = try retryStore.snapshot()
-        let relayFailurePreserved = failedRelayWithheld && afterRelayFailure.services[0].dns == services[0].dns
-            && afterRelayFailure.services[1].dns == services[1].dns && !journal.hasRecords(for: .systemDNS)
-        relayPrivilege.failing = []
-        try relayDNS.reconcileLocation(apply: true, forwarderPort: 15053)
-        let relayRetryApplied = try retryStore.snapshot().services[1].dns == localDNS
-        try relayDNS.clear(logger: nil)
         let oldProxy: [String: NetworkSettingValue] = ["HTTPProxy": .text("127.0.0.1"), "HTTPPort": .number(3128), "HTTPEnable": .number(1)]
         var newProxy = oldProxy
         newProxy["HTTPPort"] = .number(4218)
@@ -196,15 +175,6 @@ enum NetworkLocationScenarios {
         catch { retryExhausted = retryStore.pendingCompareFailures == 8 && journal.hasRecords(for: .systemDNS) }
         retryStore.conflictNextWrites(0)
         try retryRecovery.clear(kind: .dns, config: config)
-        retryStore.edit { $0.services[1].enabled = false }
-        do { try relayDNS.apply(forwarderPort: 15053, logger: nil) }
-        catch NetworkSettingsError.unavailable { /* Empty service failure is observable. */ }
-        retryStore.edit { $0.services[1].enabled = true }
-        var sameLocationRetryApplied = false
-        if case .applied = relayDNS.reconcile(logger: nil, forwarderPort: 15053) {
-            sameLocationRetryApplied = try retryStore.snapshot().services[1].dns == localDNS
-        }
-        try relayDNS.clear(logger: nil)
         let gatewayStore = FakeNetworkLocationStore(snapshot: .init(activeLocationID: home, services: services))
         let gatewayRecovery = LocationSettingsRecovery(store: gatewayStore, journal: journal, emit: { events.append($0) })
         journal.recordPrior(surface: .systemProxy, scope: "Wi-Fi", value: ["webHost": "corporate.example", "webPort": "8080", "webEnabled": "true"])
@@ -267,26 +237,19 @@ enum NetworkLocationScenarios {
         let newSurfaceWritesBlocked = environmentBlocked && resolverBlocked && machine.privilege.commands.isEmpty
             && environment.targetFiles.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
         store.edit { $0.services[0].proxies = [:] }
-        let dnsPrivilege = RecordingPrivilegeClient()
-        let dnsManager = SystemDNSManager(privilegeClient: dnsPrivilege, journal: journal, locationRecovery: recovery)
-        try dnsManager.apply(forwarderPort: 15053, logger: nil)
+        let replacedDNS = ReplacedDNSSettings(settings: recovery, privilegeClient: RecordingPrivilegeClient(), journal: journal)
+        try recovery.apply(kind: .dns, desired: localDNS, config: config)
         store.atLoginwindow = true
-        var cleanupDeferred = false
-        do { try dnsManager.clear(logger: nil) }
-        catch PrivilegeClientError.refused(.noConsoleUser, _) { cleanupDeferred = true }
-        let deferredRelayStopped = cleanupDeferred && dnsPrivilege.commands(matching: .stopDNSRelay).count == 1 && journal.hasRecords(for: .systemDNS)
-            && journal.records(for: .systemDNS).first?.appliedValue?["previousNetworkSettings"] == nil
+        let atLoginwindow = replacedDNS.restore()
+        let deferredKept = !atLoginwindow.isComplete && replacedDNS.hasRecords
         store.atLoginwindow = false
-        try dnsManager.clear(logger: nil)
-        try dnsManager.apply(forwarderPort: 15053, logger: nil)
+        let deferredRestored = deferredKept && replacedDNS.restore() == .restored
+        try recovery.apply(kind: .dns, desired: localDNS, config: config)
         store.refuseWrites(true)
-        let stopsBeforeFailure = dnsPrivilege.commands(matching: .stopDNSRelay).count
-        var ordinaryRestoreFailed = false
-        do { try dnsManager.clear(logger: nil) }
-        catch { ordinaryRestoreFailed = journal.hasRecords(for: .systemDNS) }
-        let failedRestoreRelayStopped = ordinaryRestoreFailed && dnsPrivilege.commands(matching: .stopDNSRelay).count == stopsBeforeFailure + 1
+        var refusedRestoreCounted = false
+        if case .remaining(_, loopbackServices: 1) = replacedDNS.restore() { refusedRestoreCounted = replacedDNS.hasRecords }
         store.refuseWrites(false)
-        try dnsManager.clear(logger: nil)
+        refusedRestoreCounted = refusedRestoreCounted && replacedDNS.restore() == .restored
         let enabledPrior: [String: NetworkSettingValue] = ["HTTPProxy": .text("corporate.example"), "HTTPPort": .number(8080), "HTTPEnable": .number(1)]
         store.edit { $0.services[0].proxies = enabledPrior }
         try recovery.apply(kind: .proxies, desired: oldProxy, config: config)
@@ -323,13 +286,11 @@ enum NetworkLocationScenarios {
                 .init("stopped reconciliation restores retained records after returning to their location", stoppedActiveRestored),
                 .init("failed PAC application and late same-location settings notification recover without redundant writes", initialPACFailureRetained && repairedPAC && rewriteRepaired && rewrittenPriorRestored && !observedRepairFailed),
                 .init("ten thousand settings notifications share one delivery without redundant writes", settingsBurstBounded && !observedRepairFailed),
-                .init("failed relay start still restores inactive DNS, withholds active redirection, and retries later", relayFailurePreserved && relayRetryApplied),
                 .init("successful reapply no longer claims external edits back to the previous generation", externalPreviousPreserved),
                 .init("same-location compare failures retry with a fixed budget and retain evidence on exhaustion", compareRetrySucceeded && retryExhausted),
-                .init("loginwindow deferred prior restoration still stops the DNS relay", deferredRelayStopped),
-                .init("ordinary restoration failure still stops the relay and keeps retry evidence", failedRestoreRelayStopped),
+                .init("a DNS restore refused at the loginwindow keeps its record and succeeds after login", deferredRestored),
+                .init("a refused DNS restore says how many services still use the relay, and keeps its record", refusedRestoreCounted),
                 .init("malformed scoped admission retains its invalid-arguments diagnostic", HelperAdmission.scopedSettingsAdmission(values: ["{broken}"]) == .invalidArguments),
-                .init("same-location network reconcile retries DNS after an initially unavailable service", sameLocationRetryApplied),
                 .init("unmatched legacy gateway endpoints retain recovery evidence", gatewayLegacyRetained),
                 .init("unrelated corporate service does not block legacy recovery", unrelatedCorporatePreserved),
                 .init("deferred proxy cleanup removes enable flags with endpoints", proxyDisabledOnDeferredCleanup),

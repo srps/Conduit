@@ -491,7 +491,7 @@ final class DNSForwarderNetworkResolverTests: XCTestCase {
         let elapsed = ContinuousClock.now - asked
 
         XCTAssertEqual(reply.map(DNSWireFormat.extractRCode), 2, "SERVFAIL")
-        XCTAssertLessThan(elapsed, .seconds(UDPRelay.staleTimeoutSeconds), "inside the relay's pending window")
+        XCTAssertLessThan(elapsed, .seconds(DNSFailoverRelay.queryLifetimeSeconds), "inside the relay's pending window")
         XCTAssertEqual(network.received, 1)
         XCTAssertEqual(events(named: "dns.network_resolver_fallback").compactMap(\.detail), [
             "name=www.example.com servers=1 outcome=silent suppressed=0",

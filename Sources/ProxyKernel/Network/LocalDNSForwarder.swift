@@ -38,14 +38,14 @@ package struct DNSForwarderTuning: Sendable {
     package var internalAttemptTimeout: TimeAmount = .milliseconds(1500)
     /// The most one lookup spends on its internal servers in all, however
     /// many its entry names: half the helper relay's pending window
-    /// (`UDPRelay.staleTimeoutSeconds`), so the DoH race that follows
+    /// (`DNSFailoverRelay.queryLifetimeSeconds`), so the DoH race that follows
     /// silence keeps the other half, more than its request timeout. A server
     /// is asked only while a whole attempt fits what is left, and one left
     /// unasked records no silence. Each attempt keeps its own timeout.
-    package var internalStageBudget: TimeAmount = .milliseconds(Int64(UDPRelay.staleTimeoutSeconds * 1000) / 2)
+    package var internalStageBudget: TimeAmount = .milliseconds(Int64(DNSFailoverRelay.queryLifetimeSeconds * 1000) / 2)
     package var dohRequestTimeout: TimeInterval = DoHSessionFactory.requestTimeout
     package var networkResolverTimeout: TimeAmount = .milliseconds(1500)
-    package var lookupWindow: TimeAmount = .milliseconds(Int64(UDPRelay.staleTimeoutSeconds * 1000))
+    package var lookupWindow: TimeAmount = .milliseconds(Int64(DNSFailoverRelay.queryLifetimeSeconds * 1000))
     /// How long after a transports reset for a wake or a network change a public name is asked of a trusted network's
     /// DNS first, when `dns.trustedNetworkDNSFirstAfterWake` or the profile asks for it (decision 0058 item 12).
     package var recoveryWindow: TimeAmount = .seconds(30)

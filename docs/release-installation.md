@@ -28,6 +28,12 @@ failures. The protocol is still v5, so the helper may already say
 **Installed and running**. Updating the app alone leaves the previous
 binary in place.
 
+**Upgrading from 0.8.1 or earlier with Manage system DNS on?** Reinstall
+or update the helper the same way. Until you do, Conduit leaves the Mac's
+DNS alone and says so in DNS. Earlier versions replaced the DNS servers in
+your network settings. The first DNS start puts them back, for every
+network location.
+
 On a new installation, choose **Install Helper** if you need either feature.
 
 If an old helper refuses the new app because of its signing pin, an

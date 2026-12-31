@@ -236,7 +236,7 @@ package enum ProxyWriteStep: Equatable, Sendable {
             return PrivilegedBatchStep(.setAutoproxy, [service, url, enabled ? "on" : "off"])
         case .webProxy(let kind, let endpoint, let enabled):
             // Host carries the instruction, on the same pattern
-            // `setProxyBypass` and `setDNSServers` already use: empty leaves
+            // `setProxyBypass` already uses: empty leaves
             // the address alone, the `Empty` sentinel clears it.
             let host: String
             let port: String

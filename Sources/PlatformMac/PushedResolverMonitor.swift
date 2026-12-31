@@ -35,6 +35,10 @@ package protocol PushedResolverObserving: AnyObject, Sendable {
     /// differed, has been delivered to `onChange`. Not called for a read a stop overtook. Any queue.
     func setOnRead(_ onRead: @Sendable @escaping (UInt64) -> Void)
 
+    /// Set by the host before `start()`: called with whether Conduit's own DNS entry (decision 0082) is in the store, at the first
+    /// good read and on each change. Any queue.
+    func setOnEntry(_ onEntry: @Sendable @escaping (Bool) -> Void)
+
     /// Reads the store once and reports it, then observes. Idempotent.
     func start()
 
@@ -87,6 +91,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     private let onChangeBox = NIOLockedValueBox<(@Sendable (PushedResolverReading) -> Void)?>(nil)
     private let onEventBox = NIOLockedValueBox<(@Sendable (RuntimeEvent, LogLevel) -> Void)?>(nil)
     private let onReadBox = NIOLockedValueBox<(@Sendable (UInt64) -> Void)?>(nil)
+    private let onEntryBox = NIOLockedValueBox<(@Sendable (Bool) -> Void)?>(nil)
     private let readCount = NIOLockedValueBox<UInt64>(0)
     private let lifecycleBox = NIOLockedValueBox<LifecycleState>(.init())
     private let barrier = ObserverStopBarrier()
@@ -95,6 +100,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     /// Touched only on `monitorQueue`; reset by each generation's first attempt.
     private var schedule = StoreReadSchedule(audit: nil)
     private var lastDelivered: PushedResolverReading?
+    private var lastEntry: Bool?
     /// The generation whose start block has run. Touched only on `monitorQueue`.
     private var openedGeneration: UInt64?
 
@@ -153,6 +159,10 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         onReadBox.withLockedValue { $0 = onRead }
     }
 
+    package func setOnEntry(_ onEntry: @Sendable @escaping (Bool) -> Void) {
+        onEntryBox.withLockedValue { $0 = onEntry }
+    }
+
     package func start() {
         let generation = lifecycleBox.withLockedValue { state -> UInt64? in
             guard !state.started else { return nil }
@@ -165,6 +175,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
             guard let self, self.isCurrent(generation) else { return }
             self.schedule = StoreReadSchedule(audit: nil)
             self.lastDelivered = nil
+            self.lastEntry = nil
             self.openedGeneration = generation
             self.attempt(generation)
         }
@@ -220,14 +231,14 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         guard let store = calls.create("io.github.srps.Conduit.PushedResolverRead" as CFString, nil, &context) else {
             return PushedResolverReading(failure: .storeCreate)
         }
-        return read(store, calls: calls)
+        return read(store, calls: calls).reading
     }
 
-    private static func read(_ store: SCDynamicStore, calls: Calls) -> PushedResolverReading {
+    private static func read(_ store: SCDynamicStore, calls: Calls) -> (reading: PushedResolverReading, entry: Bool) {
         guard let values = calls.copyMultiple(store, readPatterns as CFArray) as? [String: Any] else {
-            return PushedResolverReading(failure: .storeRead)
+            return (PushedResolverReading(failure: .storeRead), false)
         }
-        return PushedResolverReading.parse(store: values)
+        return (PushedResolverReading.parse(store: values), values[PushedResolverReading.dnsEntryKey] != nil)
     }
 
     private func isCurrent(_ generation: UInt64) -> Bool {
@@ -311,7 +322,7 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
     /// Runs on `monitorQueue`.
     private func read(_ store: SCDynamicStore, _ generation: UInt64) {
         guard isCurrent(generation) else { return }
-        var reading = Self.read(store, calls: calls)
+        var (reading, entry) = Self.read(store, calls: calls)
         if let failure = reading.failure {
             failed(failure, generation)
             return
@@ -320,6 +331,11 @@ package final class PushedResolverMonitor: PushedResolverObserving, @unchecked S
         disarm(generation)
         reading.failedAttempts = healthy.recoveredAfter ?? 0
         deliver(reading, generation)
+        barrier.deliver {
+            guard isCurrent(generation), entry != lastEntry else { return }
+            lastEntry = entry
+            onEntryBox.withLockedValue { $0 }?(entry)
+        }
     }
 
     /// Runs on `monitorQueue`.
