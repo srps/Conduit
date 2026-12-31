@@ -5,7 +5,7 @@ import ProxyKernel
 
 /// One `pass` runs at a time; `disarm` may run beside one and lands after it on the serial `work` queue.
 @RuntimeActor
-package final class VPNResolverOverrideController {
+package final class DNSEntryController {
     package struct Inputs: Sendable {
         package var manageSystemDNS: Bool
         package var relayServing: Bool
@@ -70,7 +70,7 @@ package final class VPNResolverOverrideController {
     }
 
     package func decide(_ inputs: Inputs) -> VPNResolverOverrideAction {
-        VPNResolverOverridePolicy.decide(VPNResolverOverrideInput(
+        DNSEntryPolicy.decide(VPNResolverOverrideInput(
             helperSupports: support != .unsupported,
             manageSystemDNS: inputs.manageSystemDNS,
             relayServing: inputs.relayServing,
@@ -103,7 +103,7 @@ package final class VPNResolverOverrideController {
         switch result {
         case .success(.disarmed):
             emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_disarmed", detail: "reason=\(reason.rawValue)"), .notice)
-            if fresh { forget(withdrawal: VPNDNSOverrideReason.disarmed.rawValue) }
+            if fresh { forget(withdrawal: DNSEntryReason.disarmed.rawValue) }
         case .success(.unsupported):
             if fresh { markUnsupported() }
         case .success(let reply):
@@ -165,7 +165,7 @@ package final class VPNResolverOverrideController {
         let ours = [unconfirmed, armed].compactMap { $0 }
         guard let state, state.owned,
               let held = ours.first(where: { $0.service == state.serviceID && $0.servers == state.servers }) else {
-            forget(withdrawal: state == nil ? VPNDNSOverrideReason.helperStopping.rawValue : "rearmed")
+            forget(withdrawal: state == nil ? DNSEntryReason.helperStopping.rawValue : "rearmed")
             return
         }
         armed = held

@@ -138,7 +138,7 @@ final class HelperEventLoop {
         return .watching
     }
 
-    private static let tickNanoseconds = UInt64(VPNDNSOverridePublisher.tickSeconds) * 1_000_000_000
+    private static let tickNanoseconds = UInt64(DNSEntryPublisher.tickSeconds) * 1_000_000_000
 
     private static var errnoText: String { String(cString: strerror(errno)) }
 }

@@ -239,12 +239,12 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
     private var _failingSetenv: Set<String> = []
 
     /// The dynamic store as the helper's session sees it.
-    package let vpnDNSStore = FakeVPNDNSStore()
+    package let vpnDNSStore = FakeDNSEntryStore()
     /// The relay the helper's key names; a scripted fake unless the caller hands in a real one.
     package let vpnDNSRelay: any FakeMachineFailoverRelay
     private let vpnDNSLock = NSLock()
-    private var vpnDNSPublisher: VPNDNSOverridePublisher!
-    private var _vpnDNSOutcomes: [VPNDNSOverrideOutcome] = []
+    private var vpnDNSPublisher: DNSEntryPublisher!
+    private var _vpnDNSOutcomes: [DNSEntryOutcome] = []
     private var _vpnDNSOverrideSupported = true
     private var _callerPID: pid_t = 4_242
     private var _resolverOrderIgnoresOwnKey = false
@@ -498,7 +498,7 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
         set { lock.withLock { _resolverOrderIgnoresOwnKey = newValue } }
     }
 
-    package var vpnDNSOverrideOutcomes: [VPNDNSOverrideOutcome] {
+    package var vpnDNSOverrideOutcomes: [DNSEntryOutcome] {
         vpnDNSLock.withLock { _vpnDNSOutcomes }
     }
 
@@ -536,12 +536,12 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
     }
 
     @discardableResult
-    private func withVPNDNSPublisher<T>(_ body: (VPNDNSOverridePublisher) throws -> T) rethrows -> T {
+    private func withVPNDNSPublisher<T>(_ body: (DNSEntryPublisher) throws -> T) rethrows -> T {
         try vpnDNSLock.withLock { try body(vpnDNSPublisher) }
     }
 
-    private func makeVPNDNSPublisher() -> VPNDNSOverridePublisher {
-        VPNDNSOverridePublisher(
+    private func makeVPNDNSPublisher() -> DNSEntryPublisher {
+        DNSEntryPublisher(
             store: vpnDNSStore,
             relay: vpnDNSRelay,
             report: { [unowned self] outcome in _vpnDNSOutcomes.append(outcome) }
@@ -672,13 +672,13 @@ package final class FakeMachine: PrivilegeClient, @unchecked Sendable {
 }
 
 /// The helper's store session over an in-memory store: the VPN's keys, and one temporary key that dies with the session.
-package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
+package final class FakeDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     package struct Tunnel: Equatable, Sendable {
-        package var dns: [String: VPNDNSValue]?
+        package var dns: [String: DNSEntryValue]?
         package var ipv4: Bool
         package var overridePrimary: Bool
 
-        package init(dns: [String: VPNDNSValue]?, ipv4: Bool = true, overridePrimary: Bool = true) {
+        package init(dns: [String: DNSEntryValue]?, ipv4: Bool = true, overridePrimary: Bool = true) {
             self.dns = dns
             self.ipv4 = ipv4
             self.overridePrimary = overridePrimary
@@ -688,7 +688,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
     private let lock = NSLock()
     private var _services: [String: Tunnel] = [:]
     private var _primary: String?
-    private var _ownKey: [String: VPNDNSValue]?
+    private var _ownKey: [String: DNSEntryValue]?
     private var _failsRemove = false
     private var _failsPublish = false
     private var _failsRead = false
@@ -713,7 +713,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         notify?()
     }
 
-    package func connectFullTunnel(_ service: String, servers: [String], extra: [String: VPNDNSValue] = [:]) {
+    package func connectFullTunnel(_ service: String, servers: [String], extra: [String: DNSEntryValue] = [:]) {
         var dns = extra
         dns["ServerAddresses"] = .strings(servers)
         changed {
@@ -756,7 +756,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         lock.withLock { _ownKey = nil }
     }
 
-    package var ownKey: [String: VPNDNSValue]? { lock.withLock { _ownKey } }
+    package var ownKey: [String: DNSEntryValue]? { lock.withLock { _ownKey } }
 
     package var failsRemove: Bool {
         get { lock.withLock { _failsRemove } }
@@ -787,10 +787,10 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         return servers
     }
 
-    package func dns(service: String) -> VPNDNSRead {
+    package func dns(service: String) -> DNSEntryVPNRead {
         lock.withLock {
             guard !_failsVPNRead else { return .unreadable("read failed") }
-            return _services[service]?.dns.map(VPNDNSRead.value) ?? .absent
+            return _services[service]?.dns.map(DNSEntryVPNRead.value) ?? .absent
         }
     }
 
@@ -802,7 +802,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         lock.withLock { _primary }
     }
 
-    package func ownKeyState() -> VPNDNSOwnKeyState {
+    package func ownKeyState() -> DNSEntryKeyState {
         lock.withLock {
             guard !_failsRead else { return .unreadable("read failed") }
             return _ownKey == nil ? .absent : .present
@@ -810,7 +810,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
     }
 
     /// As `SCDynamicStoreAddTemporaryValue`: an add over any existing key fails, this session's own included.
-    package func publishOwnKey(_ value: [String: VPNDNSValue]) -> VPNDNSPublishResult {
+    package func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult {
         lock.withLock {
             guard !_failsPublish else { return .failed }
             guard _ownKey == nil else { return .collision }
@@ -820,7 +820,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
     }
 
     /// Another session's key at the own key's path.
-    package func placeForeignKey(_ value: [String: VPNDNSValue]) {
+    package func placeForeignKey(_ value: [String: DNSEntryValue]) {
         lock.withLock { _ownKey = value }
     }
 
@@ -847,7 +847,7 @@ package final class FakeVPNDNSStore: VPNDNSStore, @unchecked Sendable {
 }
 
 /// The fake machine also starts the relay and restarts failed halves.
-package protocol FakeMachineFailoverRelay: VPNDNSFailoverRelay, Sendable {
+package protocol FakeMachineFailoverRelay: DNSEntryRelay, Sendable {
     func start(targetPort: Int) -> [String]
     func restartDeadHalves() -> (restarted: Bool, failures: [String])
 }
@@ -916,7 +916,7 @@ package final class FakeDNSFailoverRelay: FakeMachineFailoverRelay, @unchecked S
     package func setMode(_ mode: DNSFailoverMode) { lock.withLock { _mode = mode } }
 
     package func setFailoverServers(_ servers: [String]) {
-        let usable = VPNDNSOverrideValidation.failoverServers(servers)
+        let usable = DNSEntryValidation.failoverServers(servers)
         lock.withLock { _servers = usable }
     }
 

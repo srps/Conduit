@@ -334,7 +334,7 @@ package final class RuntimeHost {
     let networkReadsLanded = NIOLockedValueBox<UInt64>(0)
     /// One delivery to the owner for a burst of ended reads while a hold waits.
     let networkReadLandings = CoalescedObserverDelivery()
-    let vpnDNSOverride: VPNResolverOverrideController
+    let vpnDNSOverride: DNSEntryController
     var vpnDNSOverrideHeldSet: LiveSplitDNSDetection.DetectedSet?
     /// The hold mark a reading satisfied while a set was held for the 0049 pass; the hold opens when that set is applied.
     var networkTrustOpensWithHeldSet: UInt64?
@@ -564,7 +564,7 @@ package final class RuntimeHost {
         // DNS module's slot orders the relay's, and the tunnel lifecycle the resolver's, so their place in the queue only delays them.
         let platformWork = PlatformWork(label: "io.github.srps.Conduit.daemon.platform-work")
         self.platformWork = platformWork
-        self.vpnDNSOverride = VPNResolverOverrideController(
+        self.vpnDNSOverride = DNSEntryController(
             client: auditedPrivilegeClient, work: platformWork,
             resolverOrder: ScutilResolverOrder(run: effects.commandRunner)
         ) { [logger] event, level in

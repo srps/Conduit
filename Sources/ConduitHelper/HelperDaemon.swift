@@ -89,10 +89,10 @@ enum HelperDaemon {
         }
         callerIdentity = loadCallerIdentity()
         VPNDNSOverrideLegacyCheck.check(file: VPNDNSOverrideLegacyFile()) { HelperLog.error($0.logLine) }
-        let store = SCDynamicStoreVPNDNSStore(changed: loop.storeTrigger)
-        let expiry = VPNDNSOverrideExpiry()
-        vpnDNSOverride = VPNDNSOverridePublisher(store: store, relay: failoverRelay, expiry: expiry, report: logVPNDNSOverride)
-        VPNDNSOverrideWatchdog.start(expiry: expiry, store: store)
+        let store = SCDynamicStoreDNSEntryStore(changed: loop.storeTrigger)
+        let expiry = DNSEntryExpiry()
+        vpnDNSOverride = DNSEntryPublisher(store: store, relay: failoverRelay, expiry: expiry, report: logVPNDNSOverride)
+        DNSEntryWatchdog.start(expiry: expiry, store: store)
         HelperLog.notice("ConduitHelper daemon listening on \(socketPath)")
 
         while true {
@@ -588,9 +588,9 @@ enum HelperDaemon {
     )
 
     /// Set in `run` once the loop exists, before the first request is served.
-    nonisolated(unsafe) private static var vpnDNSOverride: VPNDNSOverridePublisher!
+    nonisolated(unsafe) private static var vpnDNSOverride: DNSEntryPublisher!
 
-    private static func logVPNDNSOverride(_ outcome: VPNDNSOverrideOutcome) {
+    private static func logVPNDNSOverride(_ outcome: DNSEntryOutcome) {
         if outcome.isFailure {
             HelperLog.error(outcome.logLine)
         } else {
@@ -623,7 +623,7 @@ enum HelperDaemon {
     private static func armVPNDNSOverride(values: [String], peerPID: pid_t?) -> (HelperResponse, HelperAuditOutcome) {
         let service = values.first ?? ""
         let servers = Array(values.dropFirst())
-        guard VPNDNSOverridePublisher.isValidArm(service: service, servers: servers) else {
+        guard DNSEntryPublisher.isValidArm(service: service, servers: servers) else {
             return (.error("Invalid VPN DNS override"), .invalidArguments)
         }
         guard let peerPID else {

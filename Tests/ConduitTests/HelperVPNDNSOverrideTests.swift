@@ -44,8 +44,8 @@ final class HelperVPNDNSOverrideTests: XCTestCase {
         XCTAssertEqual(HelperCommand.vpnDNSOverrideDisarm.rawValue, "vpn-dns-override-disarm")
         XCTAssertEqual(HelperCommand.vpnDNSOverrideStatus.rawValue, "vpn-dns-override-status")
         XCTAssertEqual(HelperFeature.vpnDNSOverride.rawValue, "vpn-dns-override-key")
-        XCTAssertEqual(HelperConstants.vpnDNSOverrideServiceID, "io.github.srps.Conduit.dns-relay")
-        XCTAssertNil(UUID(uuidString: HelperConstants.vpnDNSOverrideServiceID))
+        XCTAssertEqual(HelperConstants.dnsEntryServiceID, "io.github.srps.Conduit.dns-relay")
+        XCTAssertNil(UUID(uuidString: HelperConstants.dnsEntryServiceID))
         XCTAssertFalse([53, 5353].contains(HelperConstants.vpnDNSOverrideRelayPort))
         XCTAssertEqual(HelperProtocolVersion.current, 5)
     }
@@ -217,7 +217,7 @@ final class HelperVPNDNSOverrideTests: XCTestCase {
         try machine.execute(.startDNSRelay, values: ["5053"])
         XCTAssertNil(machine.vpnDNSStore.ownKey, "the probe at the arm found no relay; the next tick's probe decides")
         machine.tickVPNDNSOverride()
-        XCTAssertEqual(machine.vpnDNSStore.ownKey, VPNDNSOverridePublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort))
+        XCTAssertEqual(machine.vpnDNSStore.ownKey, DNSEntryPublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort))
         XCTAssertEqual(machine.vpnDNSStore.serverAddresses(service), servers, "the VPN's key is never written")
         XCTAssertEqual(machine.fakeFailoverRelay?.servers, servers)
     }

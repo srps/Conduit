@@ -589,7 +589,7 @@ BoundHeld == (okey /\ h.pub) => h.unverified <= UnverifiedTicks
 VPNKeyUntouched == ~ghost.vwritten
 
 \* After a DNS Stop, until the next DNS Start, the app sends no new arm: a Stop that kept the relay
-\* serving stays disarmed (8a29485, RuntimeHostVPNDNSOverrideTests). An arm already in flight when the
+\* serving stays disarmed (8a29485, RuntimeHostDNSEntryTests). An arm already in flight when the
 \* Stop begins is not new; the Stop's disarm follows it. Harm: resolver #1 returns behind a Stop.
 ArmsOnlyWhileDNSOn == ~ghost.armStopped
 

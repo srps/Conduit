@@ -6,19 +6,19 @@ import XCTest
 @testable import PlatformMac
 @testable import ProxyKernel
 
-final class VPNDNSOverridePublisherTests: XCTestCase {
+final class DNSEntryPublisherTests: XCTestCase {
     private let service = "com.cisco.anyconnect"
     private let servers = ["192.0.2.53", "198.51.100.53"]
     private let owner: pid_t = 4_242
-    private var key: [String: VPNDNSValue] { VPNDNSOverridePublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort) }
+    private var key: [String: DNSEntryValue] { DNSEntryPublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort) }
 
     private final class Rig {
-        let store = FakeVPNDNSStore()
+        let store = FakeDNSEntryStore()
         let relay = FakeDNSFailoverRelay()
-        var outcomes: [VPNDNSOverrideOutcome] = []
-        let expiry = VPNDNSOverrideExpiry()
+        var outcomes: [DNSEntryOutcome] = []
+        let expiry = DNSEntryExpiry()
         var clock: UInt64 = 1_000_000_000_000
-        lazy var publisher = VPNDNSOverridePublisher(
+        lazy var publisher = DNSEntryPublisher(
             store: store, relay: relay, now: { [unowned self] in clock }, expiry: expiry
         ) { [unowned self] in
             outcomes.append($0)
@@ -29,9 +29,9 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
             expiry.expire(now: clock + UInt64(seconds * 1_000_000_000)) { store.removeOwnKey() }
         }
 
-        /// One helper tick, `VPNDNSOverridePublisher.tickSeconds` after the last.
+        /// One helper tick, `DNSEntryPublisher.tickSeconds` after the last.
         func tick() {
-            clock += UInt64(VPNDNSOverridePublisher.tickSeconds) * 1_000_000_000
+            clock += UInt64(DNSEntryPublisher.tickSeconds) * 1_000_000_000
             publisher.tick()
         }
     }
@@ -77,7 +77,7 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
         let rig = rig()
         for (service, servers) in [
             (service, ["127.0.0.1"]), (service, ["0.0.0.0"]), (service, [String]()), ("a/b", servers),
-            (HelperConstants.vpnDNSOverrideServiceID, servers), (service, Array(repeating: "192.0.2.1", count: 17)),
+            (HelperConstants.dnsEntryServiceID, servers), (service, Array(repeating: "192.0.2.1", count: 17)),
         ] {
             XCTAssertFalse(rig.publisher.arm(service: service, servers: servers, owner: owner), "\(service) \(servers)")
         }
@@ -87,7 +87,7 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
     }
 
     func testEachConditionHoldsTheKeyBackWithItsReason() {
-        let cases: [(String, VPNDNSOverrideReason, (Rig) -> Void)] = [
+        let cases: [(String, DNSEntryReason, (Rig) -> Void)] = [
             ("no VPN key", .vpnChanged, { $0.store.clientRemove(self.service) }),
             ("other servers", .vpnChanged, { $0.store.clientRewrite(self.service, servers: ["203.0.113.53"]) }),
             ("a split tunnel", .vpnChanged, {
@@ -268,7 +268,7 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
 
     func testAKeyThisSessionDidNotAddIsACollisionAndIsLeftAlone() {
         let rig = rig()
-        let foreign = VPNDNSOverridePublisher.ownKey(port: 5_300)
+        let foreign = DNSEntryPublisher.ownKey(port: 5_300)
         rig.store.placeForeignKey(foreign)
         _ = armed(rig)
         XCTAssertFalse(rig.publisher.published)
@@ -401,7 +401,7 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
     func testAKeyAnotherSessionAddsAfterTheWatchdogTookOursIsLeftAlone() {
         let rig = armed(rig())
         XCTAssertEqual(rig.expire(after: 30), true)
-        let foreign = VPNDNSOverridePublisher.ownKey(port: 5300)
+        let foreign = DNSEntryPublisher.ownKey(port: 5300)
         rig.store.placeForeignKey(foreign)
         rig.clock += 30 * 1_000_000_000
         rig.publisher.disarm(.disarmed)
@@ -412,20 +412,20 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
     }
 
     /// The own key's reads, with the watchdog's wake run on its own thread right after the first one.
-    private final class WatchdogAfterRead: VPNDNSStore, @unchecked Sendable {
-        let store: FakeVPNDNSStore
+    private final class WatchdogAfterRead: DNSEntryStore, @unchecked Sendable {
+        let store: FakeDNSEntryStore
         var afterOwnKeyRead: (() -> Void)?
 
-        init(_ store: FakeVPNDNSStore) { self.store = store }
+        init(_ store: FakeDNSEntryStore) { self.store = store }
 
-        func dns(service: String) -> VPNDNSRead { store.dns(service: service) }
+        func dns(service: String) -> DNSEntryVPNRead { store.dns(service: service) }
         func overridesPrimary(service: String) -> Bool { store.overridesPrimary(service: service) }
         func primaryService() -> String? { store.primaryService() }
-        func publishOwnKey(_ value: [String: VPNDNSValue]) -> VPNDNSPublishResult { store.publishOwnKey(value) }
+        func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult { store.publishOwnKey(value) }
         func removeOwnKey() -> Bool { store.removeOwnKey() }
         func closeSession() { store.closeSession() }
 
-        func ownKeyState() -> VPNDNSOwnKeyState {
+        func ownKeyState() -> DNSEntryKeyState {
             let state = store.ownKeyState()
             afterOwnKeyRead?()
             afterOwnKeyRead = nil
@@ -439,14 +439,14 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
     }
 
     func testTheOldDeadlineCannotTakeTheKeyFromATickThatConfirmedIt() {
-        let fake = FakeVPNDNSStore()
+        let fake = FakeDNSEntryStore()
         fake.connectFullTunnel(service, servers: servers)
         let store = WatchdogAfterRead(fake)
         let relay = FakeDNSFailoverRelay()
         _ = relay.start(targetPort: 5053)
-        let expiry = VPNDNSOverrideExpiry()
+        let expiry = DNSEntryExpiry()
         let clock = Box<UInt64>(1_000_000_000_000)
-        let publisher = VPNDNSOverridePublisher(store: store, relay: relay, now: { clock.value }, expiry: expiry) { _ in }
+        let publisher = DNSEntryPublisher(store: store, relay: relay, now: { clock.value }, expiry: expiry) { _ in }
         XCTAssertTrue(publisher.arm(service: service, servers: servers, owner: owner))
         let oldDeadline = clock.value + 30 * 1_000_000_000
         clock.value = oldDeadline
@@ -673,11 +673,11 @@ final class VPNDNSOverridePublisherTests: XCTestCase {
 
     func testFailoverServersFilterAndDedupe() {
         XCTAssertEqual(
-            VPNDNSOverrideValidation.failoverServers(["192.0.2.53", "127.0.0.1", "::1", "0.0.0.0", "::", "192.0.2.53", "2001:db8::53", "x"]),
+            DNSEntryValidation.failoverServers(["192.0.2.53", "127.0.0.1", "::1", "0.0.0.0", "::", "192.0.2.53", "2001:db8::53", "x"]),
             ["192.0.2.53", "2001:db8::53"]
         )
         for address in ["0.0.0.0", "::", "127.0.0.1", "127.255.0.1", "::1", "::ffff:127.0.0.1"] {
-            XCTAssertFalse(VPNDNSOverrideValidation.isTunnelServer(address), address)
+            XCTAssertFalse(DNSEntryValidation.isTunnelServer(address), address)
         }
     }
 }

@@ -589,14 +589,14 @@ final class DNSFailoverRelayTests: XCTestCase {
     /// The publisher over a real relay, on a clock the test moves a tick at a time.
     private final class Override: @unchecked Sendable {
         let service = "com.cisco.anyconnect"
-        let store = FakeVPNDNSStore()
+        let store = FakeDNSEntryStore()
         var now: UInt64 = 1_000_000_000_000
-        var outcomes: [VPNDNSOverrideOutcome] = []
-        var publisher: VPNDNSOverridePublisher!
+        var outcomes: [DNSEntryOutcome] = []
+        var publisher: DNSEntryPublisher!
 
         init(relay: DNSFailoverRelay) {
             store.connectFullTunnel(service, servers: ["192.0.2.53"])
-            publisher = VPNDNSOverridePublisher(store: store, relay: relay, now: { [unowned self] in now }) { [unowned self] in
+            publisher = DNSEntryPublisher(store: store, relay: relay, now: { [unowned self] in now }) { [unowned self] in
                 outcomes.append($0)
             }
             XCTAssertTrue(publisher.arm(service: service, servers: ["192.0.2.53"], owner: 1))
@@ -604,7 +604,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         }
 
         func tick() {
-            now += UInt64(VPNDNSOverridePublisher.tickSeconds) * 1_000_000_000
+            now += UInt64(DNSEntryPublisher.tickSeconds) * 1_000_000_000
             publisher.tick()
         }
     }

@@ -6,8 +6,8 @@ import SystemConfiguration
 
 /// The helper's own store session. Root only. The helper's loop calls it, and the expiry watchdog calls `removeOwnKey`;
 /// the session is reached only under `lock`.
-final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
-    private static var ownKey: CFString { "State:/Network/Service/\(HelperConstants.vpnDNSOverrideServiceID)/DNS" as CFString }
+final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
+    private static var ownKey: CFString { "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS" as CFString }
     private static let notificationPatterns = ["State:/Network/Service/[^/]+/DNS", "State:/Network/Service/[^/]+/IPv4"]
     private static let notificationKeys = ["State:/Network/Global/IPv4"]
 
@@ -31,7 +31,7 @@ final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
             nil, "io.github.srps.Conduit.Helper.vpn-dns-override" as CFString, options,
             { _, _, info in
                 guard let info else { return }
-                Unmanaged<SCDynamicStoreVPNDNSStore>.fromOpaque(info).takeUnretainedValue().changed()
+                Unmanaged<SCDynamicStoreDNSEntryStore>.fromOpaque(info).takeUnretainedValue().changed()
             },
             &context
         ) else {
@@ -65,14 +65,14 @@ final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         withStore(orElse: nil) { SCDynamicStoreCopyValue($0, key) as? [String: Any] }
     }
 
-    func dns(service: String) -> VPNDNSRead {
+    func dns(service: String) -> DNSEntryVPNRead {
         withStore(orElse: .unreadable("no session")) { store in
             guard let copied = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/DNS" as CFString) else {
                 let status = SCError()
                 return status == kSCStatusNoKey ? .absent : .unreadable(String(cString: SCErrorString(status)))
             }
             guard let raw = copied as? [String: Any] else { return .unreadable("not a dictionary") }
-            return .value(raw.compactMapValues(VPNDNSPropertyList.value))
+            return .value(raw.compactMapValues(DNSEntryPropertyList.value))
         }
     }
 
@@ -84,7 +84,7 @@ final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         copy("State:/Network/Global/IPv4" as CFString)?["PrimaryService"] as? String
     }
 
-    func ownKeyState() -> VPNDNSOwnKeyState {
+    func ownKeyState() -> DNSEntryKeyState {
         withStore(orElse: .unreadable("no session")) { store in
             if SCDynamicStoreCopyValue(store, Self.ownKey) != nil { return .present }
             let status = SCError()
@@ -92,8 +92,8 @@ final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
         }
     }
 
-    func publishOwnKey(_ value: [String: VPNDNSValue]) -> VPNDNSPublishResult {
-        let dictionary = value.mapValues(VPNDNSPropertyList.object) as NSDictionary
+    func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult {
+        let dictionary = value.mapValues(DNSEntryPropertyList.object) as NSDictionary
         return withStore(orElse: .failed) { store in
             if SCDynamicStoreAddTemporaryValue(store, Self.ownKey, dictionary) { return .added }
             let status = SCError()
@@ -122,10 +122,10 @@ final class SCDynamicStoreVPNDNSStore: VPNDNSStore, @unchecked Sendable {
 
 /// Withdraws the published key at its deadline even while a command holds the helper's loop, between the loop's steps;
 /// the loop's next step learns of it and reports the withdrawal.
-enum VPNDNSOverrideWatchdog {
+enum DNSEntryWatchdog {
     static let intervalMilliseconds: UInt32 = 250
 
-    static func start(expiry: VPNDNSOverrideExpiry, store: SCDynamicStoreVPNDNSStore) {
+    static func start(expiry: DNSEntryExpiry, store: SCDynamicStoreDNSEntryStore) {
         let thread = Thread {
             var refusing = false
             while true {
@@ -134,7 +134,7 @@ enum VPNDNSOverrideWatchdog {
                 switch removed {
                 case true?:
                     HelperLog.warning("vpn-dns-override expired: no confirmed answer within "
-                        + "\(VPNDNSOverridePublisher.unverifiedSecondsToWithdraw) s while the helper was busy; key removed")
+                        + "\(DNSEntryPublisher.unverifiedSecondsToWithdraw) s while the helper was busy; key removed")
                 case false?:
                     if !refusing {
                         HelperLog.error("vpn-dns-override expired: the store refused the removal; "
@@ -152,8 +152,8 @@ enum VPNDNSOverrideWatchdog {
     }
 }
 
-enum VPNDNSPropertyList {
-    static func value(_ item: Any) -> VPNDNSValue? {
+enum DNSEntryPropertyList {
+    static func value(_ item: Any) -> DNSEntryValue? {
         if let string = item as? String { return .string(string) }
         if let number = item as? NSNumber { return scalar(number) }
         if let array = item as? [Any] {
@@ -168,13 +168,13 @@ enum VPNDNSPropertyList {
         return nil
     }
 
-    private static func scalar(_ number: NSNumber) -> VPNDNSValue? {
+    private static func scalar(_ number: NSNumber) -> DNSEntryValue? {
         if CFGetTypeID(number) == CFBooleanGetTypeID() { return .bool(number.boolValue) }
         guard !CFNumberIsFloatType(number) else { return nil }
         return .number(number.intValue)
     }
 
-    static func object(_ value: VPNDNSValue) -> Any {
+    static func object(_ value: DNSEntryValue) -> Any {
         switch value {
         case .string(let string): return string as NSString
         case .number(let number): return NSNumber(value: number)

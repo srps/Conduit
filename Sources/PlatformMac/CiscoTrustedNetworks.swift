@@ -220,7 +220,7 @@ package struct CiscoTrustedNetworksImport: Sendable {
         let domains = unique(settings.domains.map(TrustedNetwork.normalizedDomain))
         let servers = unique(settings.servers)
         let keptDomains = domains.filter(TrustedNetwork.isDomainPattern)
-        let keptServers = servers.filter { IPAddressSyntax.isLiteral($0) && !VPNDNSOverrideValidation.isLoopback($0) }
+        let keptServers = servers.filter { IPAddressSyntax.isLiteral($0) && !DNSEntryValidation.isLoopback($0) }
         let refused = domains.count - keptDomains.count + servers.count - keptServers.count
         let problem: String? = if let index = domains.firstIndex(where: { !TrustedNetwork.isDomainPattern($0) }) {
             "domain \(index + 1) is not a domain name, or * and one"

@@ -526,14 +526,14 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
 
     private static func overrideState(_ wire: HelperVPNDNSOverrideStatus?) throws -> VPNDNSOverrideState? {
         guard let wire else { return nil }
-        guard VPNDNSOverrideValidation.isServiceID(wire.serviceID),
-              (1...VPNDNSOverrideValidation.maximumServers).contains(wire.servers.count),
-              wire.servers.allSatisfy(VPNDNSOverrideValidation.isTunnelServer) else {
+        guard DNSEntryValidation.isServiceID(wire.serviceID),
+              (1...DNSEntryValidation.maximumServers).contains(wire.servers.count),
+              wire.servers.allSatisfy(DNSEntryValidation.isTunnelServer) else {
             throw PrivilegeClientError.communicationFailed("Unreadable VPN DNS override status from the helper")
         }
         return VPNDNSOverrideState(
             serviceID: wire.serviceID, servers: wire.servers, published: wire.published,
-            reason: wire.reason.flatMap(VPNDNSOverrideReason.init(rawValue:))?.rawValue
+            reason: wire.reason.flatMap(DNSEntryReason.init(rawValue:))?.rawValue
                 ?? wire.reason.map { _ in "unknown" },
             owned: wire.owned,
             port: wire.port.flatMap { (1...65_535).contains($0) ? $0 : nil }
@@ -568,8 +568,8 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
         case .ping, .dnsRelayStatus, .stopDNSRelay, .stopTCPRelay, .vpnDNSOverrideDisarm, .vpnDNSOverrideStatus:
             return
         case .vpnDNSOverrideArm:
-            guard (2...17).contains(values.count), VPNDNSOverrideValidation.isServiceID(values[0]),
-                  values.dropFirst().allSatisfy(VPNDNSOverrideValidation.isTunnelServer) else {
+            guard (2...17).contains(values.count), DNSEntryValidation.isServiceID(values[0]),
+                  values.dropFirst().allSatisfy(DNSEntryValidation.isTunnelServer) else {
                 throw PrivilegeClientError.executionFailed("invalid VPN DNS override")
             }
         case .startDNSRelay:

@@ -124,7 +124,7 @@ private func splitTunnel() -> PushedResolver {
     PushedResolver(serviceID: "split", interface: "utun3", domains: ["corp.example"], servers: ["192.0.2.10"])
 }
 
-final class VPNResolverOverridePolicyTests: XCTestCase {
+final class DNSEntryPolicyTests: XCTestCase {
     private func input(
         _ resolvers: [PushedResolver] = [fullTunnel()],
         inUse: Set<String> = Set(tunnelServers),
@@ -140,26 +140,26 @@ final class VPNResolverOverridePolicyTests: XCTestCase {
     }
 
     func testAFullTunnelWhoseServersAreInUseIsArmed() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input()), .arm(target))
+        XCTAssertEqual(DNSEntryPolicy.decide(input()), .arm(target))
     }
 
     func testASplitTunnelIsNeverArmed() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input([splitTunnel()])), .none)
+        XCTAssertEqual(DNSEntryPolicy.decide(input([splitTunnel()])), .none)
     }
 
     func testTwoFullTunnelsAreNeitherArmedNorKept() {
         let two = [fullTunnel(), fullTunnel("other", servers: ["203.0.113.53"], interface: "utun7")]
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input(two)), .none)
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input(two, armed: target)), .disarm(.notInUse))
+        XCTAssertEqual(DNSEntryPolicy.decide(input(two)), .none)
+        XCTAssertEqual(DNSEntryPolicy.decide(input(two, armed: target)), .disarm(.notInUse))
     }
 
     func testALiveSetWithoutEveryTunnelServerWaitsAndDisarms() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input(inUse: [tunnelServers[0]])), .none)
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input(inUse: [tunnelServers[0]], armed: target)), .disarm(.notInUse))
+        XCTAssertEqual(DNSEntryPolicy.decide(input(inUse: [tunnelServers[0]])), .none)
+        XCTAssertEqual(DNSEntryPolicy.decide(input(inUse: [tunnelServers[0]], armed: target)), .disarm(.notInUse))
     }
 
     func testAReadingWithNoFullTunnelDisarms() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input([], armed: target)), .disarm(.notInUse))
+        XCTAssertEqual(DNSEntryPolicy.decide(input([], armed: target)), .disarm(.notInUse))
     }
 
     func testEachPreconditionDisarmsWithItsReason() {
@@ -170,26 +170,26 @@ final class VPNResolverOverridePolicyTests: XCTestCase {
             (.gate, { $0.entriesWanted = false }),
         ]
         for (reason, configure) in cases {
-            XCTAssertEqual(VPNResolverOverridePolicy.decide(input(armed: target, configure: configure)), .disarm(reason))
-            XCTAssertEqual(VPNResolverOverridePolicy.decide(input(configure: configure)), .none, "nothing armed, nothing sent")
+            XCTAssertEqual(DNSEntryPolicy.decide(input(armed: target, configure: configure)), .disarm(reason))
+            XCTAssertEqual(DNSEntryPolicy.decide(input(configure: configure)), .none, "nothing armed, nothing sent")
         }
     }
 
     func testAMatchingArmIsKeptAndNewServersAreArmedAgain() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input(armed: target)), .none)
+        XCTAssertEqual(DNSEntryPolicy.decide(input(armed: target)), .none)
         let moved = ["203.0.113.53"]
         XCTAssertEqual(
-            VPNResolverOverridePolicy.decide(input([fullTunnel(servers: moved)], inUse: Set(moved), armed: target)),
+            DNSEntryPolicy.decide(input([fullTunnel(servers: moved)], inUse: Set(moved), armed: target)),
             .arm(VPNResolverOverrideArm(service: service, servers: moved))
         )
     }
 
     func testAnUnsupportedHelperIsNeverAskedToArm() {
-        XCTAssertEqual(VPNResolverOverridePolicy.decide(input { $0.helperSupports = false }), .none)
+        XCTAssertEqual(DNSEntryPolicy.decide(input { $0.helperSupports = false }), .none)
     }
 }
 
-final class VPNResolverOverrideControllerTests: XCTestCase {
+final class DNSEntryControllerTests: XCTestCase {
     @RuntimeActor private final class Events {
         var lines: [String] = []
     }
@@ -198,9 +198,9 @@ final class VPNResolverOverrideControllerTests: XCTestCase {
     @RuntimeActor private var events: [String] { recorded.lines }
     private let order = FakeResolverOrder(first: ours)
 
-    @RuntimeActor private func controller(_ client: ScriptedVPNDNSOverrideClient) -> VPNResolverOverrideController {
+    @RuntimeActor private func controller(_ client: ScriptedVPNDNSOverrideClient) -> DNSEntryController {
         let recorded = self.recorded
-        return VPNResolverOverrideController(
+        return DNSEntryController(
             client: client, work: PlatformWork(label: "test.vpn-override"), resolverOrder: order
         ) { event, _ in
             recorded.lines.append("\(event.event) \(event.detail ?? "")")
@@ -209,7 +209,7 @@ final class VPNResolverOverrideControllerTests: XCTestCase {
 
     nonisolated private func inputs(
         _ resolvers: [PushedResolver] = [fullTunnel()], inUse: Set<String> = Set(tunnelServers), entriesWanted: Bool = true
-    ) -> VPNResolverOverrideController.Inputs {
+    ) -> DNSEntryController.Inputs {
         .init(
             manageSystemDNS: true, relayServing: true, entriesWanted: entriesWanted,
             reading: PushedResolverReading(resolvers: resolvers), serversInUse: inUse

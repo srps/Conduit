@@ -529,7 +529,7 @@ public enum HelperConstants {
     /// Where a helper that rewrote the VPN's key kept its originals; read once at start, then deleted.
     package static let legacyVPNDNSOverrideRecordPath = "/var/run/io.github.srps.Conduit.Helper/vpn-dns-override.json"
     /// Not a UUID, so no VPN client's service shares it.
-    package static let vpnDNSOverrideServiceID = "io.github.srps.Conduit.dns-relay"
+    package static let dnsEntryServiceID = "io.github.srps.Conduit.dns-relay"
     /// The fail-safe relay the helper's own key names; the relay on `:53` serves the physical services.
     package static let vpnDNSOverrideRelayPort = 15353
 }

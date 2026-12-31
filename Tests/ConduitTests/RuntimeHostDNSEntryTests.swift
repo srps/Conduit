@@ -28,7 +28,7 @@ private actor RebindGate {
     }
 }
 
-final class RuntimeHostVPNDNSOverrideTests: XCTestCase {
+final class RuntimeHostDNSEntryTests: XCTestCase {
     private var harness: InteractiveHostHarness?
     private let tunnelServer = "192.0.2.53"
     private let corpIP = "198.51.100.10"

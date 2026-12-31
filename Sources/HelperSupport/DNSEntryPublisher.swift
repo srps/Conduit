@@ -6,7 +6,7 @@ import ProxyKernel
 
 // Single-threaded by contract: the helper calls it from its one loop, and `FakeMachine` from under a lock.
 
-package enum VPNDNSValue: Equatable, Sendable {
+package enum DNSEntryValue: Equatable, Sendable {
     case string(String)
     case number(Int)
     case bool(Bool)
@@ -15,22 +15,22 @@ package enum VPNDNSValue: Equatable, Sendable {
 }
 
 /// What a read of a VPN key found. A failed read is neither absence nor a change.
-package enum VPNDNSRead: Equatable, Sendable {
+package enum DNSEntryVPNRead: Equatable, Sendable {
     case absent
     /// The store failed; for the legacy restore, also a key holding a field that cannot be written back.
     case unreadable(String)
-    case value([String: VPNDNSValue])
+    case value([String: DNSEntryValue])
 }
 
 /// What a read of the own key found. A failed read is not absence.
-package enum VPNDNSOwnKeyState: Equatable, Sendable {
+package enum DNSEntryKeyState: Equatable, Sendable {
     case present
     case absent
     case unreadable(String)
 }
 
 /// Only `added` makes the key this session's: configd removes a temporary key only with the session that added it.
-package enum VPNDNSPublishResult: Equatable, Sendable {
+package enum DNSEntryPublishResult: Equatable, Sendable {
     case added
     /// The path already holds a key: another session's, or one a closed session left.
     case collision
@@ -38,13 +38,13 @@ package enum VPNDNSPublishResult: Equatable, Sendable {
 }
 
 /// The dynamic store as the publisher sees it: the VPN's keys read-only, and one key of its own.
-package protocol VPNDNSStore: AnyObject {
-    func dns(service: String) -> VPNDNSRead
+package protocol DNSEntryStore: AnyObject {
+    func dns(service: String) -> DNSEntryVPNRead
     func overridesPrimary(service: String) -> Bool
     func primaryService() -> String?
-    func ownKeyState() -> VPNDNSOwnKeyState
+    func ownKeyState() -> DNSEntryKeyState
     /// A temporary value of this store's session, which configd removes when the session ends.
-    func publishOwnKey(_ value: [String: VPNDNSValue]) -> VPNDNSPublishResult
+    func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult
     /// True once the key is gone, an absent key included.
     func removeOwnKey() -> Bool
     /// Ends the session, so configd removes its temporary key, and opens a fresh one.
@@ -52,7 +52,7 @@ package protocol VPNDNSStore: AnyObject {
 }
 
 /// The fail-safe relay the own key names; `DNSFailoverRelay` is the real one.
-package protocol VPNDNSFailoverRelay: AnyObject {
+package protocol DNSEntryRelay: AnyObject {
     /// Set only while both the UDP and the TCP half listen.
     var listeningPort: Int? { get }
     var mode: DNSFailoverMode { get }
@@ -81,16 +81,16 @@ package struct VPNDNSOverrideArm: Equatable, Sendable {
     }
 }
 
-package enum VPNDNSOverrideOutcome: Equatable, Sendable {
+package enum DNSEntryOutcome: Equatable, Sendable {
     case armed(service: String, servers: Int, owner: pid_t)
     case published(service: String, port: Int)
     case publishFailed(service: String)
     /// A key this session did not add holds the path: someone else's, so it is left alone and nothing is published.
     case publishCollision(service: String)
-    case withdrawn(service: String, reason: VPNDNSOverrideReason)
+    case withdrawn(service: String, reason: DNSEntryReason)
     case removalRefused(service: String)
     /// The session was closed after a refused removal, and no read has yet shown the key gone; retried each tick.
-    case cleanupPending(service: String, reason: VPNDNSOverrideReason)
+    case cleanupPending(service: String, reason: DNSEntryReason)
     case probeMissed(service: String, probe: DNSFailoverProbe, consecutive: Int)
     /// The VPN's key could not be read: the relay keeps the servers it last read from it.
     case failoverServersKept(service: String, reason: String)
@@ -157,7 +157,7 @@ extension DNSFailoverProbeOutcome {
 }
 
 /// Publishes the helper's own key while it is safe (decision 0049) and never writes the VPN's keys.
-package final class VPNDNSOverridePublisher {
+package final class DNSEntryPublisher {
     package static let tickSeconds = 10
     package static let refusedTicksToWithdraw = 2
     package static let silentTicksToWithdraw = 3
@@ -166,7 +166,7 @@ package final class VPNDNSOverridePublisher {
     package static let unverifiedSecondsToWithdraw = 30
     private static let unverifiedNanoseconds = UInt64(unverifiedSecondsToWithdraw) * 1_000_000_000
 
-    package static func ownKey(port: Int) -> [String: VPNDNSValue] {
+    package static func ownKey(port: Int) -> [String: DNSEntryValue] {
         [
             "ServerAddresses": .strings(["127.0.0.1"]),
             "ServerPort": .number(port),
@@ -175,16 +175,16 @@ package final class VPNDNSOverridePublisher {
         ]
     }
 
-    private let store: any VPNDNSStore
-    private let relay: any VPNDNSFailoverRelay
-    private let report: (VPNDNSOverrideOutcome) -> Void
+    private let store: any DNSEntryStore
+    private let relay: any DNSEntryRelay
+    private let report: (DNSEntryOutcome) -> Void
     package private(set) var arm: VPNDNSOverrideArm?
     package private(set) var published = false
     /// The key may still exist after a refused removal; nothing is published until a read shows it gone.
     package private(set) var cleanupPending = false
     /// A relay stop held back by the cleanup: it runs before anything is published, unless a Start supersedes it.
     package private(set) var relayStopPending = false
-    private var pendingReason: VPNDNSOverrideReason = .disarmed
+    private var pendingReason: DNSEntryReason = .disarmed
     private var publishedPort: Int?
     private var failoverService: String?
     private var probeOK = false
@@ -200,15 +200,15 @@ package final class VPNDNSOverridePublisher {
     private var lastPrimary: String??
     private var serversUnreadable = false
     private let now: () -> UInt64
-    private let expiry: VPNDNSOverrideExpiry?
+    private let expiry: DNSEntryExpiry?
 
     /// `now` is monotonic nanoseconds. `expiry`, when given, carries the published key's deadline to a watchdog.
     package init(
-        store: any VPNDNSStore,
-        relay: any VPNDNSFailoverRelay,
+        store: any DNSEntryStore,
+        relay: any DNSEntryRelay,
         now: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-        expiry: VPNDNSOverrideExpiry? = nil,
-        report: @escaping (VPNDNSOverrideOutcome) -> Void
+        expiry: DNSEntryExpiry? = nil,
+        report: @escaping (DNSEntryOutcome) -> Void
     ) {
         self.store = store
         self.relay = relay
@@ -218,9 +218,9 @@ package final class VPNDNSOverridePublisher {
     }
 
     package static func isValidArm(service: String, servers: [String]) -> Bool {
-        VPNDNSOverrideValidation.isServiceID(service) && service != HelperConstants.vpnDNSOverrideServiceID
-            && (1...VPNDNSOverrideValidation.maximumServers).contains(servers.count)
-            && servers.allSatisfy(VPNDNSOverrideValidation.isTunnelServer)
+        DNSEntryValidation.isServiceID(service) && service != HelperConstants.dnsEntryServiceID
+            && (1...DNSEntryValidation.maximumServers).contains(servers.count)
+            && servers.allSatisfy(DNSEntryValidation.isTunnelServer)
     }
 
     /// False for an arm out of shape; it changes nothing then. The owner is required: its exit is what withdraws the key
@@ -246,7 +246,7 @@ package final class VPNDNSOverridePublisher {
         reconcile()
     }
 
-    package func disarm(_ reason: VPNDNSOverrideReason) {
+    package func disarm(_ reason: DNSEntryReason) {
         step {
             arm = nil
             resetProbe()
@@ -414,15 +414,15 @@ package final class VPNDNSOverridePublisher {
         }
     }
 
-    private func hold(_ arm: VPNDNSOverrideArm) -> VPNDNSOverrideReason? {
-        let dns: [String: VPNDNSValue]
+    private func hold(_ arm: VPNDNSOverrideArm) -> DNSEntryReason? {
+        let dns: [String: DNSEntryValue]
         switch store.dns(service: arm.service) {
         case .value(let value): dns = value
         case .unreadable: return .vpnUnreadable
         case .absent: return .vpnChanged
         }
         guard case .strings(let listed)? = dns["ServerAddresses"],
-              VPNDNSOverrideValidation.failoverServers(listed) == arm.servers else { return .vpnChanged }
+              DNSEntryValidation.failoverServers(listed) == arm.servers else { return .vpnChanged }
         if let supplemental = dns["SupplementalMatchDomains"], supplemental != .strings([]) { return .vpnChanged }
         guard store.overridesPrimary(service: arm.service), store.primaryService() == arm.service else {
             return .vpnChanged
@@ -441,7 +441,7 @@ package final class VPNDNSOverridePublisher {
     /// Removes the key only while it is this session's: published, or awaiting a cleanup. A key at the path this session
     /// did not add is never removed. A read that fails is not taken for absence; the removal is tried anyway, and a
     /// refused one closes the session and stays pending until a read shows the key gone.
-    private func withdraw(_ reason: VPNDNSOverrideReason) {
+    private func withdraw(_ reason: DNSEntryReason) {
         let service = failoverService ?? "none"
         guard published || cleanupPending else { return }
         let state = store.ownKeyState()
@@ -476,7 +476,7 @@ package final class VPNDNSOverridePublisher {
         case .value(let dns):
             serversUnreadable = false
             var servers: [String] = []
-            if case .strings(let listed)? = dns["ServerAddresses"] { servers = VPNDNSOverrideValidation.failoverServers(listed) }
+            if case .strings(let listed)? = dns["ServerAddresses"] { servers = DNSEntryValidation.failoverServers(listed) }
             relay.setFailoverServers(servers)
         case .absent:
             serversUnreadable = false

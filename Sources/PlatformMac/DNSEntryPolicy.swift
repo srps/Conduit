@@ -59,7 +59,7 @@ package struct VPNResolverOverrideInput: Sendable {
 }
 
 /// Arming is intent; the helper publishes and withdraws its own key by itself (decision 0049).
-package enum VPNResolverOverridePolicy {
+package enum DNSEntryPolicy {
     package static func decide(_ input: VPNResolverOverrideInput) -> VPNResolverOverrideAction {
         switch wanted(input) {
         case .withheld(let reason):

@@ -38,12 +38,12 @@ extension RuntimeHost {
         }
     }
 
-    func vpnDNSOverrideInputs() -> VPNResolverOverrideController.Inputs {
+    func vpnDNSOverrideInputs() -> DNSEntryController.Inputs {
         var inUse = Set(orchestrator.detectedSplitDNSRules.flatMap(\.servers))
         if let held = vpnDNSOverrideHeldSet {
             inUse.formIntersection(held.rules.flatMap(\.servers))
         }
-        return VPNResolverOverrideController.Inputs(
+        return DNSEntryController.Inputs(
             manageSystemDNS: platformConfig.manageSystemDNS,
             relayServing: vpnDNSOverrideRelayServing,
             // Only the Stop and the Manage-system-DNS-off clear stop the timer; both disarm right after. A Stop that kept DNS serving

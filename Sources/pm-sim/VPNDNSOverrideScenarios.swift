@@ -29,7 +29,7 @@ enum VPNDNSOverrideScenarios {
             try await stage.connect()
             check("the helper publishes its own key once the set is live", try await stage.until { stage.ownKey != nil })
             check("the key names the relay's port as a domainless supplemental resolver",
-                  stage.ownKey == VPNDNSOverridePublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort))
+                  stage.ownKey == DNSEntryPublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort))
             check("the VPN's key keeps its servers", stage.machine.vpnDNSStore.serverAddresses(service) == tunnelServers)
             stage.publish()
             try await stage.pass()
@@ -186,7 +186,7 @@ enum VPNDNSOverrideScenarios {
 
     /// DNS section edits while the key is published: each restarts the forwarder, a VPN report during the rebind asks for a pass
     /// that may disarm for `relay_not_serving`, and the restart's end asks for the pass that publishes the key again (#403). Whether
-    /// that pass decides inside the rebind is up to the scheduler; `RuntimeHostVPNDNSOverrideTests` holds the rebind to make sure.
+    /// that pass decides inside the rebind is up to the scheduler; `RuntimeHostDNSEntryTests` holds the rebind to make sure.
     @RuntimeActor
     static func dnsEdit() async throws -> ScenarioResult {
         try await run(name: "dns-vpn-override-dns-edit") { stage, check in
@@ -473,7 +473,7 @@ enum VPNDNSOverrideScenarios {
             self.environment = environment
         }
 
-        var ownKey: [String: VPNDNSValue]? { machine.vpnDNSStore.ownKey }
+        var ownKey: [String: DNSEntryValue]? { machine.vpnDNSStore.ownKey }
 
         var arms: [VPNDNSOverrideRequest] {
             machine.privilege.vpnDNSOverrideRequests.filter { if case .arm = $0 { true } else { false } }
@@ -546,12 +546,12 @@ enum VPNDNSOverrideScenarios {
                 }
             }
             if let own = machine.vpnDNSStore.ownKey {
-                keys["State:/Network/Service/\(HelperConstants.vpnDNSOverrideServiceID)/DNS"] = own.mapValues(Self.plist)
+                keys["State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS"] = own.mapValues(Self.plist)
             }
             pushed.emit(PushedResolverReading.parse(store: keys))
         }
 
-        private static func plist(_ value: VPNDNSValue) -> Any {
+        private static func plist(_ value: DNSEntryValue) -> Any {
             switch value {
             case .string(let text): text
             case .number(let number): NSNumber(value: number)
@@ -826,7 +826,7 @@ enum VPNDNSOverrideScenarios {
             check("both halves of the relay listen", relay.listeningPort != nil)
             _ = try machine.vpnDNSOverride(.arm(service: service, servers: tunnelServers))
             check("the key is published, naming the relay's port",
-                  relay.listeningPort.map { machine.vpnDNSStore.ownKey == VPNDNSOverridePublisher.ownKey(port: $0) } ?? false)
+                  relay.listeningPort.map { machine.vpnDNSStore.ownKey == DNSEntryPublisher.ownKey(port: $0) } ?? false)
             try await body(Rig(machine: machine, relay: relay, conduit: conduit, vpnServer: vpnServer), check)
         } catch {
             notes.append("failed: \(error)")
