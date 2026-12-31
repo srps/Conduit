@@ -21,7 +21,7 @@ enum SystemProxyManagerError: Error, LocalizedError {
 }
 
 package final class SystemProxyManager: @unchecked Sendable {
-    /// One operation at a time, as `SystemDNSManager` has had since #72. The
+    /// One operation at a time, as `ReplacedDNSSettings` has. The
     /// manager keeps no state of its own, but `apply` records the prior state
     /// in the journal and then writes, and `clear` reads the journal and then
     /// restores and forgets. The hosts run the start and stop surface work on
@@ -547,9 +547,8 @@ package final class SystemProxyManager: @unchecked Sendable {
     /// Teardown is not enough on its own. A `SIGKILL`, a panic, or a forced
     /// logout leaves the machine pointing at a proxy port nothing serves and
     /// the journal holding the only copy of what was there before — and launch
-    /// is the moment that copy is most likely still the truth. This mirrors
-    /// `SystemDNSManager.restoreIfNeeded`, which has covered the DNS surface
-    /// the same way for the same reason.
+    /// is the moment that copy is most likely still the truth. `ReplacedDNSSettings`
+    /// recovers the DNS servers an older version replaced the same way.
     ///
     /// Decides and acts, but does not log the decision: it returns it, so the
     /// host can emit the `platform.launch_recovery_*` event first and derive

@@ -122,7 +122,7 @@ final class HelperEventLoop {
         if let previous = watched {
             var change = kevent(ident: UInt(previous), filter: Int16(EVFILT_PROC), flags: UInt16(EV_DELETE), fflags: 0, data: 0, udata: nil)
             if kevent(queue, &change, 1, nil, 0, nil) != 0, errno != ESRCH, errno != ENOENT {
-                HelperLog.warning("vpn-dns-override: could not stop watching pid=\(previous): \(Self.errnoText)")
+                HelperLog.warning("dns-entry: could not stop watching pid=\(previous): \(Self.errnoText)")
             }
             watched = nil
         }

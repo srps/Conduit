@@ -49,8 +49,8 @@ package final class HelperRefusalHold: PrivilegeClient, @unchecked Sendable {
         try ask("dns-relay-status") { try base.dnsRelayStatus() }
     }
 
-    package func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply {
-        try ask("vpn-dns-override") { try base.vpnDNSOverride(request) }
+    package func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        try ask("serve-dns") { try base.serveDNS(port: port, tunnel: tunnel) }
     }
 
     /// A helper status read. One that finds the helper serving, or not installed, releases the hold. Only a refused command starts

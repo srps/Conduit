@@ -9,9 +9,8 @@ import ProxyKernel
 ///
 /// Two properties, and the type exists because they pull in opposite directions.
 ///
-/// **It must not run inline.** `SystemDNSManager.restoreIfNeeded` waits up to
-/// two seconds for a resolver to answer on `127.0.0.1:53` and then reads
-/// `networksetup -getdnsservers` for every service;
+/// **It must not run inline.** `ReplacedDNSSettings.recoverAtLaunch` waits up to
+/// two seconds for a resolver to answer on `127.0.0.1:53`;
 /// `SystemProxyManager.restoreIfNeeded` spawns roughly four `networksetup`
 /// subprocesses per service before it decides anything. Its caller is a host's
 /// `@RuntimeActor` initialiser — for the app, one that runs before the menu bar
@@ -58,7 +57,7 @@ package final class LaunchRecovery {
 // MARK: - Outcomes and events
 
 /// What one launch-time recovery step decided, returned by
-/// `SystemDNSManager.restoreIfNeeded`, `SystemProxyManager.restoreIfNeeded`
+/// `ReplacedDNSSettings.recoverAtLaunch`, `SystemProxyManager.restoreIfNeeded`
 /// and `DNSManager.recoverLegacyOwnership` so the host can emit the event
 /// before any log line (`LaunchRecovery.report`).
 package enum LaunchRecoveryOutcome: Equatable, Sendable {
@@ -98,9 +97,6 @@ package enum LaunchRecoveryOutcome: Equatable, Sendable {
     /// a session may still serve them and only be slow. Left alone. `witness`
     /// is why the helper's relay witness did not decide first, for system DNS.
     case declinedInconclusiveProbe(witness: RelayWitnessGap?)
-    /// System DNS: a resolver answers but no interface points at loopback any
-    /// more, so the records describe nothing and were dropped without a write.
-    case discardedStaleRecords
     /// Resolver files an earlier release wrote, recognised and recorded (and
     /// removed, with the switch off).
     case adoptedLegacyFiles(LegacyResolverAdoption)
@@ -206,14 +202,14 @@ extension LaunchRecovery {
     /// or where nothing else is left to wait on.
     @discardableResult
     nonisolated package static func recoverPlatformSurfaces(
-        systemDNS: SystemDNSManager,
+        systemDNS: ReplacedDNSSettings,
         systemProxy: SystemProxyManager,
         resolvers: DNSManager?,
         legacyResolvers: LegacyResolverInput?,
         emit: (RuntimeEvent) -> Void,
         logger: (any LogSink)?
     ) -> LaunchRecoveryDecisions {
-        let systemDNSOutcome = systemDNS.restoreIfNeeded(logger: logger)
+        let systemDNSOutcome = systemDNS.recoverAtLaunch(logger: logger)
         report(systemDNSOutcome, surface: .systemDNS, emit: emit, logger: logger)
         let systemProxyOutcome = systemProxy.restoreIfNeeded(logger: logger)
         report(systemProxyOutcome, surface: .systemProxy, emit: emit, logger: logger)
@@ -265,9 +261,6 @@ extension LaunchRecovery {
         case .declinedInconclusiveProbe(let witness):
             name = "platform.launch_recovery_declined"
             detail = "\(subject) reason=probe_inconclusive" + OwnershipEvidence.witnessField(witness)
-        case .discardedStaleRecords:
-            name = "platform.launch_recovery_discarded"
-            detail = "\(subject) reason=no_interface_points_at_loopback"
         case .adoptedLegacyFiles(let adoption):
             name = "platform.launch_recovery_adopted"
             detail = "\(subject) adopted=\(adoption.adopted.count) removed=\(adoption.removed) "
@@ -302,8 +295,6 @@ extension LaunchRecovery {
                 ? "a DNS Start or Stop, a Quit, or a reboot that ends the helper's relay"
                 : "a proxy Start or Stop, or a Quit"
             return (.notice, "\(what): recorded state exists and nothing said whether a session still serves it; left alone until \(clearedBy), or a later launch that can tell.")
-        case .discardedStaleRecords:
-            return (.notice, "\(what): saved state exists but no interface points at 127.0.0.1 any more; dropped the stale records.")
         case .adoptedLegacyFiles(let adoption):
             return (.warning, "\(what): \(adoption.report)")
         case .skipped:

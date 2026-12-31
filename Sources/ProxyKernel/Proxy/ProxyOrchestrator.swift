@@ -2946,8 +2946,8 @@ package final class ProxyOrchestrator {
     /// The rest are counted and reported as a coalesced
     /// `network.path_unchanged`, with no PAC refetch; the leading edge
     /// (`invalidateNetworkPath`) reset nothing for them either.
-    /// The hosts' system DNS reconcile is not gated by this: it runs for
-    /// every settled report (`NetworkPathReports` in PlatformMac).
+    /// The host's request for the DNS entry is not gated by this: it goes out
+    /// for every settled report (`NetworkPathReports` in PlatformMac).
     package func admitNetworkPath(_ path: NetworkPathState, invalidatedSince: Bool = false) -> NetworkPathChange? {
         switch networkPathTracker.admit(path, invalidatedSince: invalidatedSince) {
         case .changed(let change):
@@ -3730,8 +3730,8 @@ package final class ProxyOrchestrator {
     /// helper (`TCPRelayPlan`), so a probe against a relay that is fine costs
     /// one refused connect and nothing else.
     ///
-    /// Owned here rather than by the hosts' DNS health timers, which only
-    /// run when system DNS is managed. The transparent proxy is supported
+    /// Owned here rather than by the host's check of the DNS entry, which only
+    /// runs when system DNS is managed. The transparent proxy is supported
     /// with resolver files alone, and that configuration had no probe at all.
     private func startTransparentRelayTimer() {
         stopTransparentRelayTimer()

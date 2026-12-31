@@ -37,18 +37,19 @@ extension RuntimeHost {
     /// events describe the step from the set the orchestrator holds to this one, so a set that a burst of
     /// readings passed through and left is not reported.
     ///
-    /// A set that needs a release first or lands mid-pass waits for the override pass, so the relay never lacks the tunnel.
+    /// A set that needs a release first or lands mid-pass waits for the entry's pass, so the relay never lacks the tunnel. One that comes
+    /// while another waits takes its place.
     func applyPendingSplitDNSDetection() {
-        defer { requestVPNDNSOverrideRun(pollStatus: false) }
+        defer { requestDNSEntry(refresh: false) }
         applyTrustedNetworkSources()
         // Read before the take: every read up to this number delivered its reading before it was counted.
         let landed = networkReadsLanded.withLockedValue { $0 }
         let pending = splitDNSDetection.take()
         // A lookup the hold released routes on what this reading brought, pushed rules included, so it opens last, and
-        // with a set held for the 0049 pass, only once that pass applies it.
+        // with a set held for the entry's pass, only once that pass applies it.
         defer {
             if let mark = networkTrustHoldMark.withLockedValue({ $0 }), landed > mark {
-                if vpnDNSOverrideHeldSet != nil {
+                if dnsEntryHeldSet != nil {
                     networkTrustOpensWithHeldSet = mark
                 } else {
                     openNetworkTrust()
@@ -73,8 +74,8 @@ extension RuntimeHost {
         }
         reportIgnoredResolvers(pending.ignored)
         guard let set = pending.set else { return }
-        if vpnDNSOverrideRunning || vpnDNSOverrideReleases(before: set) {
-            vpnDNSOverrideHeldSet = set
+        if dnsEntryRunning || dnsEntryHeldSet != nil || dnsEntryReleases(before: set) {
+            dnsEntryHeldSet = set
             return
         }
         applyDetectedSet(set)

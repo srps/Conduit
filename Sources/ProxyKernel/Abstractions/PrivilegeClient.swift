@@ -7,6 +7,7 @@
 // (`ProxyOrchestrator`, `TunnelResolverManager`, future kernel callers) can
 // type against it without linking `PlatformMac`.
 
+import ConduitShared
 import Foundation
 
 package enum PrivilegedOperation: String, Sendable, CaseIterable {
@@ -22,7 +23,6 @@ package enum PrivilegedOperation: String, Sendable, CaseIterable {
     case setWebProxyEndpoint = "set-web-proxy-endpoint"
     /// See `HelperCommand.setAutoproxy`.
     case setAutoproxy = "set-autoproxy"
-    case setDNSServers = "set-dns-servers"
     case startDNSRelay = "start-dns-relay"
     case stopDNSRelay = "stop-dns-relay"
     case startTCPRelay = "start-tcp-relay"
@@ -136,7 +136,10 @@ package protocol PrivilegeClient: Sendable {
     /// this; the default loops, which is correct for anything that cannot.
     func execute(batch: [PrivilegedBatchStep]) throws
 
-    func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply
+    /// Asks the helper to relay port 53 to the forwarder on `port` and to put the DNS entry that names it first, for as long as this process
+    /// runs and answers (decision 0082). `tunnel` is the full-tunnel VPN whose names the forwarder can answer. Idempotent: asking again
+    /// returns the state. `start-dns-relay` keeps the relay and ends the entry; `stop-dns-relay` ends both. Never prompts.
+    func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply
 }
 
 extension PrivilegeClient {
@@ -146,43 +149,16 @@ extension PrivilegeClient {
         }
     }
 
-    package func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply {
-        .unsupported
+    package func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        .helperMissing
     }
 }
 
-package enum VPNDNSOverrideRequest: Sendable, Equatable {
-    /// Intent only: the helper publishes its own key while the VPN's key holds exactly these servers (decision 0049).
-    case arm(service: String, servers: [String])
-    case disarm
-    case status
-}
-
-/// The helper's arm, as its status reports it.
-package struct VPNDNSOverrideState: Sendable, Equatable {
-    package var serviceID: String
-    package var servers: [String]
-    package var published: Bool
-    package var reason: String?
-    /// Whether this app armed it.
-    package var owned: Bool
-    package var port: Int?
-
-    package init(
-        serviceID: String, servers: [String], published: Bool, reason: String? = nil, owned: Bool = true, port: Int? = nil
-    ) {
-        self.serviceID = serviceID
-        self.servers = servers
-        self.published = published
-        self.reason = reason
-        self.owned = owned
-        self.port = port
-    }
-}
-
-package enum VPNDNSOverrideReply: Sendable, Equatable {
-    case unsupported
-    case armed
-    case disarmed
-    case status(VPNDNSOverrideState?)
+package enum DNSEntryReply: Sendable, Equatable {
+    case published
+    /// Nil for a reason this build does not know.
+    case withheld(DNSEntryReason?)
+    /// The helper predates the DNS entry.
+    case helperOutdated
+    case helperMissing
 }

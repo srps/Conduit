@@ -37,11 +37,21 @@ package enum DNSEntryPublishResult: Equatable, Sendable {
     case failed
 }
 
-/// The dynamic store as the publisher sees it: the VPN's keys read-only, and one key of its own.
+/// The Mac's primary network service.
+package enum DNSEntryPrimary: Equatable, Sendable {
+    /// No network.
+    case none
+    /// A service that leaves the others their traffic: a physical one, or a VPN that takes only some of it.
+    case service(String)
+    /// A VPN that takes all traffic, by `OverridePrimary`.
+    case fullTunnel(String)
+    case unreadable(String)
+}
+
+/// The dynamic store as the publisher sees it: the network's keys read-only, and one key of its own.
 package protocol DNSEntryStore: AnyObject {
+    func primary() -> DNSEntryPrimary
     func dns(service: String) -> DNSEntryVPNRead
-    func overridesPrimary(service: String) -> Bool
-    func primaryService() -> String?
     func ownKeyState() -> DNSEntryKeyState
     /// A temporary value of this store's session, which configd removes when the session ends.
     func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult
@@ -51,12 +61,20 @@ package protocol DNSEntryStore: AnyObject {
     func closeSession()
 }
 
-/// The fail-safe relay the own key names; `DNSFailoverRelay` is the real one.
+/// The relay the own key names; `DNSFailoverRelay` is the real one.
 package protocol DNSEntryRelay: AnyObject {
+    /// The forwarder's port the relay was last asked to serve, listening or not.
+    var target: Int? { get }
+    var isListening: (udp: Bool, tcp: Bool) { get }
     /// Set only while both the UDP and the TCP half listen.
     var listeningPort: Int? { get }
     var mode: DNSFailoverMode { get }
+    /// `vpn` has no effect while there are no failover servers.
     func setMode(_ mode: DNSFailoverMode)
+    /// Starts each half not already serving `targetPort`; what failed, one line per half.
+    func start(targetPort: Int) -> [String]
+    /// Starts again a half that left on its own or never bound.
+    func restartDeadHalves() -> (restarted: Bool, failures: [String])
     func stop()
     func setFailoverServers(_ servers: [String])
     /// Makes every failover server socket again, after the machine's path changed.
@@ -69,21 +87,24 @@ package protocol DNSEntryRelay: AnyObject {
     func conduitProgress(_ transport: DNSFailoverTransport) -> DNSFailoverProgress
 }
 
-package struct VPNDNSOverrideArm: Equatable, Sendable {
-    package var service: String
-    package var servers: [String]
+/// Which process wants the entry, and the full-tunnel VPN whose names it can answer, if any.
+package struct DNSEntryIntent: Equatable, Sendable {
     package var owner: pid_t
+    package var tunnel: DNSEntryTunnel?
 
-    package init(service: String, servers: [String], owner: pid_t) {
-        self.service = service
-        self.servers = servers
+    package init(owner: pid_t, tunnel: DNSEntryTunnel? = nil) {
         self.owner = owner
+        self.tunnel = tunnel
     }
 }
 
+/// `service` is the VPN's service while a full tunnel is primary, otherwise `none`.
 package enum DNSEntryOutcome: Equatable, Sendable {
-    case armed(service: String, servers: Int, owner: pid_t)
-    case published(service: String, port: Int)
+    case asked(DNSEntryIntent)
+    case relayStarted(target: Int)
+    /// At least one half does not listen. Tried again after every event of the helper's loop, and said once per cause.
+    case relayNotListening(target: Int, failures: [String])
+    case published(service: String)
     case publishFailed(service: String)
     /// A key this session did not add holds the path: someone else's, so it is left alone and nothing is published.
     case publishCollision(service: String)
@@ -97,17 +118,22 @@ package enum DNSEntryOutcome: Equatable, Sendable {
     /// The probe answered, but Conduit last left real queries over this half unanswered and answered none since, nor
     /// the recheck over it.
     case queriesUnanswered(service: String, transport: DNSFailoverTransport, unanswered: Int, recheck: DNSFailoverProbeOutcome)
-    /// `stop-dns-relay` came while a cleanup was pending: the relay stays up on the VPN's servers until it completes.
+    /// The relay was to stop while a cleanup was pending: the relay stays up until it completes.
     case relayStopDeferred(service: String)
     case relayStoppedAfterCleanup(service: String)
 
     package var logLine: String {
-        let prefix = "vpn-dns-override"
+        let prefix = "dns-entry"
         switch self {
-        case .armed(let service, let servers, let owner):
-            return "\(prefix) armed service=\(HelperAudit.safe(service)) servers=\(servers) owner=\(owner)"
-        case .published(let service, let port):
-            return "\(prefix) published service=\(HelperAudit.safe(service)) port=\(port)"
+        case .asked(let intent):
+            return "\(prefix) asked owner=\(intent.owner) service=\(HelperAudit.safe(intent.tunnel?.service ?? "none")) "
+                + "servers=\(intent.tunnel?.servers.count ?? 0)"
+        case .relayStarted(let target):
+            return "\(prefix) relay_started target=127.0.0.1:\(target)"
+        case .relayNotListening(let target, let failures):
+            return "\(prefix) relay_not_listening target=127.0.0.1:\(target) error=\"\(HelperAudit.bounded(failures.joined(separator: "; ")))\""
+        case .published(let service):
+            return "\(prefix) published service=\(HelperAudit.safe(service))"
         case .publishCollision(let service):
             return "\(prefix) publish_collision service=\(HelperAudit.safe(service)); the key at the path is not this session's, left alone"
         case .publishFailed(let service):
@@ -130,7 +156,7 @@ package enum DNSEntryOutcome: Equatable, Sendable {
                 + "recheck=\(recheck.word); counted as silent"
         case .relayStopDeferred(let service):
             return "\(prefix) relay_stop_deferred service=\(HelperAudit.safe(service)); "
-                + "the relay stays on the VPN's servers until the key's cleanup completes"
+                + "the relay stays until the key's cleanup completes"
         case .relayStoppedAfterCleanup(let service):
             return "\(prefix) relay_stopped service=\(HelperAudit.safe(service)); the key's cleanup completed"
         }
@@ -138,7 +164,7 @@ package enum DNSEntryOutcome: Equatable, Sendable {
 
     package var isFailure: Bool {
         switch self {
-        case .publishFailed, .publishCollision, .removalRefused, .cleanupPending, .failoverServersKept: return true
+        case .relayNotListening, .publishFailed, .publishCollision, .removalRefused, .cleanupPending, .failoverServersKept: return true
         default: return false
         }
     }
@@ -156,7 +182,8 @@ extension DNSFailoverProbeOutcome {
     }
 }
 
-/// Publishes the helper's own key while it is safe (decision 0049) and never writes the VPN's keys.
+/// Publishes the helper's own key while Conduit answers (decision 0082), under a full tunnel by decision 0049's rules, and never writes
+/// another service's keys.
 package final class DNSEntryPublisher {
     package static let tickSeconds = 10
     package static let refusedTicksToWithdraw = 2
@@ -166,39 +193,55 @@ package final class DNSEntryPublisher {
     package static let unverifiedSecondsToWithdraw = 30
     private static let unverifiedNanoseconds = UInt64(unverifiedSecondsToWithdraw) * 1_000_000_000
 
-    package static func ownKey(port: Int) -> [String: DNSEntryValue] {
-        [
-            "ServerAddresses": .strings(["127.0.0.1"]),
-            "ServerPort": .number(port),
-            "SupplementalMatchDomains": .strings([""]),
-            "SupplementalMatchOrders": .numbers([0]),
-        ]
+    /// No port, so port 53: programs that read `/etc/resolv.conf` cannot be told of another.
+    package static let ownKey: [String: DNSEntryValue] = [
+        "ServerAddresses": .strings(["127.0.0.1"]),
+        "SupplementalMatchDomains": .strings([""]),
+        "SupplementalMatchOrders": .numbers([0]),
+    ]
+
+    /// What the Mac's primary service means for the entry.
+    private enum Route: Equatable {
+        /// No full tunnel: the relay knows only Conduit.
+        case direct
+        /// The full tunnel Conduit named, with the servers it named.
+        case tunnel(String)
+        /// A full tunnel Conduit cannot answer for yet, whose own DNS stays first, or a store that cannot say.
+        case withheld(DNSEntryReason, service: String)
+
+        var service: String {
+            switch self {
+            case .direct: "none"
+            case .tunnel(let service), .withheld(_, let service): service
+            }
+        }
     }
 
     private let store: any DNSEntryStore
     private let relay: any DNSEntryRelay
     private let report: (DNSEntryOutcome) -> Void
-    package private(set) var arm: VPNDNSOverrideArm?
+    package private(set) var intent: DNSEntryIntent?
     package private(set) var published = false
     /// The key may still exist after a refused removal; nothing is published until a read shows it gone.
     package private(set) var cleanupPending = false
     /// A relay stop held back by the cleanup: it runs before anything is published, unless a Start supersedes it.
     package private(set) var relayStopPending = false
-    private var pendingReason: DNSEntryReason = .disarmed
-    private var publishedPort: Int?
-    private var failoverService: String?
+    private var pendingReason: DNSEntryReason = .stopped
+    private var route: Route = .direct
+    private var publishProblem: DNSEntryReason?
     private var probeOK = false
     private var lastVerdict: DNSFailoverProbeOutcome?
     private var consecutiveRefused = 0
     private var consecutiveSilent = 0
-    /// The halves over which Conduit left real queries unanswered and has answered none since: a probe answer alone
+    /// The halves over which Conduit left real queries unanswered and has answered none since: under a full tunnel a probe answer alone
     /// does not confirm it, and the relay stays on the VPN's servers, until it answers a real query over that half or
     /// the recheck over it.
     private var failing: Set<DNSFailoverTransport> = []
     private var lastConfirmed: UInt64?
     private var lastProgress: [DNSFailoverTransport: DNSFailoverProgress] = [:]
-    private var lastPrimary: String??
+    private var lastPrimary: DNSEntryPrimary?
     private var serversUnreadable = false
+    private var relayFailures: [String] = []
     private let now: () -> UInt64
     private let expiry: DNSEntryExpiry?
 
@@ -217,107 +260,123 @@ package final class DNSEntryPublisher {
         self.report = report
     }
 
-    package static func isValidArm(service: String, servers: [String]) -> Bool {
-        DNSEntryValidation.isServiceID(service) && service != HelperConstants.dnsEntryServiceID
-            && (1...DNSEntryValidation.maximumServers).contains(servers.count)
-            && servers.allSatisfy(DNSEntryValidation.isTunnelServer)
+    /// `serve-dns`: the relay to the forwarder on `port`, and the entry once the forwarder answers through it. The owner's exit is what
+    /// withdraws the key at once, so the caller passes only an owner it is watching. Asking again for the same is free, and what a client
+    /// does to learn the state. Returns what failed to listen; the request stands, and the entry follows once the relay does listen.
+    package func serve(_ asked: DNSEntryIntent, port: Int) -> [String] {
+        step {
+            relayStopPending = false
+            let relayChanged = startRelay(port)
+            let sameTarget = asked.owner == intent?.owner && !relayChanged
+            if asked != intent { report(.asked(asked)) }
+            intent = asked
+            if !sameTarget {
+                resetProbe()
+                probeOK = false
+                lastConfirmed = nil
+            }
+            updateRoute()
+            if !probeOK { confirm() }
+            reconcile()
+            return relayFailures
+        }
     }
 
-    /// False for an arm out of shape; it changes nothing then. The owner is required: its exit is what withdraws the key
-    /// at once, so the caller arms only an owner it is watching.
-    package func arm(service: String, servers: [String], owner: pid_t) -> Bool {
-        guard Self.isValidArm(service: service, servers: servers) else { return false }
-        step { armed(service: service, servers: servers, owner: owner) }
+    /// Whether the relay was not already serving `port` over both halves.
+    private func startRelay(_ port: Int) -> Bool {
+        guard relay.listeningPort == nil || relay.target != port else { return false }
+        noteRelay(target: port, failures: relay.start(targetPort: port))
         return true
     }
 
-    private func armed(service: String, servers: [String], owner: pid_t) {
-        arm = VPNDNSOverrideArm(service: service, servers: servers, owner: owner)
-        failoverService = service
-        consecutiveRefused = 0
-        consecutiveSilent = 0
-        let probe = relay.probe()
-        let verdict = screened(probe.verdict, service: service, unanswered: consumeProgress())
-        lastVerdict = verdict
-        probeOK = verdict == .answered
-        lastConfirmed = probeOK ? now() : nil
-        if probeOK { toConduit() } else if !failing.isEmpty { relay.setMode(.vpn) }
-        report(.armed(service: service, servers: servers.count, owner: owner))
-        reconcile()
-    }
-
-    package func disarm(_ reason: DNSEntryReason) {
-        step {
-            arm = nil
-            resetProbe()
-            withdraw(reason)
+    private func noteRelay(target: Int, failures: [String]) {
+        if failures.isEmpty {
+            report(.relayStarted(target: target))
+        } else if failures != relayFailures {
+            report(.relayNotListening(target: target, failures: failures))
         }
+        relayFailures = failures
     }
 
+    package func withdraw(_ reason: DNSEntryReason) {
+        step { dropIntent(reason) }
+    }
+
+    /// The relay goes too: a program that still asks `127.0.0.1` is refused at once, not left waiting for a forwarder that is gone.
     package func ownerExited(_ pid: pid_t) {
         step {
-            guard let arm, arm.owner == pid else { return }
-            self.arm = nil
-            resetProbe()
-            relay.setMode(.vpn)
-            withdraw(.ownerExited)
+            guard let intent, intent.owner == pid else { return }
+            _ = endRelay(.ownerExited)
         }
     }
 
-    /// A caller that does not own the arm starts the relay on the VPN's servers until a probe answers.
-    package func relayStarted(caller: pid_t?) {
+    private func dropIntent(_ reason: DNSEntryReason) {
+        intent = nil
+        resetProbe()
+        removeKey(reason)
+    }
+
+    /// `start-dns-relay`: the relay without the entry. Returns what failed to listen.
+    package func relayOnly(port: Int) -> [String] {
         step {
             relayStopPending = false
-            if let arm, arm.owner != caller {
-                relay.setMode(.vpn)
-            } else {
-                toConduit()
-            }
-            reconcile()
+            _ = startRelay(port)
+            dropIntent(.stopped)
+            updateRoute()
+            toConduit()
+            return relayFailures
         }
     }
 
-    package func relayRestarted() {
+    /// After every event of the helper's loop. Until both halves listen there is no entry; under a full tunnel the lookups wait on the
+    /// VPN's servers for the next answered probe.
+    package func restartDeadRelayHalves() {
         step {
-            if arm == nil { toConduit() } else { relay.setMode(.vpn) }
+            let (restarted, failures) = relay.restartDeadHalves()
+            guard restarted, let target = relay.target else { return }
+            noteRelay(target: target, failures: failures)
+            updateRoute()
+            if intent == nil { toConduit() } else { relay.setMode(.vpn) }
             reconcile()
         }
     }
 
-    /// `stop-dns-relay`, after the disarm: a key whose cleanup is pending keeps the relay answering, on the VPN's servers,
-    /// until the cleanup completes. True when the relay stopped now.
+    /// `stop-dns-relay`: a key whose cleanup is pending keeps the relay answering until the cleanup completes. True when the relay
+    /// stopped now.
     @discardableResult
     package func stopRelay() -> Bool {
-        step { stoppedRelay() }
+        step { endRelay(.relayStopped) }
     }
 
-    private func stoppedRelay() -> Bool {
+    private func endRelay(_ reason: DNSEntryReason) -> Bool {
+        dropIntent(reason)
         guard cleanupPending else {
             relayStopPending = false
             relay.stop()
             return true
         }
         relay.setMode(.vpn)
-        if !relayStopPending { report(.relayStopDeferred(service: failoverService ?? "none")) }
+        if !relayStopPending { report(.relayStopDeferred(service: route.service)) }
         relayStopPending = true
         return false
     }
 
-    /// Every 10 s while armed or while a cleanup is pending.
-    package var wantsTicks: Bool { arm != nil || cleanupPending }
+    /// Every 10 s while the entry is wanted or while a cleanup is pending.
+    package var wantsTicks: Bool { intent != nil || cleanupPending }
 
     package func tick() {
-        step { ticked() }
+        step {
+            updateRoute()
+            if intent != nil { confirm() }
+            reconcile()
+        }
     }
 
-    private func ticked() {
-        guard let arm else {
-            reconcile()
-            return
-        }
+    /// One probe of Conduit through the relay, and what it means for the relay's mode and the key.
+    private func confirm() {
         let probe = relay.probe()
         let unanswered = consumeProgress()
-        let verdict = screened(probe.verdict, service: arm.service, unanswered: unanswered)
+        let verdict = screened(probe.verdict, unanswered: unanswered)
         switch verdict {
         case .answered:
             resetProbe()
@@ -329,74 +388,70 @@ package final class DNSEntryPublisher {
             consecutiveRefused = min(consecutiveRefused + 1, Self.refusedTicksToWithdraw)
             if consecutiveRefused >= Self.refusedTicksToWithdraw { probeOK = false }
             relay.setMode(.vpn)
-            report(.probeMissed(service: arm.service, probe: probe, consecutive: consecutiveRefused))
+            report(.probeMissed(service: route.service, probe: probe, consecutive: consecutiveRefused))
         case .silent:
             consecutiveRefused = 0
             consecutiveSilent = min(consecutiveSilent + 1, Self.silentTicksToWithdraw)
             if consecutiveSilent >= Self.silentTicksToWithdraw { probeOK = false }
             relay.setMode(.vpn)
-            report(.probeMissed(service: arm.service, probe: probe, consecutive: consecutiveSilent))
+            report(.probeMissed(service: route.service, probe: probe, consecutive: consecutiveSilent))
         case .notRunning:
             relay.setMode(.vpn)
         case .failed:
             // The helper's own socket failed: no word on the forwarder, so the mode stays, but no confirmation either.
-            report(.probeMissed(service: arm.service, probe: probe, consecutive: 0))
+            report(.probeMissed(service: route.service, probe: probe, consecutive: 0))
         }
         lastVerdict = verdict
         if verdict != .answered, probeOK, !confirmedWithinBound { probeOK = false }
-        reconcile()
     }
 
     /// After every event of the helper's loop: a key past the bound goes even when no tick has run since.
     package func checkExpiry() {
         step {
             guard published, !confirmedWithinBound else { return }
+            updateRoute()
             reconcile()
         }
     }
 
     /// After any event: publishes, republishes or withdraws the key to match what holds now.
     package func sync() {
-        step { reconcile() }
+        step {
+            updateRoute()
+            reconcile()
+        }
     }
 
     private func reconcile() {
-        refreshFailoverServers()
         if cleanupPending {
-            withdraw(pendingReason)
+            removeKey(pendingReason)
             if cleanupPending { return }
         }
-        guard let arm else {
-            withdraw(.disarmed)
+        if let hold = hold() {
+            removeKey(hold)
             return
         }
-        if let hold = hold(arm) {
-            withdraw(hold)
-            return
-        }
-        guard !published || store.ownKeyState() == .absent, let port = relay.listeningPort else { return }
-        switch store.publishOwnKey(Self.ownKey(port: port)) {
+        guard !published || store.ownKeyState() == .absent else { return }
+        publishProblem = nil
+        switch store.publishOwnKey(Self.ownKey) {
         case .added:
             published = true
-            publishedPort = port
-            report(.published(service: arm.service, port: port))
+            report(.published(service: route.service))
         case .collision:
             published = false
-            report(.publishCollision(service: arm.service))
+            publishProblem = .publishCollision
+            report(.publishCollision(service: route.service))
         case .failed:
             published = false
-            report(.publishFailed(service: arm.service))
+            publishProblem = .publishFailed
+            report(.publishFailed(service: route.service))
         }
     }
 
-    package func status(caller: pid_t?) -> HelperVPNDNSOverrideStatus? {
+    package func status() -> HelperDNSEntryStatus {
         step {
-            guard let arm else { return nil }
-            let reason = published ? nil : (hold(arm)?.rawValue ?? "publish_failed")
-            return HelperVPNDNSOverrideStatus(
-                serviceID: arm.service, servers: arm.servers, published: published, reason: reason,
-                owned: arm.owner == caller, port: published ? publishedPort : nil
-            )
+            let reason = published ? nil : hold() ?? publishProblem ?? .publishFailed
+            return HelperDNSEntryStatus(published: published, reason: reason?.rawValue)
         }
     }
 
@@ -407,26 +462,16 @@ package final class DNSEntryPublisher {
         return expiry.step { removedByWatchdog in
             if removedByWatchdog, published {
                 published = false
-                report(.withdrawn(service: failoverService ?? "none", reason: .targetUnverified))
+                report(.withdrawn(service: route.service, reason: .targetUnverified))
             }
             let result = body()
             return (result, published ? lastConfirmed.map { $0 &+ Self.unverifiedNanoseconds } : nil)
         }
     }
 
-    private func hold(_ arm: VPNDNSOverrideArm) -> DNSEntryReason? {
-        let dns: [String: DNSEntryValue]
-        switch store.dns(service: arm.service) {
-        case .value(let value): dns = value
-        case .unreadable: return .vpnUnreadable
-        case .absent: return .vpnChanged
-        }
-        guard case .strings(let listed)? = dns["ServerAddresses"],
-              DNSEntryValidation.failoverServers(listed) == arm.servers else { return .vpnChanged }
-        if let supplemental = dns["SupplementalMatchDomains"], supplemental != .strings([]) { return .vpnChanged }
-        guard store.overridesPrimary(service: arm.service), store.primaryService() == arm.service else {
-            return .vpnChanged
-        }
+    private func hold() -> DNSEntryReason? {
+        guard intent != nil else { return .stopped }
+        if case .withheld(let reason, _) = route { return reason }
         guard relay.listeningPort != nil, !relayStopPending else { return .relayStopped }
         guard probeOK, confirmedWithinBound else {
             switch lastVerdict {
@@ -441,16 +486,16 @@ package final class DNSEntryPublisher {
     /// Removes the key only while it is this session's: published, or awaiting a cleanup. A key at the path this session
     /// did not add is never removed. A read that fails is not taken for absence; the removal is tried anyway, and a
     /// refused one closes the session and stays pending until a read shows the key gone.
-    private func withdraw(_ reason: DNSEntryReason) {
-        let service = failoverService ?? "none"
+    private func removeKey(_ reason: DNSEntryReason) {
         guard published || cleanupPending else { return }
+        let service = route.service
         let state = store.ownKeyState()
         if state != .absent, !store.removeOwnKey() {
             if !cleanupPending { report(.removalRefused(service: service)) }
             store.closeSession()
             published = false
             if store.ownKeyState() != .absent {
-                // The key that should be gone still names the relay: its lookups go where they would without it.
+                // The key that should be gone still names the relay: under a full tunnel its lookups go where they would without it.
                 relay.setMode(.vpn)
                 if !cleanupPending || pendingReason != reason { report(.cleanupPending(service: service, reason: reason)) }
                 cleanupPending = true
@@ -469,25 +514,53 @@ package final class DNSEntryPublisher {
         }
     }
 
-    /// An unreadable key keeps the servers last read: only a read that shows them gone or changed replaces them.
-    private func refreshFailoverServers() {
-        guard let service = arm?.service ?? failoverService else { return }
+    /// Reads the primary service, and gives the relay a full tunnel's servers to fail over to, or none without one. An unreadable key
+    /// keeps the servers last read: only a read that shows them gone or changed replaces them.
+    private func updateRoute() {
+        let primary = store.primary()
+        if case .unreadable(let reason) = primary {
+            keepServers(reason: reason)
+            route = .withheld(.vpnUnreadable, service: route.service)
+            return
+        }
+        if let lastPrimary, lastPrimary != primary { relay.renewServerSockets() }
+        lastPrimary = primary
+        // Without a VPN's servers a slow answer is no failure, so what went unanswered before the tunnel came does not count under it.
+        if route == .direct {
+            _ = consumeProgress()
+            failing = []
+        }
+        guard case .fullTunnel(let service) = primary else {
+            serversUnreadable = false
+            relay.setFailoverServers([])
+            route = .direct
+            return
+        }
         switch store.dns(service: service) {
         case .value(let dns):
             serversUnreadable = false
             var servers: [String] = []
             if case .strings(let listed)? = dns["ServerAddresses"] { servers = DNSEntryValidation.failoverServers(listed) }
             relay.setFailoverServers(servers)
+            // Servers that come after Conduit missed probes or lost lookups are turned to at once, not at the next tick.
+            if consecutiveRefused > 0 || consecutiveSilent > 0 || !failing.isEmpty { relay.setMode(.vpn) }
+            let matchesAllNames = dns["SupplementalMatchDomains"].map { $0 == .strings([]) } ?? true
+            // Without a usable server the key makes no tunnel, and a request that names none must not match it.
+            let tunnel = DNSEntryTunnel(service: service, servers: servers)
+            route = tunnel != nil && tunnel == intent?.tunnel && matchesAllNames ? .tunnel(service) : .withheld(.vpnChanged, service: service)
         case .absent:
             serversUnreadable = false
             relay.setFailoverServers([])
+            route = .withheld(.vpnChanged, service: service)
         case .unreadable(let reason):
-            if !serversUnreadable { report(.failoverServersKept(service: service, reason: reason)) }
-            serversUnreadable = true
+            keepServers(reason: reason)
+            route = .withheld(.vpnUnreadable, service: service)
         }
-        let primary = store.primaryService()
-        if let seen = lastPrimary, seen != primary { relay.renewServerSockets() }
-        lastPrimary = primary
+    }
+
+    private func keepServers(reason: String) {
+        if !serversUnreadable { report(.failoverServersKept(service: route.service, reason: reason)) }
+        serversUnreadable = true
     }
 
     /// What the relay counted since the last read, per half: a half whose latest real query went unanswered is failing,
@@ -505,11 +578,13 @@ package final class DNSEntryPublisher {
         return unanswered
     }
 
-    /// A synthetic answer must not hide a forwarder that drops real queries, nor end that failure while the lookups go
-    /// to the VPN's servers and Conduit gets none to answer: only the recheck over the failing half can.
+    /// Under a full tunnel a synthetic answer must not hide a forwarder that drops real queries, nor end that failure while the lookups go
+    /// to the VPN's servers and Conduit gets none to answer: only the recheck over the failing half can. Without one a lookup can wait on a
+    /// slow proxy, so only the probe counts.
     private func screened(
-        _ verdict: DNSFailoverProbeOutcome, service: String, unanswered: [DNSFailoverTransport: Int]
+        _ verdict: DNSFailoverProbeOutcome, unanswered: [DNSFailoverTransport: Int]
     ) -> DNSFailoverProbeOutcome {
+        if route == .direct { failing = [] }
         guard verdict == .answered, !failing.isEmpty else { return verdict }
         for transport in DNSFailoverTransport.allCases where failing.contains(transport) {
             let recheck = relay.recheck(transport)
@@ -517,7 +592,7 @@ package final class DNSEntryPublisher {
                 failing.remove(transport)
             } else {
                 report(.queriesUnanswered(
-                    service: service, transport: transport, unanswered: unanswered[transport] ?? 0, recheck: recheck
+                    service: route.service, transport: transport, unanswered: unanswered[transport] ?? 0, recheck: recheck
                 ))
             }
         }

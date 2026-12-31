@@ -143,6 +143,8 @@ extension PushedResolverReading {
     package static let dnsKeyPattern = "State:/Network/Service/[^/]+/DNS"
     package static let ipv4KeyPattern = "State:/Network/Service/[^/]+/IPv4"
     package static let ipv6KeyPattern = "State:/Network/Service/[^/]+/IPv6"
+    /// Conduit's own entry (decision 0082), which is no VPN's and never read as one.
+    package static let dnsEntryKey = "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS"
     package static let globalIPv4Key = "State:/Network/Global/IPv4"
     /// The forwarder asks one per lookup; the rest serve when its circuit opens.
     package static let networkServerLimit = 4

@@ -1,89 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitShared
 import ProxyKernel
 
-package enum VPNResolverOverrideDisarmReason: String, Hashable, Sendable {
-    case gate
-    case notInUse = "not_in_use"
-    case manageOff = "manage_off"
-    case relayNotServing = "relay_not_serving"
-    case stop
+/// What Conduit wants of the helper's DNS, as the last DNS Start, Stop or switch left it.
+package enum DNSServing: Hashable, Sendable {
+    case off
+    case entry
+    /// The relay alone, for services an older version left on 127.0.0.1 and a Stop could not put back (decisions 0053 and 0082).
+    case relay
 }
 
-package struct VPNResolverOverrideArm: Hashable, Sendable {
-    package var service: String
-    package var servers: [String]
+package enum DNSEntryAsk: Hashable, Sendable {
+    /// `tunnel` is the full-tunnel VPN whose names the forwarder can answer.
+    case entry(port: Int, tunnel: DNSEntryTunnel?)
+    case relay(port: Int)
 
-    package init(service: String, servers: [String]) {
-        self.service = service
-        self.servers = servers
+    package var tunnel: DNSEntryTunnel? {
+        if case .entry(_, let tunnel) = self { return tunnel }
+        return nil
     }
 }
 
-package enum VPNResolverOverrideAction: Hashable, Sendable {
-    case none
-    case arm(VPNResolverOverrideArm)
-    case disarm(VPNResolverOverrideDisarmReason)
-}
-
-package struct VPNResolverOverrideInput: Sendable {
-    package var helperSupports: Bool
-    package var manageSystemDNS: Bool
-    package var relayServing: Bool
-    /// The host is stopping DNS on purpose, so a disarm says `stop` rather than `relay_not_serving`.
-    package var dnsStopping: Bool
+package struct DNSEntryInputs: Sendable {
+    package var serving: DNSServing
+    /// Nil while the forwarder does not run. The helper sees that for itself, and takes the entry back when the forwarder stays away.
+    package var forwarderPort: Int?
+    /// The VPN gate: whether split-DNS entries are in use at all.
     package var entriesWanted: Bool
     package var reading: PushedResolverReading
     package var serversInUse: Set<String>
-    /// Confirmed, or sent without a reply: either may be held by the helper.
-    package var armed: VPNResolverOverrideArm?
 
     package init(
-        helperSupports: Bool,
-        manageSystemDNS: Bool,
-        relayServing: Bool,
-        dnsStopping: Bool = false,
-        entriesWanted: Bool,
-        reading: PushedResolverReading,
-        serversInUse: Set<String>,
-        armed: VPNResolverOverrideArm?
+        serving: DNSServing,
+        forwarderPort: Int?,
+        entriesWanted: Bool = false,
+        reading: PushedResolverReading = PushedResolverReading(),
+        serversInUse: Set<String> = []
     ) {
-        self.helperSupports = helperSupports
-        self.manageSystemDNS = manageSystemDNS
-        self.relayServing = relayServing
-        self.dnsStopping = dnsStopping
+        self.serving = serving
+        self.forwarderPort = forwarderPort
         self.entriesWanted = entriesWanted
         self.reading = reading
         self.serversInUse = serversInUse
-        self.armed = armed
     }
 }
 
-/// Arming is intent; the helper publishes and withdraws its own key by itself (decision 0049).
+/// Asking is intent; the helper publishes and withdraws the entry by itself (decision 0082).
 package enum DNSEntryPolicy {
-    package static func decide(_ input: VPNResolverOverrideInput) -> VPNResolverOverrideAction {
-        switch wanted(input) {
-        case .withheld(let reason):
-            return input.armed == nil ? .none : .disarm(reason)
-        case .tunnel(let target):
-            guard input.helperSupports else { return .none }
-            return input.armed == target ? .none : .arm(target)
+    /// Nil when there is nothing to ask.
+    package static func ask(_ input: DNSEntryInputs) -> DNSEntryAsk? {
+        guard let port = input.forwarderPort else { return nil }
+        switch input.serving {
+        case .off: return nil
+        case .relay: return .relay(port: port)
+        case .entry: return .entry(port: port, tunnel: tunnel(input))
         }
     }
 
-    private enum Wanted {
-        case tunnel(VPNResolverOverrideArm)
-        case withheld(VPNResolverOverrideDisarmReason)
-    }
-
     /// Every server must be in use, so internal names reach the tunnel's servers before public names leave them.
-    private static func wanted(_ input: VPNResolverOverrideInput) -> Wanted {
-        guard input.manageSystemDNS else { return .withheld(.manageOff) }
-        guard !input.dnsStopping else { return .withheld(.stop) }
-        guard input.relayServing else { return .withheld(.relayNotServing) }
-        guard input.entriesWanted else { return .withheld(.gate) }
+    private static func tunnel(_ input: DNSEntryInputs) -> DNSEntryTunnel? {
+        guard input.entriesWanted else { return nil }
         let fullTunnels = input.reading.resolvers.filter(\.overridesPrimary)
-        guard fullTunnels.count == 1, let tunnel = fullTunnels.first else { return .withheld(.notInUse) }
-        guard tunnel.servers.allSatisfy(input.serversInUse.contains) else { return .withheld(.notInUse) }
-        return .tunnel(VPNResolverOverrideArm(service: tunnel.serviceID, servers: tunnel.servers))
+        guard fullTunnels.count == 1, let tunnel = fullTunnels.first,
+              tunnel.servers.allSatisfy(input.serversInUse.contains) else { return nil }
+        return DNSEntryTunnel(service: tunnel.serviceID, servers: tunnel.servers)
     }
 }

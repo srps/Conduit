@@ -91,34 +91,34 @@ enum HelperDaemon {
         VPNDNSOverrideLegacyCheck.check(file: VPNDNSOverrideLegacyFile()) { HelperLog.error($0.logLine) }
         let store = SCDynamicStoreDNSEntryStore(changed: loop.storeTrigger)
         let expiry = DNSEntryExpiry()
-        vpnDNSOverride = DNSEntryPublisher(store: store, relay: failoverRelay, expiry: expiry, report: logVPNDNSOverride)
+        dnsEntry = DNSEntryPublisher(store: store, relay: dnsRelay, expiry: expiry, report: logDNSEntry)
         DNSEntryWatchdog.start(expiry: expiry, store: store)
         HelperLog.notice("ConduitHelper daemon listening on \(socketPath)")
 
         while true {
-            switch loop.next(tickDue: vpnDNSOverride.wantsTicks) {
+            switch loop.next(tickDue: dnsEntry.wantsTicks) {
             case .connection:
                 serveConnection(listenFD: serverFD)
             case .ownerExited(let pid):
-                HelperLog.notice("vpn-dns-override owner pid=\(pid) exited")
-                vpnDNSOverride.ownerExited(pid)
+                HelperLog.notice("dns-entry owner pid=\(pid) exited")
+                dnsEntry.ownerExited(pid)
             case .storeChanged:
-                vpnDNSOverride.sync()
+                dnsEntry.sync()
             case .tick:
-                vpnDNSOverride.tick()
+                dnsEntry.tick()
             case .signal(let number):
                 HelperLog.notice("ConduitHelper received signal \(number); stopping")
-                vpnDNSOverride.disarm(.helperStopping)
+                dnsEntry.withdraw(.helperStopping)
                 unlink(HelperConstants.socketPath)
                 exit(EXIT_SUCCESS)
             case .failed(let why):
                 HelperLog.error("ConduitHelper event loop failed (\(why)); stopping")
-                vpnDNSOverride.disarm(.helperStopping)
+                dnsEntry.withdraw(.helperStopping)
                 unlink(HelperConstants.socketPath)
                 exit(EXIT_FAILURE)
             }
-            restartDeadFailoverHalves()
-            vpnDNSOverride.checkExpiry()
+            dnsEntry.restartDeadRelayHalves()
+            dnsEntry.checkExpiry()
             followOwner(loop)
         }
     }
@@ -251,26 +251,17 @@ enum HelperDaemon {
             var response = HelperResponse.ok()
             response.features = HelperFeature.allCases
             return (response, .ok)
-        case .vpnDNSOverrideArm:
-            return armVPNDNSOverride(values: request.values, peerPID: peerPID)
-        case .vpnDNSOverrideDisarm:
-            vpnDNSOverride.disarm(.disarmed)
-            return (.ok(), .ok)
-        case .vpnDNSOverrideStatus:
-            var response = HelperResponse.ok()
-            response.vpnDNSOverride = vpnDNSOverride.status(caller: peerPID)
-            return (response, .ok)
+        case .serveDNS:
+            return serveDNS(values: request.values, peerPID: peerPID)
         case .dnsRelayStatus:
             return dnsRelayStatus()
         case .startDNSRelay:
             guard let portStr = request.values.first,
-                  let port = Int(portStr), (1...65535).contains(port) else {
+                  let port = Int(portStr), let asked = HelperDNSEntryRequest(port: port) else {
                 return (.error("Invalid target port"), .invalidArguments)
             }
-            return relayOutcome(startDNSRelay(targetPort: port, caller: peerPID))
+            return relayOutcome(startDNSRelay(targetPort: asked.port))
         case .stopDNSRelay:
-            // The key must never name a relay that is gone.
-            vpnDNSOverride.disarm(.relayStopped)
             stopDNSRelay()
             return (.ok(), .ok)
         case .startTCPRelay:
@@ -289,7 +280,7 @@ enum HelperDaemon {
             return (.ok(), .ok)
         case .applyDNS, .removeDNS, .applySystemProxy, .clearSystemProxy,
              .setProxyBypass, .setAutoproxyURL, .disableAutoproxy,
-             .setWebProxyEndpoint, .setAutoproxy, .setDNSServers, .compareNetworkSettings:
+             .setWebProxyEndpoint, .setAutoproxy, .compareNetworkSettings:
             let args = HelperArguments(command: request.command, values: request.values)
             do {
                 try HelperTool.run(arguments: args, deadline: deadline)
@@ -480,92 +471,17 @@ enum HelperDaemon {
         String(cString: strerror(errno))
     }
 
-    nonisolated(unsafe) private static var relay: UDPRelay?
-    nonisolated(unsafe) private static var currentDNSRelayTarget: Int?
-    nonisolated(unsafe) private static var dnsTCPRelay: TCPRelay?
-    nonisolated(unsafe) private static var currentDNSTCPRelayTarget: Int?
-
     static let dnsTCPRelayMaximumSessions = 64
 
-    private static func startDNSRelay(targetPort: Int, caller: pid_t?) -> HelperResponse {
-        startFailoverRelay(targetPort: targetPort)
-        vpnDNSOverride.relayStarted(caller: caller)
-        let udpUnchanged = relay?.isRunning == true && currentDNSRelayTarget == targetPort
-        let tcpUnchanged = dnsTCPRelay?.isRunning == true && currentDNSTCPRelayTarget == targetPort
-        if udpUnchanged && tcpUnchanged { return .ok() }
-        if !udpUnchanged {
-            if let dead = relay, !dead.isRunning {
-                HelperLog.warning("DNS relay had died in place; restarting")
-            }
-            stopUDPDNSRelay()
-            let r = UDPRelay()
-            do {
-                try r.start(listenPort: 53, targetPort: targetPort)
-                relay = r
-                currentDNSRelayTarget = targetPort
-                HelperLog.notice("DNS relay started: 127.0.0.1:53 -> 127.0.0.1:\(targetPort)")
-            } catch {
-                stopDNSTCPRelay()
-                return .error(error.localizedDescription)
-            }
-        }
-        if !tcpUnchanged {
-            startDNSTCPRelay(targetPort: targetPort)
-        }
+    /// `start-dns-relay`: the relay without the entry. The TCP half may fail alone; the UDP half serves without it.
+    private static func startDNSRelay(targetPort: Int) -> HelperResponse {
+        let failures = dnsEntry.relayOnly(port: targetPort)
+        guard dnsRelay.isListening.udp else { return .error(failures.joined(separator: "; ")) }
         return .ok()
     }
 
-    /// Never on the forwarder's own port: the key would then name the forwarder, not the relay.
-    private static func startFailoverRelay(targetPort: Int) {
-        let port = HelperConstants.vpnDNSOverrideRelayPort
-        guard targetPort != port else {
-            HelperLog.error("dns-relay failover not started: target=\(targetPort) is the relay's own port")
-            return
-        }
-        let wasRunning = failoverRelay.listeningPort != nil && failoverRelay.target == targetPort
-        let failures = failoverRelay.start(targetPort: targetPort)
-        for failure in failures {
-            HelperLog.error("dns-relay failover start_failed listen=127.0.0.1:\(port) target=127.0.0.1:\(targetPort) \(HelperAudit.bounded(failure))")
-        }
-        if failures.isEmpty, !wasRunning {
-            HelperLog.notice("DNS failover relay started: 127.0.0.1:\(port) -> 127.0.0.1:\(targetPort)")
-        }
-    }
-
-    /// A half that left on its own comes back on the VPN's servers; until it binds, the key is withdrawn.
-    private static func restartDeadFailoverHalves() {
-        let (restarted, failures) = failoverRelay.restartDeadHalves()
-        guard restarted else { return }
-        HelperLog.warning("DNS failover relay had died in place; restarting")
-        for failure in failures {
-            HelperLog.error("dns-relay failover restart_failed \(HelperAudit.bounded(failure))")
-        }
-        vpnDNSOverride.relayRestarted()
-    }
-
-    private static func startDNSTCPRelay(targetPort: Int) {
-        if let dead = dnsTCPRelay, !dead.isRunning {
-            HelperLog.warning("DNS TCP relay had died in place; restarting")
-        }
-        stopDNSTCPRelay()
-        let maximum = dnsTCPRelayMaximumSessions
-        let r = TCPRelay(maximumSessions: maximum, refusedAtCapacity: { total in
-            if total == 1 || total % 100 == 0 {
-                HelperLog.warning("dns-relay tcp at_capacity sessions=\(maximum) refused_total=\(total)")
-            }
-        })
-        do {
-            try r.start(listenPort: 53, targetPort: targetPort, host: "127.0.0.1")
-            dnsTCPRelay = r
-            currentDNSTCPRelayTarget = targetPort
-            HelperLog.notice("DNS TCP relay started: 127.0.0.1:53 -> 127.0.0.1:\(targetPort)")
-        } catch {
-            HelperLog.error("dns-relay tcp start_failed listen=127.0.0.1:53 target=127.0.0.1:\(targetPort) udp=\(relay?.isRunning == true ? "running" : "stopped") error=\"\(HelperAudit.bounded(error.localizedDescription))\"")
-        }
-    }
-
-    private static let failoverRelay = DNSFailoverRelay(
-        listenPort: HelperConstants.vpnDNSOverrideRelayPort,
+    private static let dnsRelay = DNSFailoverRelay(
+        listenPort: HelperConstants.dnsRelayPort,
         maximumTCPSessions: dnsTCPRelayMaximumSessions,
         droppedAtCapacity: { total in
             if total == 1 || total % 100 == 0 {
@@ -574,7 +490,7 @@ enum HelperDaemon {
         },
         refusedAtCapacity: { total in
             if total == 1 || total % 100 == 0 {
-                HelperLog.warning("dns-relay failover tcp at_capacity sessions=\(dnsTCPRelayMaximumSessions) refused_total=\(total)")
+                HelperLog.warning("dns-relay tcp at_capacity sessions=\(dnsTCPRelayMaximumSessions) refused_total=\(total)")
             }
         },
         serverSocket: { change in
@@ -588,9 +504,9 @@ enum HelperDaemon {
     )
 
     /// Set in `run` once the loop exists, before the first request is served.
-    nonisolated(unsafe) private static var vpnDNSOverride: DNSEntryPublisher!
+    nonisolated(unsafe) private static var dnsEntry: DNSEntryPublisher!
 
-    private static func logVPNDNSOverride(_ outcome: DNSEntryOutcome) {
+    private static func logDNSEntry(_ outcome: DNSEntryOutcome) {
         if outcome.isFailure {
             HelperLog.error(outcome.logLine)
         } else {
@@ -601,9 +517,9 @@ enum HelperDaemon {
     /// Set in `run` before the first request is served.
     nonisolated(unsafe) private static var eventLoop: HelperEventLoop!
 
-    /// After every event the watch follows the arm's owner; an owner that can no longer be watched loses the arm.
+    /// After every event the watch follows the entry's owner; an owner that can no longer be watched loses the entry.
     private static func followOwner(_ loop: HelperEventLoop) {
-        guard let owner = vpnDNSOverride.arm?.owner else {
+        guard let owner = dnsEntry.intent?.owner else {
             loop.watchOwner(nil)
             return
         }
@@ -611,39 +527,39 @@ enum HelperDaemon {
         case .watching:
             break
         case .gone:
-            HelperLog.notice("vpn-dns-override owner pid=\(owner) already gone")
-            vpnDNSOverride.ownerExited(owner)
+            HelperLog.notice("dns-entry owner pid=\(owner) already gone")
+            dnsEntry.ownerExited(owner)
         case .failed(let why):
-            HelperLog.error("vpn-dns-override: cannot watch owner pid=\(owner): \(why); disarming")
-            vpnDNSOverride.disarm(.ownerUnwatched)
+            HelperLog.error("dns-entry: cannot watch owner pid=\(owner): \(why); withdrawing")
+            dnsEntry.withdraw(.ownerUnwatched)
         }
     }
 
-    /// An arm is taken only from a caller whose exit the loop is already watching, so no key outlives an unwatched owner.
-    private static func armVPNDNSOverride(values: [String], peerPID: pid_t?) -> (HelperResponse, HelperAuditOutcome) {
-        let service = values.first ?? ""
-        let servers = Array(values.dropFirst())
-        guard DNSEntryPublisher.isValidArm(service: service, servers: servers) else {
-            return (.error("Invalid VPN DNS override"), .invalidArguments)
+    /// Served only to a caller whose exit the loop is already watching, so no entry outlives an unwatched owner. A relay that cannot listen
+    /// is an error, and the request stands: the loop tries the relay again, and the entry follows once it listens.
+    private static func serveDNS(values: [String], peerPID: pid_t?) -> (HelperResponse, HelperAuditOutcome) {
+        guard let asked = HelperDNSEntryRequest(values: values) else {
+            return (.error("Invalid DNS entry request"), .invalidArguments)
         }
         guard let peerPID else {
-            HelperLog.warning("vpn-dns-override arm declined: no owner pid")
-            return (.error("VPN DNS override declined: the caller's pid is unknown"), .commandFailed)
+            HelperLog.warning("dns-entry declined: no owner pid")
+            return (.error("DNS entry declined: the caller's pid is unknown"), .commandFailed)
         }
         switch eventLoop.watchOwner(peerPID) {
         case .watching:
             break
         case .gone:
-            return (.error("VPN DNS override declined: the caller has exited"), .commandFailed)
+            return (.error("DNS entry declined: the caller has exited"), .commandFailed)
         case .failed(let why):
-            HelperLog.error("vpn-dns-override arm declined: cannot watch owner pid=\(peerPID): \(why)")
-            return (.error("VPN DNS override declined: the caller cannot be watched"), .commandFailed)
+            HelperLog.error("dns-entry declined: cannot watch owner pid=\(peerPID): \(why)")
+            return (.error("DNS entry declined: the caller cannot be watched"), .commandFailed)
         }
-        guard vpnDNSOverride.arm(service: service, servers: servers, owner: peerPID) else {
-            return (.error("Invalid VPN DNS override"), .invalidArguments)
+        let failures = dnsEntry.serve(DNSEntryIntent(owner: peerPID, tunnel: asked.tunnel), port: asked.port)
+        guard dnsRelay.listeningPort != nil else {
+            return (.error("DNS relay on port \(HelperConstants.dnsRelayPort): \(failures.joined(separator: "; "))"), .relayFailed)
         }
         var response = HelperResponse.ok()
-        response.vpnDNSOverride = vpnDNSOverride.status(caller: peerPID)
+        response.dnsEntry = dnsEntry.status()
         return (response, .ok)
     }
 
@@ -657,12 +573,12 @@ enum HelperDaemon {
     private static func dnsRelayStatus() -> (HelperResponse, HelperAuditOutcome) {
         let status: DNSRelayStatus
         do {
-            status = try relay?.status(boundMilliseconds: UDPRelay.statusBoundMilliseconds) ?? .notRunning
+            status = try dnsRelay.status()
         } catch {
             HelperLog.error("DNS relay status failed: \(error.localizedDescription)")
             return (.error("DNS relay status failed: \(error.localizedDescription)"), .commandFailed)
         }
-        let tcpListening = dnsTCPRelay?.isRunning == true
+        let tcpListening = dnsRelay.isListening.tcp
         var response = HelperResponse.ok()
         switch status {
         case .notRunning:
@@ -679,29 +595,11 @@ enum HelperDaemon {
         return (response, .ok)
     }
 
-    /// Every relay: the key is never left on half a relay. While a key the session may still hold awaits cleanup,
-    /// the fail-safe relay keeps answering it, on the VPN's servers, and stops once a read shows the key gone.
+    /// The entry goes first. While a key the session may still hold awaits cleanup, the relay keeps answering it, and stops once a read
+    /// shows the key gone.
     private static func stopDNSRelay() {
-        stopUDPDNSRelay()
-        stopDNSTCPRelay()
-        guard failoverRelay.target != nil else { return }
-        if vpnDNSOverride.stopRelay() { HelperLog.notice("DNS failover relay stopped") }
-    }
-
-    private static func stopUDPDNSRelay() {
-        guard relay != nil else { return }
-        relay?.stop()
-        relay = nil
-        currentDNSRelayTarget = nil
-        HelperLog.notice("DNS relay stopped")
-    }
-
-    private static func stopDNSTCPRelay() {
-        guard dnsTCPRelay != nil else { return }
-        dnsTCPRelay?.stop()
-        dnsTCPRelay = nil
-        currentDNSTCPRelayTarget = nil
-        HelperLog.notice("DNS TCP relay stopped")
+        let wasRunning = dnsRelay.target != nil
+        if dnsEntry.stopRelay(), wasRunning { HelperLog.notice("DNS relay stopped") }
     }
 
     // MARK: - Transparent TCP Relay

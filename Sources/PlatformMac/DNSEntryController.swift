@@ -3,53 +3,70 @@ import ConduitShared
 import Foundation
 import ProxyKernel
 
-/// One `pass` runs at a time; `disarm` may run beside one and lands after it on the serial `work` queue.
+/// Asks the helper for the DNS entry (decision 0082) and holds what it answered. One `send` runs at a time; `stop` may run beside one and
+/// lands after it on the serial `work` queue.
 @RuntimeActor
 package final class DNSEntryController {
-    package struct Inputs: Sendable {
-        package var manageSystemDNS: Bool
-        package var relayServing: Bool
-        package var dnsStopping: Bool
-        package var entriesWanted: Bool
-        package var reading: PushedResolverReading
-        package var serversInUse: Set<String>
+    package enum State: Hashable, Sendable {
+        /// Nothing is asked of the helper.
+        case idle
+        /// `first` is false when macOS asks another resolver before the entry.
+        case published(first: Bool)
+        case relayOnly
+        /// Nil for a reason this build does not know.
+        case withheld(DNSEntryReason?)
+        case helperMissing
+        case helperOutdated
+        case helperRefused
+        case failed(String)
 
-        package init(
-            manageSystemDNS: Bool,
-            relayServing: Bool,
-            dnsStopping: Bool = false,
-            entriesWanted: Bool,
-            reading: PushedResolverReading,
-            serversInUse: Set<String>
-        ) {
-            self.manageSystemDNS = manageSystemDNS
-            self.relayServing = relayServing
-            self.dnsStopping = dnsStopping
-            self.entriesWanted = entriesWanted
-            self.reading = reading
-            self.serversInUse = serversInUse
+        /// Whether the helper said what holds now, so the network settings may be put back.
+        package var isAnswer: Bool {
+            switch self {
+            case .published, .withheld, .helperMissing, .helperOutdated: true
+            case .idle, .relayOnly, .helperRefused, .failed: false
+            }
+        }
+
+        package var isPublished: Bool {
+            if case .published = self { return true }
+            return false
         }
     }
 
-    package enum Support: Sendable, Equatable {
-        case unknown
-        case supported
-        case unsupported
+    /// The full tunnel the helper may still publish the entry for. Its servers stay in use until the helper has said that it let go.
+    package enum HeldTunnel: Equatable, Sendable {
+        case nothing
+        case named(DNSEntryTunnel)
+        /// A request that changes the tunnel is out, or its reply never came.
+        case unsure
+
+        package init(_ tunnel: DNSEntryTunnel?) {
+            self = tunnel.map(HeldTunnel.named) ?? .nothing
+        }
     }
 
-    package private(set) var support = Support.unknown
-    package private(set) var armed: VPNResolverOverrideArm?
-    /// An arm whose reply was lost or failed: the helper may hold it until a status shows otherwise.
-    package private(set) var unconfirmed: VPNResolverOverrideArm?
-    package private(set) var published = false
+    package private(set) var heldTunnel = HeldTunnel.nothing
+    package private(set) var state = State.idle {
+        didSet {
+            if !state.isPublished { publishedService = nil }
+            if state != oldValue { onChange() }
+        }
+    }
+    /// The last ask the helper may still hold: sent, and not followed by a stop it confirmed.
+    package private(set) var asked: DNSEntryAsk?
+    /// Asks and stops that failed in a row.
+    package private(set) var consecutiveFailures = 0
 
     private let client: any PrivilegeClient
     private let work: PlatformWork
     private let resolverOrder: any ResolverOrderReading
     private let emit: @RuntimeActor (RuntimeEvent, LogLevel) -> Void
-    private var armsInFlight = 0
-    private var notFirstReported = false
+    private let onChange: @RuntimeActor () -> Void
     private var orderUnreadableReported = false
+    private var stopFailureReported = false
+    /// The service the entry was last seen published for, `none` without a tunnel; nil while it is not published.
+    private var publishedService: String?
     private var issued: UInt64 = 0
     private var settled: UInt64 = 0
 
@@ -57,158 +74,144 @@ package final class DNSEntryController {
         client: any PrivilegeClient,
         work: PlatformWork,
         resolverOrder: any ResolverOrderReading,
-        emit: @escaping @RuntimeActor (RuntimeEvent, LogLevel) -> Void
+        emit: @escaping @RuntimeActor (RuntimeEvent, LogLevel) -> Void,
+        onChange: @escaping @RuntimeActor () -> Void = {}
     ) {
         self.client = client
         self.work = work
         self.resolverOrder = resolverOrder
         self.emit = emit
+        self.onChange = onChange
     }
 
-    package var mayArm: Bool {
-        armed != nil || unconfirmed != nil || armsInFlight > 0
-    }
-
-    package func decide(_ inputs: Inputs) -> VPNResolverOverrideAction {
-        DNSEntryPolicy.decide(VPNResolverOverrideInput(
-            helperSupports: support != .unsupported,
-            manageSystemDNS: inputs.manageSystemDNS,
-            relayServing: inputs.relayServing,
-            dnsStopping: inputs.dnsStopping,
-            entriesWanted: inputs.entriesWanted,
-            reading: inputs.reading,
-            serversInUse: inputs.serversInUse,
-            armed: unconfirmed ?? armed
-        ))
-    }
-
-    package func pass(_ inputs: @RuntimeActor () -> Inputs, pollStatus: Bool) async {
-        if pollStatus, mayArm { await status() }
-        switch decide(inputs()) {
-        case .none:
-            return
-        case .arm(let target):
-            await arm(target)
-        case .disarm(let reason):
-            await disarm(reason)
+    /// Whether `ask` says something the helper has not confirmed.
+    package func needs(_ ask: DNSEntryAsk) -> Bool {
+        guard asked == ask else { return true }
+        return switch (ask, state) {
+        case (.entry, .published), (.relay, .relayOnly): false
+        default: true
         }
     }
 
-    /// Bypasses the policy: the disarm that must land before system DNS is cleared or the relay stops.
-    package func disarm(_ reason: VPNResolverOverrideDisarmReason) async {
-        guard mayArm else { return }
+    package func send(_ ask: DNSEntryAsk) async {
+        asked = ask
+        stopFailureReported = false
+        if heldTunnel != HeldTunnel(ask.tunnel) { heldTunnel = .unsure }
+        switch ask {
+        case .entry(let port, let tunnel): await serve(port: port, tunnel: tunnel)
+        case .relay(let port): await relayOnly(port: port)
+        }
+    }
+
+    private func serve(port: Int, tunnel: DNSEntryTunnel?) async {
         let sequence = issue()
-        let result = await call(.disarm)
-        let fresh = settle(sequence)
+        let client = self.client
+        let result = await work.run { Result { try client.serveDNS(port: port, tunnel: tunnel) } }
+        guard settle(sequence) else { return }
+        if case .success = result { heldTunnel = HeldTunnel(tunnel) }
+        let service = tunnel?.service ?? "none"
         switch result {
-        case .success(.disarmed):
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_disarmed", detail: "reason=\(reason.rawValue)"), .notice)
-            if fresh { forget(withdrawal: DNSEntryReason.disarmed.rawValue) }
-        case .success(.unsupported):
-            if fresh { markUnsupported() }
-        case .success(let reply):
-            failed("disarm", reason: "unexpected_reply_\(Self.name(reply))")
+        case .success(.published):
+            consecutiveFailures = 0
+            if publishedService != service { report("dns.entry_published", "service=\(service)", .notice) }
+            publishedService = service
+            let first = await isFirst(sequence)
+            guard settled == sequence else { return }
+            if !first, state != .published(first: false) { report("dns.entry_not_first", "service=\(service)", .warning) }
+            state = .published(first: first)
+        case .success(.withheld(let reason)):
+            consecutiveFailures = 0
+            let next = State.withheld(reason)
+            if state != next {
+                report(state.isPublished ? "dns.entry_withdrawn" : "dns.entry_withheld",
+                       "reason=\(reason?.rawValue ?? "unknown") service=\(service)", .notice)
+            }
+            state = next
+        case .success(.helperOutdated):
+            heldTunnel = .nothing
+            unsupported(.helperOutdated, reason: "helper_outdated")
+        case .success(.helperMissing):
+            asked = nil
+            heldTunnel = .nothing
+            unsupported(.helperMissing, reason: "helper_missing")
         case .failure(let error):
-            failed("disarm", reason: error.localizedDescription)
+            failed("serve", error)
         }
     }
 
-    package func dnsStopped() {
-        if !mayArm { support = .unknown }
-    }
-
-    private func arm(_ target: VPNResolverOverrideArm) async {
-        armsInFlight += 1
+    private func relayOnly(port: Int) async {
         let sequence = issue()
-        let result = await call(.arm(service: target.service, servers: target.servers))
-        armsInFlight -= 1
-        let fresh = settle(sequence)
-        switch result {
-        case .success(.armed):
-            support = .supported
-            let detail = "service=\(target.service) servers=\(target.servers.count)"
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_armed", detail: detail), .notice)
-            guard fresh else { return }
-            armed = target
-            unconfirmed = nil
-            await status()
-        case .success(.unsupported):
-            if fresh { markUnsupported() }
-        case .success(let reply):
-            failed("arm", reason: "unexpected_reply_\(Self.name(reply))")
-            if fresh { unconfirmed = target }
-        case .failure(let error):
-            failed("arm", reason: error.localizedDescription)
-            if fresh { unconfirmed = target }
-        }
-    }
-
-    private func status() async {
-        let sequence = issue()
-        let result = await call(.status)
+        let result = await execute(.startDNSRelay, [String(port)])
         guard settle(sequence) else { return }
         switch result {
-        case .success(.status(let state)):
-            support = .supported
-            await confirm(state)
-        case .success(.unsupported):
-            markUnsupported()
-        case .success(let reply):
-            failed("status", reason: "unexpected_reply_\(Self.name(reply))")
+        case .success:
+            consecutiveFailures = 0
+            heldTunnel = .nothing
+            withdrawn(reason: "relay_only")
+            state = .relayOnly
         case .failure(let error):
-            failed("status", reason: error.localizedDescription)
+            failed("relay", error)
         }
     }
 
-    /// The helper's arm counts as this app's only when this app armed it with these servers.
-    private func confirm(_ state: VPNDNSOverrideState?) async {
-        let ours = [unconfirmed, armed].compactMap { $0 }
-        guard let state, state.owned,
-              let held = ours.first(where: { $0.service == state.serviceID && $0.servers == state.servers }) else {
-            forget(withdrawal: state == nil ? DNSEntryReason.helperStopping.rawValue : "rearmed")
-            return
+    /// The relay of an older helper, which knows nothing of the entry: kept for services still on 127.0.0.1, or stopped when `port` is nil.
+    package func setOutdatedRelay(port: Int?) async {
+        let result = if let port {
+            await execute(.startDNSRelay, [String(port)])
+        } else {
+            await execute(.stopDNSRelay, [])
         }
-        armed = held
-        unconfirmed = nil
-        if state.published, !published {
-            published = true
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_published", detail: "service=\(held.service)"), .notice)
-        } else if !state.published, published {
-            published = false
-            let detail = "reason=\(state.reason ?? "unknown")"
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_withdrawn", detail: detail), .notice)
-        }
-        if published { await checkOrder(service: held.service, port: state.port) }
+        guard case .failure(let error) = result else { return }
+        report("dns.entry_failed", "operation=outdated_relay reason=\(error.displayDescription)", .warning)
     }
 
-    /// The order that puts a domainless supplemental resolver first is undocumented; this reports it changing.
-    private func checkOrder(service: String, port: Int?) async {
+    /// Ends the entry and the relay. `leftover` is for a relay an earlier version may have left running. Returns whether nothing is left:
+    /// after a failure `asked` stays for another try, and the helper still ends the entry by itself once the forwarder stops answering or
+    /// this process exits.
+    @discardableResult
+    package func stop(leftover: Bool = false) async -> Bool {
+        guard asked != nil || leftover else {
+            state = .idle
+            return true
+        }
+        let sequence = issue()
+        let result = await execute(.stopDNSRelay, [])
+        guard settle(sequence) else { return true }
+        withdrawn(reason: "stop")
+        state = .idle
+        switch result {
+        case .success:
+            consecutiveFailures = 0
+            asked = nil
+            heldTunnel = .nothing
+            return true
+        case .failure(let error):
+            consecutiveFailures += 1
+            if !stopFailureReported { report("dns.entry_failed", "operation=stop reason=\(error.displayDescription)", .warning) }
+            stopFailureReported = true
+            return false
+        }
+    }
+
+    /// The order that puts the entry first is undocumented; this reports it changing. An order that cannot be read counts as first.
+    private func isFirst(_ sequence: UInt64) async -> Bool {
         let reader = resolverOrder
-        let first: FirstResolver
         switch await work.run({ reader.firstResolver() }) {
-        case .success(let read):
-            first = read
+        case .success(let first):
             orderUnreadableReported = false
+            return first.nameserver == "127.0.0.1" && first.port ?? HelperConstants.dnsRelayPort == HelperConstants.dnsRelayPort
         case .failure(let error):
-            if !orderUnreadableReported {
+            if !orderUnreadableReported, settled == sequence {
                 orderUnreadableReported = true
-                emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_order_unreadable",
-                                  detail: "service=\(service) reason=\(error.reason)"), .warning)
+                report("dns.entry_order_unreadable", "reason=\(error.reason)", .warning)
             }
-            return
-        }
-        let ours = first.nameserver == "127.0.0.1" && first.port == (port ?? HelperConstants.vpnDNSOverrideRelayPort)
-        if ours {
-            notFirstReported = false
-        } else if !notFirstReported {
-            notFirstReported = true
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_not_first", detail: "service=\(service)"), .warning)
+            return state != .published(first: false)
         }
     }
 
-    private func call(_ request: VPNDNSOverrideRequest) async -> Result<VPNDNSOverrideReply, any Error> {
+    private func execute(_ operation: PrivilegedOperation, _ values: [String]) async -> Result<Void, any Error> {
         let client = self.client
-        return await work.run { Result { try client.vpnDNSOverride(request) } }
+        return await work.run { Result { try client.execute(operation, values: values) } }
     }
 
     private func issue() -> UInt64 {
@@ -216,40 +219,40 @@ package final class DNSEntryController {
         return issued
     }
 
-    /// A reply may change state only while no later call has replied, so a late arm reply never undoes a disarm.
+    /// A reply may change state only while no later call has replied, so a late answer never undoes a stop.
     private func settle(_ sequence: UInt64) -> Bool {
         guard sequence > settled else { return false }
         settled = sequence
         return true
     }
 
-    private func forget(withdrawal reason: String) {
-        if published {
-            emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_withdrawn", detail: "reason=\(reason)"), .notice)
-        }
-        armed = nil
-        unconfirmed = nil
-        published = false
-        notFirstReported = false
-        orderUnreadableReported = false
+    private func unsupported(_ next: State, reason: String) {
+        consecutiveFailures = 0
+        if state != next { report(state.isPublished ? "dns.entry_withdrawn" : "dns.entry_withheld", "reason=\(reason)", .warning) }
+        state = next
     }
 
-    private func markUnsupported() {
-        support = .unsupported
-        forget(withdrawal: "unsupported")
+    private func withdrawn(reason: String) {
+        if state.isPublished { report("dns.entry_withdrawn", "reason=\(reason)", .notice) }
     }
 
-    private func failed(_ operation: String, reason: String) {
-        let detail = "operation=\(operation) reason=\(reason)"
-        emit(RuntimeEvent(kind: .health, event: "dns.vpn_override_failed", detail: detail), .warning)
+    private func failed(_ operation: String, _ error: any Error) {
+        consecutiveFailures += 1
+        let next: State = (error as? PrivilegeClientError)?.refusesThisBuild == true ? .helperRefused : .failed(error.displayDescription)
+        // Each new failure once; the state holds it until something else is true.
+        if state != next { report("dns.entry_failed", "operation=\(operation) reason=\(error.displayDescription)", .warning) }
+        state = next
     }
 
-    private static func name(_ reply: VPNDNSOverrideReply) -> String {
-        switch reply {
-        case .unsupported: "unsupported"
-        case .armed: "armed"
-        case .disarmed: "disarmed"
-        case .status: "status"
-        }
+    private func report(_ event: String, _ detail: String, _ level: LogLevel) {
+        emit(RuntimeEvent(kind: .health, event: event, detail: detail), level)
+    }
+}
+
+extension PrivilegeClientError {
+    /// The helper's caller pin names another signing identity, which only reinstalling the helper changes.
+    package var refusesThisBuild: Bool {
+        if case .refused(.unauthorized, let message) = self { return message.hasPrefix(HelperCallerRefusal.messagePrefix) }
+        return false
     }
 }

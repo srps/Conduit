@@ -11,7 +11,7 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
     private static let notificationPatterns = ["State:/Network/Service/[^/]+/DNS", "State:/Network/Service/[^/]+/IPv4"]
     private static let notificationKeys = ["State:/Network/Global/IPv4"]
 
-    private let queue = DispatchQueue(label: "io.github.srps.Conduit.Helper.vpn-dns-override.store")
+    private let queue = DispatchQueue(label: "io.github.srps.Conduit.Helper.dns-entry.store")
     private let changed: @Sendable () -> Void
     private let lock = NSLock()
     private var _store: SCDynamicStore?
@@ -28,21 +28,21 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         )
         let options = [kSCDynamicStoreUseSessionKeys: kCFBooleanTrue] as CFDictionary
         guard let created = SCDynamicStoreCreateWithOptions(
-            nil, "io.github.srps.Conduit.Helper.vpn-dns-override" as CFString, options,
+            nil, "io.github.srps.Conduit.Helper.dns-entry" as CFString, options,
             { _, _, info in
                 guard let info else { return }
                 Unmanaged<SCDynamicStoreDNSEntryStore>.fromOpaque(info).takeUnretainedValue().changed()
             },
             &context
         ) else {
-            HelperLog.error("vpn-dns-override: SCDynamicStoreCreateWithOptions failed: \(Self.lastError)")
+            HelperLog.error("dns-entry: SCDynamicStoreCreateWithOptions failed: \(Self.lastError)")
             return
         }
         if !SCDynamicStoreSetNotificationKeys(created, Self.notificationKeys as CFArray, Self.notificationPatterns as CFArray) {
-            HelperLog.error("vpn-dns-override: notification keys not set: \(Self.lastError); only the ticks re-read the store")
+            HelperLog.error("dns-entry: notification keys not set: \(Self.lastError); only the ticks re-read the store")
         }
         if !SCDynamicStoreSetDispatchQueue(created, queue) {
-            HelperLog.error("vpn-dns-override: notifications not scheduled: \(Self.lastError); only the ticks re-read the store")
+            HelperLog.error("dns-entry: notifications not scheduled: \(Self.lastError); only the ticks re-read the store")
         }
         lock.withLock { _store = created }
     }
@@ -61,27 +61,43 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         lock.withLock { _store.map(body) ?? fallback }
     }
 
-    private func copy(_ key: CFString) -> [String: Any]? {
-        withStore(orElse: nil) { SCDynamicStoreCopyValue($0, key) as? [String: Any] }
+    private enum Read {
+        case absent
+        case unreadable(String)
+        case value([String: Any])
     }
 
-    func dns(service: String) -> DNSEntryVPNRead {
+    private func read(_ key: String) -> Read {
         withStore(orElse: .unreadable("no session")) { store in
-            guard let copied = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/DNS" as CFString) else {
+            guard let copied = SCDynamicStoreCopyValue(store, key as CFString) else {
                 let status = SCError()
                 return status == kSCStatusNoKey ? .absent : .unreadable(String(cString: SCErrorString(status)))
             }
-            guard let raw = copied as? [String: Any] else { return .unreadable("not a dictionary") }
-            return .value(raw.compactMapValues(DNSEntryPropertyList.value))
+            return (copied as? [String: Any]).map(Read.value) ?? .unreadable("not a dictionary")
         }
     }
 
-    func overridesPrimary(service: String) -> Bool {
-        (copy("State:/Network/Service/\(service)/IPv4" as CFString)?["OverridePrimary"] as? NSNumber)?.intValue == 1
+    func dns(service: String) -> DNSEntryVPNRead {
+        switch read("State:/Network/Service/\(service)/DNS") {
+        case .absent: .absent
+        case .unreadable(let reason): .unreadable(reason)
+        case .value(let raw): .value(raw.compactMapValues(DNSEntryPropertyList.value))
+        }
     }
 
-    func primaryService() -> String? {
-        copy("State:/Network/Global/IPv4" as CFString)?["PrimaryService"] as? String
+    func primary() -> DNSEntryPrimary {
+        switch read("State:/Network/Global/IPv4") {
+        case .absent: return .none
+        case .unreadable(let reason): return .unreadable(reason)
+        case .value(let global):
+            guard let service = global["PrimaryService"] as? String else { return .none }
+            switch read("State:/Network/Service/\(service)/IPv4") {
+            case .absent: return .service(service)
+            case .unreadable(let reason): return .unreadable(reason)
+            case .value(let ipv4):
+                return (ipv4["OverridePrimary"] as? NSNumber)?.intValue == 1 ? .fullTunnel(service) : .service(service)
+            }
+        }
     }
 
     func ownKeyState() -> DNSEntryKeyState {
@@ -98,7 +114,7 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
             if SCDynamicStoreAddTemporaryValue(store, Self.ownKey, dictionary) { return .added }
             let status = SCError()
             if status == kSCStatusKeyExists { return .collision }
-            HelperLog.error("vpn-dns-override: SCDynamicStoreAddTemporaryValue failed: \(String(cString: SCErrorString(status)))")
+            HelperLog.error("dns-entry: SCDynamicStoreAddTemporaryValue failed: \(String(cString: SCErrorString(status)))")
             return .failed
         }
     }
@@ -108,7 +124,7 @@ final class SCDynamicStoreDNSEntryStore: DNSEntryStore, @unchecked Sendable {
         withStore(orElse: false) { store in
             guard SCDynamicStoreRemoveValue(store, Self.ownKey) else {
                 if SCError() == kSCStatusNoKey { return true }
-                HelperLog.error("vpn-dns-override: SCDynamicStoreRemoveValue failed: \(Self.lastError)")
+                HelperLog.error("dns-entry: SCDynamicStoreRemoveValue failed: \(Self.lastError)")
                 return false
             }
             return true
@@ -133,11 +149,11 @@ enum DNSEntryWatchdog {
                 let removed = expiry.expire(now: DispatchTime.now().uptimeNanoseconds) { store.removeOwnKey() }
                 switch removed {
                 case true?:
-                    HelperLog.warning("vpn-dns-override expired: no confirmed answer within "
+                    HelperLog.warning("dns-entry expired: no confirmed answer within "
                         + "\(DNSEntryPublisher.unverifiedSecondsToWithdraw) s while the helper was busy; key removed")
                 case false?:
                     if !refusing {
-                        HelperLog.error("vpn-dns-override expired: the store refused the removal; "
+                        HelperLog.error("dns-entry expired: the store refused the removal; "
                             + "retried every \(intervalMilliseconds) ms")
                     }
                 case nil:
@@ -146,7 +162,7 @@ enum DNSEntryWatchdog {
                 refusing = removed == false
             }
         }
-        thread.name = "vpn-dns-override-expiry"
+        thread.name = "dns-entry-expiry"
         thread.qualityOfService = .userInitiated
         thread.start()
     }
