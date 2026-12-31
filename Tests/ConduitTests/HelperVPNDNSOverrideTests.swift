@@ -307,15 +307,27 @@ final class HelperVPNDNSOverrideTests: XCTestCase {
         XCTAssertNotNil(machine.vpnDNSStore.ownKey)
         XCTAssertEqual(relay.mode, .conduit)
 
-        machine.vpnDNSOverrideOwnerExited()
+        machine.ownerExited()
         XCTAssertNil(machine.vpnDNSStore.ownKey)
         XCTAssertEqual(relay.mode, .vpn)
 
         _ = try machine.vpnDNSOverride(.arm(service: service, servers: servers))
-        machine.killVPNDNSOverrideHelper()
+        machine.killHelper()
         XCTAssertNil(machine.vpnDNSStore.ownKey, "configd removes the dead session's key")
         XCTAssertNil(machine.vpnDNSOverrideArm)
         XCTAssertFalse(machine.dnsRelayRunning, "the relays died with the helper")
+    }
+
+    func testARestartedHelperServesTheConduitThatStillRunsWithoutAStart() throws {
+        let machine = machine()
+        try machine.execute(.startDNSRelay, values: ["5053"])
+        _ = try machine.vpnDNSOverride(.arm(service: service, servers: servers))
+        machine.killHelper()
+        machine.startHelper()
+        XCTAssertTrue(machine.dnsRelayRunning, "the restarted helper goes back to the Conduit that still runs (0077)")
+        XCTAssertNil(machine.vpnDNSStore.ownKey, "nothing is published before Conduit arms again")
+        _ = try machine.vpnDNSOverride(.arm(service: service, servers: servers))
+        XCTAssertNotNil(machine.vpnDNSStore.ownKey, "with no start sent, the relay the key names is there")
     }
 
     func testFakeMachineHoldsTheKeyBackWhenTCPCouldNotBind() throws {

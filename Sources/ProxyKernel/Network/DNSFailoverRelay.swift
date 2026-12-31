@@ -359,6 +359,7 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
     private let serverEndpoint: @Sendable (String) -> DNSFailoverEndpoint
     private let droppedAtCapacity: @Sendable (Int) -> Void
     private let serverSocket: @Sendable (DNSFailoverServerSocket) -> Void
+    private let answersProbe: Bool
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var conduitFD: Int32 = -1
@@ -371,13 +372,15 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
         timing: DNSFailoverTiming = .standard,
         serverEndpoint: @escaping @Sendable (String) -> DNSFailoverEndpoint = { DNSFailoverEndpoint(host: $0, port: 53) },
         droppedAtCapacity: @escaping @Sendable (Int) -> Void = { _ in },
-        serverSocket: @escaping @Sendable (DNSFailoverServerSocket) -> Void = { _ in }
+        serverSocket: @escaping @Sendable (DNSFailoverServerSocket) -> Void = { _ in },
+        answersProbe: Bool = true
     ) {
         self.route = route
         self.timing = timing
         self.serverEndpoint = serverEndpoint
         self.droppedAtCapacity = droppedAtCapacity
         self.serverSocket = serverSocket
+        self.answersProbe = answersProbe
     }
 
     package var isRunning: Bool { lock.withLock { listenFD >= 0 } }
@@ -563,6 +566,8 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
             }
             guard count >= 0 else { return }
             guard count >= 12, var question = DNSWireFormat.headerAndQuestion(of: Array(buffer[0..<count])) else { continue }
+            let isProbe = DNSWireFormat.isForwarderProbe(Array(buffer[0..<count]))
+            guard answersProbe || !isProbe else { continue }
             guard loop.pending.count < Self.maximumPendingQueries else {
                 loop.dropped += 1
                 droppedAtCapacity(loop.dropped)
@@ -578,7 +583,7 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
                 originalTXID: originalTXID, question: question, datagram: Array(buffer[0..<count]),
                 client: client, clientLength: clientLength, arrived: now
             )
-            entry.isProbe = DNSWireFormat.isForwarderProbe(entry.datagram)
+            entry.isProbe = isProbe
             if entry.isProbe {
                 guard sendToConduit(entry.datagram, cfd: cfd) else {
                     answerProbeRefused(entry, lfd: lfd)
@@ -825,6 +830,7 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
     private let maximumSessions: Int
     private let serverEndpoint: @Sendable (String) -> DNSFailoverEndpoint
     private let refusedAtCapacity: @Sendable (Int) -> Void
+    private let answersProbe: Bool
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var targetPort: Int?
@@ -838,7 +844,8 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         maximumSessions: Int,
         timing: DNSFailoverTiming = .standard,
         serverEndpoint: @escaping @Sendable (String) -> DNSFailoverEndpoint = { DNSFailoverEndpoint(host: $0, port: 53) },
-        refusedAtCapacity: @escaping @Sendable (Int) -> Void = { _ in }
+        refusedAtCapacity: @escaping @Sendable (Int) -> Void = { _ in },
+        answersProbe: Bool = true
     ) {
         precondition(maximumSessions > 0, "a relay that admits no session is not a relay")
         self.route = route
@@ -846,6 +853,7 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         self.maximumSessions = maximumSessions
         self.serverEndpoint = serverEndpoint
         self.refusedAtCapacity = refusedAtCapacity
+        self.answersProbe = answersProbe
         route.onSwitchToVPN { [weak self] in
             self?.lock.withLock { self?.sessions }?.closeConduitSessions()
         }
@@ -954,6 +962,11 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             return
         }
         let isProbe = DNSWireFormat.isForwarderProbe(first)
+        guard answersProbe || !isProbe else {
+            sessions.leave(client)
+            close(client)
+            return
+        }
         var target: Int32?
         var toConduit = false
         if route.mode == .conduit || isProbe,
@@ -1062,9 +1075,11 @@ package final class DNSFailoverRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var wantedTarget: Int?
 
+    /// With `answersProbe` false the reserved probe name gets no answer at all, so nothing takes this relay for Conduit.
     package init(
         listenPort: Int,
         maximumTCPSessions: Int,
+        answersProbe: Bool = true,
         timing: DNSFailoverTiming = .standard,
         serverEndpoint: @escaping @Sendable (String) -> DNSFailoverEndpoint = { DNSFailoverEndpoint(host: $0, port: 53) },
         droppedAtCapacity: @escaping @Sendable (Int) -> Void = { _ in },
@@ -1077,11 +1092,11 @@ package final class DNSFailoverRelay: @unchecked Sendable {
         self.timing = timing
         udp = DNSFailoverUDPRelay(
             route: route, timing: timing, serverEndpoint: serverEndpoint, droppedAtCapacity: droppedAtCapacity,
-            serverSocket: serverSocket
+            serverSocket: serverSocket, answersProbe: answersProbe
         )
         tcp = DNSFailoverTCPRelay(
             route: route, maximumSessions: maximumTCPSessions, timing: timing, serverEndpoint: serverEndpoint,
-            refusedAtCapacity: refusedAtCapacity
+            refusedAtCapacity: refusedAtCapacity, answersProbe: answersProbe
         )
     }
 
@@ -1092,6 +1107,10 @@ package final class DNSFailoverRelay: @unchecked Sendable {
         return port
     }
 
+    package func isListening(_ transport: DNSFailoverTransport) -> Bool {
+        transport == .udp ? udp.isRunning : tcp.isRunning
+    }
+
     package var mode: DNSFailoverMode { route.mode }
     package func setMode(_ mode: DNSFailoverMode) { route.setMode(mode) }
     package func setFailoverServers(_ servers: [String]) { route.setServers(servers) }
@@ -1099,6 +1118,10 @@ package final class DNSFailoverRelay: @unchecked Sendable {
 
     /// Starts each half that is not already running for `targetPort`; returns what failed, one line per half.
     package func start(targetPort: Int) -> [String] {
+        start(listenPort: listenPort, targetPort: targetPort)
+    }
+
+    func start(listenPort: Int, targetPort: Int) -> [String] {
         lock.withLock { wantedTarget = targetPort }
         var failures: [String] = []
         if !(udp.isRunning && udp.target == targetPort) {

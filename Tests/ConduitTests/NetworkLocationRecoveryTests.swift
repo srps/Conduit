@@ -50,6 +50,22 @@ final class NetworkLocationRecoveryTests: XCTestCase {
         }
     }
 
+    /// What the helper asks once Conduit is gone on a network that names no server (decision 0077).
+    func testTheManualServersAreTheActiveLocationsAsTheyAreWithoutConduit() throws {
+        try withRecovery { store, _, recovery, events in
+            XCTAssertEqual(recovery.manualDNSServers(), ["192.0.2.1"])
+            try recovery.apply(kind: .dns, desired: localDNS, config: ProxyConfig())
+            XCTAssertEqual(recovery.manualDNSServers(), ["192.0.2.1"], "from the record, now that the setting is Conduit's")
+            store.edit { $0.activeLocationID = office }
+            XCTAssertEqual(recovery.manualDNSServers(), ["192.0.2.2"])
+            store.edit { $0.services[1].enabled = false }
+            XCTAssertEqual(recovery.manualDNSServers(), [])
+            store.edit { $0.services[1].enabled = true; $0.services[1].dns = [:] }
+            XCTAssertEqual(recovery.manualDNSServers(), [], "servers from DHCP are the network's own")
+            XCTAssertFalse(events.events.contains { $0.event == "platform.location_failed" })
+        }
+    }
+
     /// A location that is not active still counts: switching to it later would point DNS at a relay that is gone.
     func testTheReleaseReadingFindsTheLoopbackResolverInEveryLocation() throws {
         try withRecovery { store, journal, recovery, _ in
@@ -455,7 +471,7 @@ final class NetworkLocationRecoveryTests: XCTestCase {
             XCTAssertFalse(journal.hasRecords(for: .systemDNS))
             privilege.failing = []
             try dns.reconcileLocation(apply: true, forwarderPort: 15053)
-            XCTAssertEqual(privilege.commands(matching: .startDNSRelay).last, ["15053"])
+            XCTAssertEqual(privilege.commands(matching: .startDNSRelay).last, ["15053", "192.0.2.2"], "the servers of the active location")
             XCTAssertEqual(try store.snapshot().services[1].dns, localDNS)
             try dns.clear(logger: nil)
         }

@@ -145,6 +145,9 @@ expect "--force goes on past a failed read"            1 "$scratch/clean.plist" 
     STUB_SCUTIL_FAIL_ON="list /Sets" -- --force
 expect "a helper that boots out has its files removed" 0 "$scratch/clean.plist"  "rm -f /Library/PrivilegedHelperTools/" "nothing was removed" \
     STUB_ROOT=1 STUB_BOOTOUT=0
+expect "the DNS relay's record goes with it"          0 "$scratch/clean.plist" \
+    "rm -f /Library/Application Support/io.github.srps.Conduit/dns-relay.json /Library/Application Support/io.github.srps.Conduit/.dns-relay.json.new" "" \
+    STUB_ROOT=1 STUB_BOOTOUT=0
 expect "a failed bootout of a job launchd does not know still removes the files" 0 "$scratch/clean.plist" \
     "rm -f /Library/PrivilegedHelperTools/" "nothing was removed" STUB_ROOT=1 STUB_BOOTOUT=5 STUB_PRINT=113
 expect "a failed bootout of a loaded job removes nothing" 1 "$scratch/clean.plist" "still loaded, so nothing was removed" "rm -f" \

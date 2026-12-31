@@ -960,6 +960,114 @@ final class DNSFailoverRelayTests: XCTestCase {
     }
 }
 
+/// The relay on the system's DNS port (decision 0077), over real sockets.
+final class SystemDNSRelayTests: XCTestCase {
+    private var conduit: StandInDNS!
+    private var network: StandInDNS!
+    private var relay: SystemDNSRelay!
+
+    override func setUpWithError() throws {
+        conduit = try StandInDNS(ip: "203.0.113.7", tcp: true)
+        network = try StandInDNS(ip: "192.0.2.9", tcp: true)
+        let port = network.port
+        relay = SystemDNSRelay(listenPort: 0, maximumTCPSessions: 4, timing: .fast,
+                               serverEndpoint: { _ in DNSFailoverEndpoint(host: "127.0.0.1", port: port) })
+        // TCP takes the port UDP picked, which another test's socket can hold.
+        for _ in 0..<20 {
+            if try relay.serveConduit(port: conduit.port) == nil { return }
+            relay = SystemDNSRelay(listenPort: 0, maximumTCPSessions: 4, timing: .fast,
+                                   serverEndpoint: { _ in DNSFailoverEndpoint(host: "127.0.0.1", port: port) })
+        }
+        throw XCTSkip("no port free on both UDP and TCP")
+    }
+
+    override func tearDown() {
+        relay?.stop()
+        conduit?.stop()
+        network?.stop()
+    }
+
+    /// The answer to one query, or nil when none comes: a TCP session closed without one counts as that.
+    private func reply(_ domain: String = "www.example.com", over transport: DNSFailoverTransport, seconds: Int = 3) throws -> [UInt8]? {
+        let fd = socket(AF_INET, transport == .udp ? SOCK_DGRAM : SOCK_STREAM, 0)
+        defer { close(fd) }
+        var on: Int32 = 1, limit = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(try XCTUnwrap(relay.listeningPort)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(connected, 0)
+        let query = DNSWireFormat.buildQuery(domain: domain, txID: UInt16.random(in: 1...UInt16.max))
+        if transport == .udp {
+            send(fd, query, query.count, 0)
+            var buffer = [UInt8](repeating: 0, count: 4_096)
+            let count = recv(fd, &buffer, buffer.count, 0)
+            return count > 0 ? Array(buffer[0..<count]) : nil
+        }
+        let framed = [UInt8(query.count >> 8), UInt8(query.count & 0xFF)] + query
+        send(fd, framed, framed.count, 0)
+        var header = [UInt8](repeating: 0, count: 2)
+        guard StandInDNS.readFully(fd, &header) else { return nil }
+        var answer = [UInt8](repeating: 0, count: Int(header[0]) << 8 | Int(header[1]))
+        return StandInDNS.readFully(fd, &answer) ? answer : nil
+    }
+
+    private func assertAnswers(_ ip: String, line: UInt = #line) throws {
+        for transport in [DNSFailoverTransport.udp, .tcp] {
+            XCTAssertEqual(try reply(over: transport).flatMap(DNSWireFormat.firstIPv4Answer)?.ip, ip, "\(transport)", line: line)
+        }
+    }
+
+    func testEachRouteAnswersOnTheSamePort() throws {
+        let port = relay.listeningPort
+        relay.setNetworkServers(["192.0.2.53"])
+        try assertAnswers("203.0.113.7")
+        XCTAssertEqual(network.total, 0)
+        XCTAssertEqual(relay.serveNetwork(conduitPort: conduit.port), [])
+        XCTAssertEqual(relay.listeningPort, port)
+        try assertAnswers("192.0.2.9")
+        XCTAssertNil(try relay.serveConduit(port: conduit.port))
+        XCTAssertEqual(relay.listeningPort, port)
+        try assertAnswers("203.0.113.7")
+    }
+
+    func testASilentConduitsLookupsNeverReachTheNetwork() throws {
+        relay.setNetworkServers(["192.0.2.53"])
+        conduit.silent = true
+        let udp = try reply(over: .udp, seconds: 1), tcp = try reply(over: .tcp, seconds: 1)
+        XCTAssertNil(udp)
+        XCTAssertNil(tcp)
+        XCTAssertEqual(network.total, 0)
+        XCTAssertEqual(try relay.status(), .relaying(targetPort: conduit.port, target: .silent))
+    }
+
+    /// An older probe of port 53 reads any answer to this name as a live Conduit (0077 item 6).
+    func testTheNetworksRouteLeavesTheProbeNameUnanswered() throws {
+        relay.setNetworkServers(["192.0.2.53"])
+        conduit.stop()
+        XCTAssertEqual(relay.serveNetwork(conduitPort: conduit.port), [])
+        let udp = try reply(DNSWireFormat.forwarderProbeDomain, over: .udp, seconds: 1)
+        let tcp = try reply(DNSWireFormat.forwarderProbeDomain.uppercased(), over: .tcp, seconds: 1)
+        XCTAssertNil(udp)
+        XCTAssertNil(tcp)
+        XCTAssertEqual(network.total, 0)
+        XCTAssertEqual(try relay.status(), .relaying(targetPort: conduit.port, target: .refused))
+    }
+
+    func testAStoppedRelayServesNothing() throws {
+        relay.stop()
+        XCTAssertNil(relay.listeningPort)
+        XCTAssertFalse(relay.isListening(.udp) || relay.isListening(.tcp))
+        XCTAssertEqual(try relay.status(), .notRunning)
+    }
+}
+
 private final class DropCount: @unchecked Sendable {
     private let lock = NSLock()
     private var latest = 0

@@ -108,6 +108,11 @@ public enum HelperProtocolVersion {
     /// and `-status`, `HelperResponse.vpnDNSOverride` and the feature
     /// `vpn-dns-override-key` (decision 0049). A helper without the feature is
     /// never sent them.
+    ///
+    /// *Added* within v5 in the same way: up to four DNS server addresses
+    /// after the port of `start-dns-relay`, and the feature
+    /// `dns-relay-fallback` (decision 0077). A helper without the feature
+    /// reads the port and ignores the rest, so they are sent to any helper.
     public static let minimumSupported = 3
 
     public static func isSupported(_ version: Int) -> Bool {
@@ -163,6 +168,7 @@ public enum HelperCommand: String, Codable, Sendable, CaseIterable {
     /// user's automatic proxy configuration on.
     case setAutoproxy = "set-autoproxy"
     case setDNSServers = "set-dns-servers"
+    /// Values: `port, server...`, as `HelperDNSRelayStart` reads them.
     case startDNSRelay = "start-dns-relay"
     case stopDNSRelay = "stop-dns-relay"
     case startTCPRelay = "start-tcp-relay"
@@ -186,6 +192,34 @@ public enum HelperFeature: String, Codable, Sendable, CaseIterable {
     case dnsRelayStatus = "dns-relay-status"
     /// Not `vpn-dns-override`: a helper that advertised that name rewrote the VPN's key and knows none of these commands.
     case vpnDNSOverride = "vpn-dns-override-key"
+    /// The relay on port 53 answers from the network's own DNS servers once the process that started it is gone (decision 0077).
+    case dnsRelayFallback = "dns-relay-fallback"
+}
+
+/// What `start-dns-relay` asks for: the forwarder's port, and the DNS servers set by hand on this Mac before Conduit. The
+/// helper asks those once Conduit is gone, when the network itself names none (decision 0077).
+public struct HelperDNSRelayStart: Equatable, Sendable {
+    public static let maximumManualServers = 4
+
+    public let port: Int
+    public let manualServers: [String]
+
+    /// Keeps the first usable servers, up to the limit.
+    public init(port: Int, manualServers: [String] = []) {
+        self.port = port
+        self.manualServers = Array(VPNDNSOverrideValidation.failoverServers(manualServers).prefix(Self.maximumManualServers))
+    }
+
+    /// Nil when any value is out of shape: a port that is not one, a server that is not an address or is this Mac, or too many.
+    public init?(values: [String]) {
+        let servers = Array(values.dropFirst())
+        guard let port = values.first.flatMap(Int.init), HelperInputValidator.validatePort(port),
+              servers.count <= Self.maximumManualServers,
+              servers.allSatisfy(VPNDNSOverrideValidation.isTunnelServer) else { return nil }
+        self.init(port: port, manualServers: servers)
+    }
+
+    public var values: [String] { [String(port)] + manualServers }
 }
 
 /// The reply to `vpn-dns-override-status` while an arm is held.
@@ -526,6 +560,8 @@ public enum HelperConstants {
     /// means identity is not enforced. See `HelperCallerPolicyFile`.
     package static let callerRequirementDirectory = "/Library/Application Support/io.github.srps.Conduit"
     package static let callerRequirementPath = callerRequirementDirectory + "/helper-callers.req"
+    /// What the DNS relay needs to answer again after the helper or the Mac restarts (decision 0077). There while the relay is wanted.
+    package static let dnsRelayRecordPath = callerRequirementDirectory + "/dns-relay.json"
     /// Where a helper that rewrote the VPN's key kept its originals; read once at start, then deleted.
     package static let legacyVPNDNSOverrideRecordPath = "/var/run/io.github.srps.Conduit.Helper/vpn-dns-override.json"
     /// Not a UUID, so no VPN client's service shares it.

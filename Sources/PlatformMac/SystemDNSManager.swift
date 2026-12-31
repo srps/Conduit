@@ -536,15 +536,17 @@ package final class SystemDNSManager: @unchecked Sendable {
     // MARK: - DNS relay via helper
 
     /// The target of the last start this manager sent with no stop since. Nil after a failed start. The helper answers a start for the
-    /// target its relay already serves without binding anything, and every reconcile sends one. Read it inside `serialized`.
+    /// target its relay already serves without binding anything, and every reconcile sends one, which also brings the
+    /// helper the servers set by hand since. Read it inside `serialized`.
     package private(set) var startedRelayTarget: Int?
 
     package func startRelay(forwarderPort: Int, logger: (any LogSink)?) throws {
         try operations.withLock {
             let previous = startedRelayTarget
             startedRelayTarget = nil
+            let start = HelperDNSRelayStart(port: forwarderPort, manualServers: manualServers())
             do {
-                try privilegeClient.execute(.startDNSRelay, values: [String(forwarderPort)])
+                try privilegeClient.execute(.startDNSRelay, values: start.values)
             } catch {
                 logger?.log(.warning, "Failed to start DNS relay via helper: \(error.displayDescription)", category: .system)
                 throw error
@@ -559,6 +561,12 @@ package final class SystemDNSManager: @unchecked Sendable {
                 logger?.log(.notice, "DNS relay started on :53 -> :\(forwarderPort) via helper.", category: .system)
             }
         }
+    }
+
+    /// What the helper asks after a crash on a network that names no DNS server of its own (decision 0077).
+    private func manualServers() -> [String] {
+        if let locationRecovery { return locationRecovery.manualDNSServers() }
+        return savedInterfaces().sorted { $0.key < $1.key }.flatMap(\.value)
     }
 
     /// What a health check's relay restart came to.

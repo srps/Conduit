@@ -38,10 +38,8 @@ package enum VPNDNSPublishResult: Equatable, Sendable {
 }
 
 /// The dynamic store as the publisher sees it: the VPN's keys read-only, and one key of its own.
-package protocol VPNDNSStore: AnyObject {
-    func dns(service: String) -> VPNDNSRead
+package protocol VPNDNSStore: NetworkDNSReading {
     func overridesPrimary(service: String) -> Bool
-    func primaryService() -> String?
     func ownKeyState() -> VPNDNSOwnKeyState
     /// A temporary value of this store's session, which configd removes when the session ends.
     func publishOwnKey(_ value: [String: VPNDNSValue]) -> VPNDNSPublishResult

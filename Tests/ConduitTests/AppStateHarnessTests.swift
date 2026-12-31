@@ -604,7 +604,7 @@ final class AppStateHarnessTests: XCTestCase {
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
         let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
+        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port), "192.0.2.1"], "the relay forwards to this run")
         XCTAssertEqual(wifi.dnsServers, ["127.0.0.1"])
 
         state.toggleDNS()
@@ -666,7 +666,7 @@ final class AppStateHarnessTests: XCTestCase {
         await state.reloadTask?.value
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
         let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
+        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port), "192.0.2.1"], "the relay forwards to this run")
     }
 
     private func leaveACrashedRunsRelay(_ harness: AppStateHarness, target: DNSRelayTargetVerdict) {
@@ -828,7 +828,7 @@ final class AppStateHarnessTests: XCTestCase {
         harness.locationObserver.emit(NetworkLocationFixture.office)
         await harness.settle("the notice clears") { !state.runtime.systemDNSRecoveryDeclined }
         let port = try XCTUnwrap(state.runtime.bindings.dnsPort)
-        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port)], "the relay forwards to this run")
+        XCTAssertEqual(harness.machine.privilege.commands(matching: .startDNSRelay).last, [String(port), "192.0.2.2"], "the relay forwards to this run")
     }
 
     func testTheFirstLocationReportKeepsSystemDNSThatALiveListenerServes() async throws {

@@ -125,6 +125,26 @@ package final class LocationSettingsRecovery: @unchecked Sendable {
         }
     }
 
+    /// The DNS servers set by hand on the active location's services, as they are without Conduit: from the record of a
+    /// service it wrote, or from the setting of one it has not.
+    package func manualDNSServers() -> [String] {
+        do {
+            let snapshot = try store.snapshot()
+            let records = journal.records(for: .systemDNS)
+            return try snapshot.services
+                .filter { $0.locationID == snapshot.activeLocationID && $0.enabled && $0.supportsDNS }
+                .flatMap { service -> [String] in
+                    let record = records.first { $0.locationID == service.locationID && $0.serviceID == service.serviceID }
+                    let own = try record.map { try unpack($0.priorValue) } ?? service.dns
+                    guard case .list(let servers)? = own["ServerAddresses"] else { return [] }
+                    return servers
+                }
+        } catch {
+            report("failed", "operation=read_manual_dns reason=\(error.localizedDescription)")
+            return []
+        }
+    }
+
     /// Every location's services, not only the active one's: a location the user switches to later still points at the relay.
     package func dnsReleaseReading() -> SystemDNSReleaseReading {
         guard journal.fileState != .unreadable else { return .unreadable(reason: "journal_unreadable") }

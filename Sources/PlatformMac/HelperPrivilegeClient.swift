@@ -573,8 +573,8 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
                 throw PrivilegeClientError.executionFailed("invalid VPN DNS override")
             }
         case .startDNSRelay:
-            guard values.count == 1, HelperInputValidator.validatePort(values[0]) else {
-                throw PrivilegeClientError.executionFailed("invalid DNS relay target port")
+            guard HelperDNSRelayStart(values: values) != nil else {
+                throw PrivilegeClientError.executionFailed("invalid DNS relay start")
             }
         case .startTCPRelay:
             guard values.count >= 2,

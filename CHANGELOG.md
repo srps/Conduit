@@ -44,6 +44,10 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - Recovery preserves remote proxy and PAC hosts such as `127.example`.
   It recognizes numeric loopback addresses and `localhost` regardless
   of case, then checks whether the setting belongs to Conduit (#447).
+- With **Manage system DNS** on, DNS keeps working when Conduit crashes or
+  is killed. The helper then sends lookups to the network's own DNS servers
+  until Conduit runs again, also after a restart of the Mac. This needs the
+  new helper: open **Settings > General** and choose **Update Helper** (#274).
 - With **Manage system DNS** on, changing the DNS port no longer cuts off
   every lookup on the Mac. The relay on port 53 and the intercept resolver
   files follow the port the forwarder is bound to (#451).

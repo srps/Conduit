@@ -232,7 +232,7 @@ enum VPNDNSOverrideScenarios {
             stage.publish()
             try await stage.pass()
 
-            stage.machine.killVPNDNSOverrideHelper()
+            stage.machine.killHelper()
             check("configd removes the dead session's key", stage.ownKey == nil)
             check("the app restarts the relay, re-arms the fresh helper and the key returns",
                   try await stage.until(seconds: 60) { stage.ownKey != nil && stage.arms.count == 2 })
@@ -272,7 +272,7 @@ enum VPNDNSOverrideScenarios {
             check("the key stays published until owner exit", rig.machine.vpnDNSStore.ownKey != nil)
             check("after the forwarder stops, the relay returns the VPN's answer", gone.answer == vpnAnswerIP)
             check("at once, on the refusal", gone.seconds < 1.0)
-            rig.machine.vpnDNSOverrideOwnerExited()
+            rig.machine.ownerExited()
             check("the owner's exit withdraws the key", rig.machine.vpnDNSStore.ownKey == nil)
             check("and leaves the relay on the VPN's servers", rig.relay.mode == .vpn)
             check("a lookup still in flight to the relay is answered", try await rig.lookup().answer == vpnAnswerIP)

@@ -269,7 +269,16 @@ final class HelperContractTests: XCTestCase {
         let client = HelperToolPrivilegeClient()
 
         XCTAssertThrowsError(try client.execute(.startTCPRelay, values: ["443", "10443", "0.0.0.0"]))
-        XCTAssertThrowsError(try client.execute(.startDNSRelay, values: ["0"]))
+        for values in [["0"], [], ["5353", "resolver.example"], ["5353", "127.0.0.1"], ["5353"] + (1...5).map { "192.0.2.\($0)" }] {
+            XCTAssertThrowsError(try client.execute(.startDNSRelay, values: values), "\(values)")
+        }
+    }
+
+    func testARelayStartCarriesAtMostFourUsableServers() {
+        let start = HelperDNSRelayStart(port: 5353, manualServers: ["127.0.0.1", "192.0.2.1", "not one", "192.0.2.1"] + (2...6).map { "192.0.2.\($0)" })
+        XCTAssertEqual(start.values, ["5353", "192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"])
+        XCTAssertEqual(HelperDNSRelayStart(values: start.values), start)
+        XCTAssertEqual(HelperDNSRelayStart(values: ["5353"]), HelperDNSRelayStart(port: 5353), "an app that sends no server")
     }
 
     func testValidatePortAcceptsValid() {

@@ -459,7 +459,7 @@ enum HelperStatusPresentation {
         case .busy:
             return busyNote
         case .updateAvailable:
-            return "This helper predates DNS crash recovery. Until it is updated, a launch after a crash may ask you to restore DNS."
+            return "This helper is older than this version of Conduit. Until it is updated, DNS stops working if Conduit crashes, until Conduit runs again."
         default:
             return nil
         }

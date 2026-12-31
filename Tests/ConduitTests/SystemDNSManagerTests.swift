@@ -132,7 +132,7 @@ final class SystemDNSManagerTests: XCTestCase {
         let manager = SystemDNSManager(privilegeClient: recording, journal: journal,
                                        locationRecovery: LocationSettingsRecovery(store: locations, journal: journal, emit: { _ in }))
         XCTAssertTrue(try manager.reconcileLocation(apply: true, forwarderPort: 5354))
-        XCTAssertEqual(recording.commands(matching: .startDNSRelay).last, ["5354"])
+        XCTAssertEqual(recording.commands(matching: .startDNSRelay).last, ["5354", "192.0.2.1"])
         XCTAssertFalse(try manager.reconcileLocation(apply: false, forwarderPort: 5354), "a restore points nothing at the relay")
     }
 
@@ -204,7 +204,8 @@ final class SystemDNSManagerTests: XCTestCase {
 
         XCTAssertEqual(makeManager(machine: machine, relayIsLive: true).restartRelayIfManaged(forwarderPort: 5353, logger: nil), .restarted)
         XCTAssertEqual(makeManager(machine: machine, relayIsLive: false).restartRelayIfManaged(forwarderPort: 5353, logger: nil), .unresponsive)
-        XCTAssertEqual(recording.commands(matching: .startDNSRelay), [["5353"], ["5353"]])
+        XCTAssertEqual(recording.commands(matching: .startDNSRelay), [["5353", "10.0.0.2"], ["5353", "10.0.0.2"]],
+                       "the servers set by hand before Conduit go along")
     }
 
     func testRelayRestartThatTheHelperRefusesIsUnresponsive() throws {

@@ -156,6 +156,8 @@ fi
 rm -f "$HELPER_DST" "$PLIST_DST" "$SOCKET_PATH"
 # The caller pin install-helper.sh wrote (HelperConstants.callerRequirementPath).
 rm -f "/Library/Application Support/$BUNDLE_ID/helper-callers.req"
+# What the DNS relay reads after a restart (HelperConstants.dnsRelayRecordPath), and a write a crash cut short.
+rm -f "/Library/Application Support/$BUNDLE_ID/dns-relay.json" "/Library/Application Support/$BUNDLE_ID/.dns-relay.json.new"
 rmdir "/Library/Application Support/$BUNDLE_ID" 2>/dev/null || true
 # Leftovers from the release that logged to a file (HelperConstants.legacy*).
 # (N) = zsh null glob: no archives is not an error under set -e.

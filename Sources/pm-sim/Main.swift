@@ -465,6 +465,10 @@ enum PMSim {
         "helper-busy-status",
         "helper-caller-refused",
         "dns-relay-witness",
+        "dns-after-crash",
+        "dns-after-crash-restarts",
+        "dns-after-crash-networks",
+        "dns-after-crash-next-launch",
         "runtime-host-effects",
         "control-socket",
         "headless-control",
@@ -831,6 +835,14 @@ enum PMSim {
             return [try await HelperCallerRefusedScenarios.run()]
         case "dns-relay-witness":
             return [try DNSRelayWitnessScenarios.run()]
+        case "dns-after-crash":
+            return [try await DNSAfterCrashScenarios.crash()]
+        case "dns-after-crash-restarts":
+            return [try await DNSAfterCrashScenarios.restarts()]
+        case "dns-after-crash-networks":
+            return [try await DNSAfterCrashScenarios.networks()]
+        case "dns-after-crash-next-launch":
+            return [try await DNSAfterCrashScenarios.nextLaunch()]
         case "runtime-host-effects":
             return [try await RuntimeHostEffectsScenario.run()]
         case "control-socket":

@@ -53,16 +53,17 @@ package final class UDPRelay: @unchecked Sendable {
     /// Throws only for a failure of this process's own socket calls, which
     /// says nothing about the target.
     package func status(boundMilliseconds: Int = UDPRelay.statusBoundMilliseconds) throws -> DNSRelayStatus {
-        try status(asking: DNSWireFormat.livenessProbeDomain, boundMilliseconds: boundMilliseconds)
+        guard let current = lock.withLock({ listenFD >= 0 ? target : nil }) else { return .notRunning }
+        return try Self.status(host: current.host, targetPort: current.port, boundMilliseconds: boundMilliseconds)
     }
 
-    private func status(asking domain: String, boundMilliseconds: Int) throws -> DNSRelayStatus {
-        let current = lock.withLock { listenFD >= 0 ? target : nil }
-        guard let current else { return .notRunning }
-        return .relaying(
-            targetPort: current.port,
-            target: try Self.probe(host: current.host, port: current.port, domain: domain, boundMilliseconds: boundMilliseconds)
-        )
+    /// The status of a relay kept for `targetPort`, whatever it forwards to now.
+    package static func status(
+        host: String = "127.0.0.1", targetPort: Int, boundMilliseconds: Int = UDPRelay.statusBoundMilliseconds
+    ) throws -> DNSRelayStatus {
+        .relaying(targetPort: targetPort, target: try probe(
+            host: host, port: targetPort, domain: DNSWireFormat.livenessProbeDomain, boundMilliseconds: boundMilliseconds
+        ))
     }
 
     static func probe(host: String, port: Int, domain: String, boundMilliseconds: Int) throws -> DNSRelayTargetVerdict {

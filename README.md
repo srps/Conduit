@@ -110,7 +110,7 @@ Conduit reports routing, sign-in, failover, health and configuration decisions a
 - DNS intercept rules with wildcard patterns, such as `*.cursor.sh`, that return a synthetic loopback IP for transparent proxying
 - Optional **Manage system DNS** points macOS at the helper’s local port 53 relay. The relay forwards queries to Conduit. A periodic health check monitors that path.
 - VPN-aware DNS reconciliation. When interfaces appear or disappear on VPN connect or disconnect, new interfaces are redirected to the forwarder and stale entries are pruned from saved state.
-- Conduit saves the previous DNS settings before changing them. On Stop it attempts to restore them. After a crash it checks for a live owner before recovering settings on the next launch.
+- Conduit saves the previous DNS settings before changing them. On Stop it attempts to restore them. After a crash the helper sends lookups to the network's own DNS servers, and the next launch restores the saved settings once it has checked that no other Conduit is running.
 - Runs on its own as the `pm-dns` CLI or inside the app
 
 ### System integration

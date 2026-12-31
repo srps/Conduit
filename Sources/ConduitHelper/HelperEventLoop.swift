@@ -16,7 +16,7 @@ final class HelperEventLoop {
     }
 
     private let queue: Int32
-    private var watched: pid_t?
+    private let owners: OwnerExitWatch
     private var nextTick: UInt64?
     private var pending: [Event] = []
     private static let batch = 8
@@ -27,6 +27,7 @@ final class HelperEventLoop {
             HelperLog.error("kqueue failed: \(Self.errnoText)")
             exit(EXIT_FAILURE)
         }
+        owners = OwnerExitWatch(queue: queue)
         var changes = [
             kevent(ident: UInt(listenFD), filter: Int16(EVFILT_READ), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil),
             kevent(ident: UInt(SIGTERM), filter: Int16(EVFILT_SIGNAL), flags: UInt16(EV_ADD), fflags: 0, data: 0, udata: nil),
@@ -48,10 +49,7 @@ final class HelperEventLoop {
         while true {
             while !pending.isEmpty {
                 let event = pending.removeFirst()
-                if case .ownerExited(let pid) = event {
-                    guard pid == watched else { continue }
-                    watched = nil
-                }
+                if case .ownerExited(let pid) = event, !owners.took(exitOf: pid) { continue }
                 return event
             }
             let now = HelperLineIO.now()
@@ -108,34 +106,10 @@ final class HelperEventLoop {
         }
     }
 
-    enum Watch: Equatable {
-        case watching
-        case gone
-        case failed(String)
-    }
+    func watchOwner(_ pid: pid_t) -> OwnerExitWatch.Watch { owners.watch(pid) }
 
-    /// Moves the one `NOTE_EXIT` watch to `pid`. A pid reused after `ESRCH` cannot matter: the watch is registered only
-    /// while the owner is alive. Nothing is watched after `gone` or `failed`.
-    @discardableResult
-    func watchOwner(_ pid: pid_t?) -> Watch {
-        guard pid != watched else { return .watching }
-        if let previous = watched {
-            var change = kevent(ident: UInt(previous), filter: Int16(EVFILT_PROC), flags: UInt16(EV_DELETE), fflags: 0, data: 0, udata: nil)
-            if kevent(queue, &change, 1, nil, 0, nil) != 0, errno != ESRCH, errno != ENOENT {
-                HelperLog.warning("vpn-dns-override: could not stop watching pid=\(previous): \(Self.errnoText)")
-            }
-            watched = nil
-        }
-        guard let pid else { return .watching }
-        var change = kevent(
-            ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
-            fflags: UInt32(NOTE_EXIT), data: 0, udata: nil
-        )
-        guard kevent(queue, &change, 1, nil, 0, nil) == 0 else {
-            return errno == ESRCH ? .gone : .failed(Self.errnoText)
-        }
-        watched = pid
-        return .watching
+    func keepWatching(only pids: Set<pid_t>) {
+        for refusal in owners.keep(only: pids) { HelperLog.warning("could not stop watching an owner: \(refusal)") }
     }
 
     private static let tickNanoseconds = UInt64(VPNDNSOverridePublisher.tickSeconds) * 1_000_000_000
