@@ -541,6 +541,20 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertEqual(try running.locations.snapshot(), writes, "once")
     }
 
+    /// The one put-back of a DNS start is not spent while the helper, which it needs, fails.
+    @RuntimeActor func testServersGoBackOnceAFailingHelperAnswers() async throws {
+        let running = try await start(replaced: true) { harness, locations in
+            harness.machine.privilege.failsDNSEntry = true
+            locations.refuseWrites(true)
+        }
+        XCTAssertEqual(try running.dns(0), .list(["127.0.0.1"]))
+        running.machine.privilege.failsDNSEntry = false
+        running.locations.refuseWrites(false)
+        running.host.requestDNSEntry(refresh: true)
+        await running.host.deliveries.drain()
+        XCTAssertEqual(try running.dns(0), .list(["192.0.2.1"]))
+    }
+
     @RuntimeActor func testARefusedRestoreIsTriedAgainAtTheNextDNSStart() async throws {
         let running = try await start(replaced: true) { _, locations in locations.refuseWrites(true) }
         XCTAssertEqual(try running.dns(0), .list(["127.0.0.1"]))
