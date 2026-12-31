@@ -1143,9 +1143,22 @@ package final class DNSFailoverRelay: @unchecked Sendable {
     package func setFailoverServers(_ servers: [String]) { route.setServers(servers) }
     package func renewServerSockets() { route.renewSockets() }
 
+    /// How many numbers a relay on any port (listen port 0) tries, because one that is free for UDP can be taken for TCP.
+    private static let anyPortAttempts = 8
+
     /// Starts each half that is not already running for `targetPort`; returns what failed, one line per half.
     package func start(targetPort: Int) -> [String] {
         lock.withLock { wantedTarget = targetPort }
+        let picksPort = listenPort == 0 && !udp.isRunning && !tcp.isRunning
+        var failures = startHalves(targetPort: targetPort)
+        for _ in 1..<Self.anyPortAttempts where picksPort && udp.isRunning && !tcp.isRunning {
+            udp.stop()
+            failures = startHalves(targetPort: targetPort)
+        }
+        return failures
+    }
+
+    private func startHalves(targetPort: Int) -> [String] {
         var failures: [String] = []
         if !(udp.isRunning && udp.target == targetPort) {
             do {

@@ -913,6 +913,30 @@ final class DNSFailoverRelayTests: XCTestCase {
         XCTAssertLessThanOrEqual(read(fd, &byte, 1), 0)
     }
 
+    /// Each start meets a taken TCP port about once in 80, so 400 of them fail without a second try.
+    func testARelayOnAnyPortFindsOneThatIsFreeForBothHalves() throws {
+        var taken: [Int32] = []
+        defer { taken.forEach { close($0) } }
+        for _ in 0..<200 {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { break }
+            taken.append(fd)
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &address) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard bound == 0, listen(fd, 1) == 0 else { throw XCTSkip("no TCP port to take: errno \(errno)") }
+        }
+        for attempt in 1...400 {
+            let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 1)
+            defer { relay.stop() }
+            XCTAssertEqual(relay.start(targetPort: 9), [], "start \(attempt)")
+        }
+    }
+
     private func connectTCP(_ relay: DNSFailoverRelay) throws -> Int32 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         var address = sockaddr_in()
