@@ -565,6 +565,31 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertEqual(try running.dns(0), .list(["192.0.2.1"]))
     }
 
+    @RuntimeActor func testAPutBackThatCannotReadTheSettingsSaysSo() async throws {
+        let running = try await start(replaced: true) { _, locations in locations.refuseWrites(true) }
+        let failures = { running.lines.filter { $0.hasPrefix("platform.location_failed operation=put_back reason=") }.count }
+        XCTAssertEqual(failures(), 1, "a refused write")
+        running.locations.refuseReads(true)
+        _ = try await running.host.startDNS()
+        await running.host.deliveries.drain()
+        XCTAssertEqual(failures(), 2)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+        running.locations.refuseReads(false)
+        running.locations.refuseWrites(false)
+    }
+
+    @RuntimeActor func testSettingsThatCannotBeReadAfterThePutBackAreReported() async throws {
+        let running = try await start(replaced: true) { _, locations in locations.refuseWrites(true) }
+        let locations = running.locations
+        locations.refuseWrites(false)
+        locations.beforeNextWrite { [unowned locations] in locations.refuseReads(true) }
+        _ = try await running.host.startDNS()
+        await running.host.deliveries.drain()
+        XCTAssertTrue(running.lines.contains("platform.location_failed operation=inspect reason=settings_unreadable"), "\(running.lines)")
+        locations.refuseReads(false)
+        XCTAssertEqual(try running.dns(0), .list(["192.0.2.1"]))
+    }
+
     /// 127.0.0.1 with no record may be the user's own resolver, so it is named and left.
     @RuntimeActor func testAnUnrecordedLoopbackServiceIsReportedAndLeft() async throws {
         let running = try await start(replaced: true) { _, locations in

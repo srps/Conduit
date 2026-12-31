@@ -136,7 +136,15 @@ extension RuntimeHost {
             return (restoration, restoration == .nothingRecorded ? .released : replaced.releaseReading())
         }
         if restoration.isComplete { surfaceWritten(.systemDNS) }
-        if case .remaining(_, let residue) = reading { reportResidue(residue) }
+        switch reading {
+        case .released: break
+        case .remaining(_, let residue): reportResidue(residue)
+        case .unreadable(let reason):
+            // After a failed restore the settings were unreadable for it too, and it said so.
+            guard restoration.isComplete else { break }
+            recordLifecycle(RuntimeEvent(kind: .config, event: "platform.location_failed", detail: "operation=inspect reason=\(reason)"),
+                            level: .warning)
+        }
         return restoration
     }
 

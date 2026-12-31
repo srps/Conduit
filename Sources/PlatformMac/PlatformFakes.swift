@@ -1350,6 +1350,7 @@ package final class FakeNetworkLocationStore: NetworkLocationStoring, @unchecked
     private let lock = NSRecursiveLock()
     private var state: NetworkLocationSnapshot
     private var failWrites = false
+    private var failReads = false
     private var _atLoginwindow = false
     package var atLoginwindow: Bool {
         get { lock.withLock { _atLoginwindow } }
@@ -1357,7 +1358,13 @@ package final class FakeNetworkLocationStore: NetworkLocationStoring, @unchecked
     }
     private var nextActiveLocation: String?
     package init(snapshot: NetworkLocationSnapshot) { state = snapshot }
-    package func snapshot() throws -> NetworkLocationSnapshot { lock.withLock { state } }
+    package func snapshot() throws -> NetworkLocationSnapshot {
+        try lock.withLock {
+            guard !failReads else { throw NetworkSettingsError.unavailable }
+            return state
+        }
+    }
+    package func refuseReads(_ refuse: Bool) { lock.withLock { failReads = refuse } }
     package var activeLocationID: String { lock.withLock { state.activeLocationID } }
     package func edit(_ body: (inout NetworkLocationSnapshot) -> Void) { lock.withLock { body(&state) } }
     package func refuseWrites(_ refuse: Bool) { lock.withLock { failWrites = refuse } }

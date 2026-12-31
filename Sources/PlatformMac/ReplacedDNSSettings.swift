@@ -61,6 +61,7 @@ package final class ReplacedDNSSettings: @unchecked Sendable {
                 try settings.clear(kind: .dns, config: configProvider())
             } catch {
                 failure = error
+                note(settings.failureEvent(operation: "put_back", error: error), logger: logger)
             }
             guard hasRecords || failure != nil else { return .restored }
             let loopback: Int? = switch settings.dnsReleaseReading() {
@@ -98,12 +99,15 @@ package final class ReplacedDNSSettings: @unchecked Sendable {
                 do {
                     try privilegeClient.execute(.stopDNSRelay, values: [])
                 } catch {
-                    let event = settings.failureEvent(operation: "stop_relay", error: error)
-                    logger?.log(.warning, event.detail ?? event.event, category: .system)
+                    note(settings.failureEvent(operation: "stop_relay", error: error), logger: logger)
                 }
             }
             return outcome
         }
+    }
+
+    private func note(_ failure: RuntimeEvent, logger: (any LogSink)?) {
+        logger?.log(.warning, failure.detail ?? failure.event, category: .system)
     }
 
     static let relayRefusalRecheckDelay: TimeInterval = 0.5
