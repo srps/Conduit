@@ -996,6 +996,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: true)
         _ = try await host.startDNS()
         XCTAssertTrue(harness.machine.dnsRelayRunning)
+        await host.deliveries.drain()
         XCTAssertNotNil(host.dnsEntryCheck)
         harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
         let stop = Task { await host.stopDNS() }
@@ -1015,6 +1016,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertNotNil(host.orchestrator.snapshot.bindings.dnsPort, "a live forwarder")
         XCTAssertTrue(harness.machine.dnsRelayRunning, "system DNS points at the forwarder again")
+        await host.deliveries.drain()
         XCTAssertNotNil(host.dnsEntryCheck, "and its check runs")
         XCTAssertEqual(harness.savedDNSEnabled, true)
     }
@@ -1045,6 +1047,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertTrue(harness.machine.service("Wi-Fi").routesThroughAProxy)
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertTrue(harness.machine.dnsRelayRunning, "system DNS points at the forwarder again")
+        await host.deliveries.drain()
         XCTAssertNotNil(host.dnsEntryCheck)
         XCTAssertFalse(host.orchestrator.snapshot.bindings.tunnels.isEmpty, "the tunnel listener is live")
         XCTAssertEqual(host.orchestrator.eventLog.events.settledValues.suffix(3).map(\.settlement),

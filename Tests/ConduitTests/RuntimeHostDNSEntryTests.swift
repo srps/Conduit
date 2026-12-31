@@ -621,6 +621,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
 
         let kept = await running.host.stopDNS()
         XCTAssertEqual(kept.keptServing, [.dns])
+        await running.host.deliveries.drain()
         XCTAssertNil(running.machine.dnsEntryStore.ownKey, "the Mac's own DNS is first again")
         XCTAssertEqual(running.machine.dnsRelay.target, running.host.orchestrator.snapshot.bindings.dnsPort)
         XCTAssertNotNil(running.host.dnsEntryCheck, "the relay is still checked for the service on it")

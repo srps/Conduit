@@ -2438,6 +2438,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertFalse(refused.stopped.contains(.dns))
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running, "the forwarder still answers the relay")
         XCTAssertTrue(harness.machine.dnsRelayRunning, "the relay still answers 127.0.0.1")
+        await host.deliveries.drain() // A pass that was out during the Stop schedules the check when it ends.
         XCTAssertNotNil(host.dnsEntryCheck, "the relay those services use is still checked")
         XCTAssertTrue(harness.journal.hasRecords(for: .systemDNS))
         XCTAssertEqual(keptServingEvents(host).count, 1)
