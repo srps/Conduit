@@ -18,7 +18,6 @@ final class PushedResolverOwnKeyTests: XCTestCase {
     private var ownKey: [String: Any] { [
         "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS": [
             "ServerAddresses": ["127.0.0.1"],
-            "ServerPort": HelperConstants.vpnDNSOverrideRelayPort,
             "SupplementalMatchDomains": [""],
             "SupplementalMatchOrders": [0],
         ] as [String: Any],

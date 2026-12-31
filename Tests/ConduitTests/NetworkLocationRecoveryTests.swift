@@ -424,67 +424,28 @@ final class NetworkLocationRecoveryTests: XCTestCase {
         }
     }
 
-    func testRelayFailureStillRestoresInactiveLocationBeforeWithholdingActiveDNS() throws {
-        try withRecovery { store, journal, recovery, _ in
-            let original = try store.snapshot()
-            let privilege = RecordingPrivilegeClient()
-            let dns = SystemDNSManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
-            try dns.apply(forwarderPort: 15053, logger: nil)
-            store.edit { $0.activeLocationID = office }
-            privilege.failing = [.startDNSRelay]
-            XCTAssertThrowsError(try dns.reconcileLocation(apply: true, forwarderPort: 15053))
-            XCTAssertEqual(try store.snapshot().services, original.services)
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
-            privilege.failing = []
-            try dns.reconcileLocation(apply: true, forwarderPort: 15053)
-            XCTAssertEqual(try store.snapshot().services[1].dns, localDNS)
-            try dns.clear(logger: nil)
-        }
-    }
-
-    func testLocationDNSApplyWaitsForRelaySuccessAndRetriesFailedStart() throws {
-        try withRecovery { store, journal, recovery, _ in
-            let original = try store.snapshot()
-            let privilege = RecordingPrivilegeClient()
-            privilege.failing = [.startDNSRelay]
-            let dns = SystemDNSManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
-            XCTAssertThrowsError(try dns.apply(forwarderPort: 15053, logger: nil))
-            store.edit { $0.activeLocationID = office }
-            XCTAssertThrowsError(try dns.reconcileLocation(apply: true, forwarderPort: 15053))
-            XCTAssertEqual(try store.snapshot().services, original.services)
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
-            privilege.failing = []
-            try dns.reconcileLocation(apply: true, forwarderPort: 15053)
-            XCTAssertEqual(privilege.commands(matching: .startDNSRelay).last, ["15053"])
-            XCTAssertEqual(try store.snapshot().services[1].dns, localDNS)
-            try dns.clear(logger: nil)
-        }
-    }
-
     func testStoppedManagersRestoreRetainedRecordsAfterReturningToTheirLocation() throws {
         try withRecovery { store, journal, recovery, _ in
             let original = try store.snapshot()
             let config = ProxyConfig()
             let privilege = RecordingPrivilegeClient()
             let proxy = SystemProxyManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
-            let dns = SystemDNSManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
+            let dns = ReplacedDNSSettings(settings: recovery, privilegeClient: privilege, journal: journal)
             try proxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-            try dns.apply(forwarderPort: 15053, logger: nil)
+            try recovery.apply(kind: .dns, desired: localDNS, config: config)
             store.edit { $0.activeLocationID = office }
             store.refuseWrites(true)
             XCTAssertThrowsError(try proxy.clear(logger: nil))
-            XCTAssertThrowsError(try dns.clear(logger: nil))
+            XCTAssertFalse(dns.restore().isComplete)
             XCTAssertTrue(journal.hasRecords(for: .systemProxy))
             XCTAssertTrue(journal.hasRecords(for: .systemDNS))
             store.refuseWrites(false)
             store.edit { $0.activeLocationID = home }
-            let relayStarts = privilege.commands(matching: .startDNSRelay).count
             try proxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: false)
-            try dns.reconcileLocation(apply: false, forwarderPort: 0)
+            XCTAssertEqual(dns.restore(), .restored)
             XCTAssertEqual(try store.snapshot().services, original.services)
             XCTAssertFalse(journal.hasRecords(for: .systemProxy))
             XCTAssertFalse(journal.hasRecords(for: .systemDNS))
-            XCTAssertEqual(privilege.commands(matching: .startDNSRelay).count, relayStarts)
         }
     }
 
@@ -666,25 +627,18 @@ final class NetworkLocationRecoveryTests: XCTestCase {
         XCTAssertFalse(journal.hasRecords(for: .systemProxy))
     }
 
-    func testManagersRetryApplyAfterEmptyLocationReleasedAllPriorRecords() throws {
+    func testTheProxyRetriesApplyAfterEmptyLocationReleasedAllPriorRecords() throws {
         try withRecovery { store, journal, recovery, _ in
             let config = ProxyConfig()
             let proxy = SystemProxyManager(privilegeClient: RecordingPrivilegeClient(), journal: journal, locationRecovery: recovery)
-            let dns = SystemDNSManager(privilegeClient: RecordingPrivilegeClient(), journal: journal, locationRecovery: recovery)
             try proxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-            try dns.apply(forwarderPort: 15053, logger: nil)
             store.edit { $0.activeLocationID = "55555555-5555-5555-5555-555555555555" }
             XCTAssertThrowsError(try proxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true))
-            XCTAssertThrowsError(try dns.reconcileLocation(apply: true, forwarderPort: 15053))
             XCTAssertFalse(journal.hasRecords(for: .systemProxy))
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
             store.edit { $0.activeLocationID = office }
             try proxy.reconcileLocation(config: config, mode: .manual, endpoints: .configured(config), apply: true)
-            try dns.reconcileLocation(apply: true, forwarderPort: 15053)
             XCTAssertEqual(try store.snapshot().services[1].proxies["HTTPProxy"], .text(config.effectiveClientHost))
-            XCTAssertEqual(try store.snapshot().services[1].dns, localDNS)
             try proxy.clear(logger: nil)
-            try dns.clear(logger: nil)
         }
     }
 
@@ -1093,26 +1047,6 @@ final class NetworkLocationRecoveryTests: XCTestCase {
         }
     }
 
-    func testFailedRestorationStillAttemptsRelayStopWithoutLosingPriorEvidence() throws {
-        try withRecovery { store, journal, recovery, events in
-            let privilege = RecordingPrivilegeClient()
-            let dns = SystemDNSManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
-            try dns.apply(forwarderPort: 15053, logger: nil)
-            store.refuseWrites(true)
-            privilege.failing = [.stopDNSRelay]
-            XCTAssertThrowsError(try dns.clear(logger: nil)) { error in
-                guard case NetworkSettingsError.unavailable = error else { return XCTFail("Relay stop must not replace restoration error") }
-            }
-            XCTAssertEqual(privilege.commands(matching: .stopDNSRelay).count, 1)
-            XCTAssertTrue(journal.hasRecords(for: .systemDNS))
-            XCTAssertTrue(events.events.contains { $0.event == "platform.location_failed" && $0.detail?.contains("operation=stop_relay") == true })
-            store.refuseWrites(false)
-            privilege.failing = []
-            try dns.clear(logger: nil)
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
-        }
-    }
-
     func testDeferredProxyCleanupRemovesEnableFlagsEvenWhenPriorWasEnabled() throws {
         let pairs: [([String: NetworkSettingValue], [String: NetworkSettingValue], String)] = [
             (["HTTPProxy": .text("corporate.example"), "HTTPPort": .number(8080), "HTTPEnable": .number(1)],
@@ -1132,72 +1066,6 @@ final class NetworkLocationRecoveryTests: XCTestCase {
                 try recovery.clear(kind: .proxies, config: ProxyConfig())
                 XCTAssertEqual(try store.snapshot().services[0].proxies, prior)
             }
-        }
-    }
-
-    func testSameLocationNetworkReconcileRetriesAfterInitiallyDisabledService() throws {
-        try withRecovery { store, journal, recovery, _ in
-            store.edit { $0.services[0].enabled = false }
-            let dns = SystemDNSManager(privilegeClient: RecordingPrivilegeClient(), journal: journal, locationRecovery: recovery)
-            XCTAssertThrowsError(try dns.apply(forwarderPort: 15053, logger: nil))
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
-            store.edit { $0.services[0].enabled = true }
-            guard case .applied = dns.reconcile(logger: nil, forwarderPort: 15053) else { return XCTFail("the retry applied") }
-            XCTAssertEqual(try store.snapshot().services[0].dns, localDNS)
-            try dns.clear(logger: nil)
-        }
-    }
-
-    /// Decision 0041: a target the helper's relay finds refused twice means the
-    /// relay is an orphan, so recovery stops it on every path that acts on that
-    /// verdict, not only the one that ends in a restore.
-    func testAWitnessedRefusalStopsTheRelayWhateverTheRestoreEndsIn() throws {
-        func manager(_ journal: PlatformStateJournal, _ recovery: LocationSettingsRecovery, _ status: DNSRelayStatus) -> (SystemDNSManager, RecordingPrivilegeClient) {
-            let privilege = RecordingPrivilegeClient()
-            privilege.relayStatus = status
-            return (SystemDNSManager(privilegeClient: privilege, journal: journal, resolverLiveness: { _ in .inconclusive },
-                                     relayRecheckPause: { _ in }, locationRecovery: recovery), privilege)
-        }
-        let refused = DNSRelayStatus.relaying(targetPort: 5053, target: .refused)
-        try withRecovery { store, journal, recovery, _ in
-            store.edit { $0.services[0].dns = localDNS }
-            let (dns, privilege) = manager(journal, recovery, refused)
-            XCTAssertEqual(dns.restoreIfNeeded(logger: nil), .nothingToDo(.nothingRecorded))
-            XCTAssertEqual(privilege.commands(matching: .stopDNSRelay).count, 1, "leftover settings and no records")
-
-            let (answered, untouched) = manager(journal, recovery, .relaying(targetPort: 5053, target: .answered))
-            XCTAssertEqual(answered.restoreIfNeeded(logger: nil), .declinedLiveListener(.relayTargetAnswered))
-            XCTAssertTrue(untouched.commands(matching: .stopDNSRelay).isEmpty, "a live session keeps its relay")
-        }
-
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("location-unreadable-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("journal.json")
-        try Data("not json".utf8).write(to: file)
-        let store = machine()
-        store.edit { $0.services[0].dns = localDNS }
-        let journal = PlatformStateJournal(fileURL: file)
-        let (dns, privilege) = manager(journal, LocationSettingsRecovery(store: store, journal: journal, emit: { _ in }), refused)
-        guard case .failed = dns.restoreIfNeeded(logger: nil) else { return XCTFail("an unreadable journal fails the recovery") }
-        XCTAssertNotEqual(try store.snapshot().services[0].dns, localDNS, "the leftover settings were cleared")
-        XCTAssertEqual(privilege.commands(matching: .stopDNSRelay).count, 1, "and the relay they pointed at was stopped")
-    }
-
-    func testLoginwindowDeferredRestorationStopsDNSRelayAndRetainsPrior() throws {
-        try withRecovery { store, journal, recovery, _ in
-            let privilege = RecordingPrivilegeClient()
-            let manager = SystemDNSManager(privilegeClient: privilege, journal: journal, locationRecovery: recovery)
-            try manager.apply(forwarderPort: 15053, logger: nil)
-            store.atLoginwindow = true
-            XCTAssertThrowsError(try manager.clear(logger: nil))
-            XCTAssertEqual(privilege.commands(matching: .stopDNSRelay).count, 1)
-            XCTAssertNil(journal.records(for: .systemDNS).first?.appliedValue?["previousNetworkSettings"])
-            XCTAssertEqual(try store.snapshot().services[0].dns, [:])
-            XCTAssertTrue(journal.hasRecords(for: .systemDNS))
-            store.atLoginwindow = false
-            try manager.clear(logger: nil)
-            XCTAssertFalse(journal.hasRecords(for: .systemDNS))
         }
     }
 

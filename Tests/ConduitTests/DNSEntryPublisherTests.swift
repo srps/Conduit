@@ -10,7 +10,11 @@ final class DNSEntryPublisherTests: XCTestCase {
     private let service = "com.cisco.anyconnect"
     private let servers = ["192.0.2.53", "198.51.100.53"]
     private let owner: pid_t = 4_242
-    private var key: [String: DNSEntryValue] { DNSEntryPublisher.ownKey(port: HelperConstants.vpnDNSOverrideRelayPort) }
+    private let port = 5_053
+    private let key = DNSEntryPublisher.ownKey
+    private let foreignKey: [String: DNSEntryValue] = ["ServerAddresses": .strings(["127.0.0.1"]), "ServerPort": .number(5_300)]
+    private var tunnel: DNSEntryTunnel { DNSEntryTunnel(service: service, servers: servers)! }
+    private var intent: DNSEntryIntent { DNSEntryIntent(owner: owner, tunnel: tunnel) }
 
     private final class Rig {
         let store = FakeDNSEntryStore()
@@ -36,82 +40,178 @@ final class DNSEntryPublisherTests: XCTestCase {
         }
     }
 
-    private func rig(connected: Bool = true, relay: Bool = true) -> Rig {
+    /// A Mac with a full-tunnel VPN up, or without one.
+    private func rig(vpn: Bool = true) -> Rig {
         let rig = Rig()
-        if connected { rig.store.connectFullTunnel(service, servers: servers) }
-        if relay { _ = rig.relay.start(targetPort: 5053) }
+        if vpn { rig.store.connectFullTunnel(service, servers: servers) }
         return rig
     }
 
-    private func armed(_ rig: Rig) -> Rig {
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
+    /// Asks for the entry, naming the tunnel when there is one.
+    private func asked(_ rig: Rig, vpn: Bool = true) -> Rig {
+        XCTAssertEqual(rig.publisher.serve(vpn ? intent : DNSEntryIntent(owner: owner), port: port), [])
         return rig
     }
 
-    func testTheKeyIsADomainlessSupplementalResolverAtTheRelay() {
+    private func publishes(_ rig: Rig) -> Int { rig.outcomes.filter { if case .published = $0 { true } else { false } }.count }
+
+    func testTheKeyIsADomainlessSupplementalResolverOnTheDefaultPort() {
         XCTAssertEqual(key, [
             "ServerAddresses": .strings(["127.0.0.1"]),
-            "ServerPort": .number(HelperConstants.vpnDNSOverrideRelayPort),
             "SupplementalMatchDomains": .strings([""]),
             "SupplementalMatchOrders": .numbers([0]),
         ])
     }
 
-    func testAnArmPublishesWhileEverythingHolds() {
-        let rig = armed(rig())
+    // MARK: - Without a full tunnel
+
+    func testWithoutAVPNOneAskStartsTheRelayAndPublishes() {
+        let rig = asked(rig(vpn: false), vpn: false)
         XCTAssertEqual(rig.store.ownKey, key)
-        XCTAssertTrue(rig.publisher.published)
-        XCTAssertEqual(rig.relay.mode, .conduit)
-        XCTAssertEqual(rig.relay.servers, servers)
+        XCTAssertEqual(rig.relay.target, port)
+        XCTAssertEqual(rig.relay.servers, [], "no lookup can reach another server")
+        XCTAssertEqual(rig.publisher.status(), HelperDNSEntryStatus(published: true))
         XCTAssertEqual(rig.outcomes, [
-            .armed(service: service, servers: 2, owner: owner),
-            .published(service: service, port: HelperConstants.vpnDNSOverrideRelayPort),
+            .relayStarted(target: port), .asked(DNSEntryIntent(owner: owner)), .published(service: "none"),
         ])
-        XCTAssertEqual(rig.publisher.status(caller: owner), HelperVPNDNSOverrideStatus(
-            serviceID: service, servers: servers, published: true, owned: true, port: HelperConstants.vpnDNSOverrideRelayPort
-        ))
-        XCTAssertEqual(rig.publisher.status(caller: 1)?.owned, false)
     }
 
-    func testAnArmOutOfShapeChangesNothing() {
-        let rig = rig()
-        for (service, servers) in [
-            (service, ["127.0.0.1"]), (service, ["0.0.0.0"]), (service, [String]()), ("a/b", servers),
-            (HelperConstants.dnsEntryServiceID, servers), (service, Array(repeating: "192.0.2.1", count: 17)),
-        ] {
-            XCTAssertFalse(rig.publisher.arm(service: service, servers: servers, owner: owner), "\(service) \(servers)")
+    func testAskingAgainForTheSameIsFree() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        let (outcomes, probes) = (rig.outcomes, rig.relay.probes)
+        _ = asked(rig, vpn: false)
+        XCTAssertEqual(rig.outcomes, outcomes)
+        XCTAssertEqual(rig.relay.probes, probes)
+    }
+
+    func testAForwarderOnAnotherPortIsProbedAgain() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.relay.verdict = .refused
+        XCTAssertEqual(rig.publisher.serve(DNSEntryIntent(owner: owner), port: port + 1), [])
+        XCTAssertEqual(rig.relay.target, port + 1)
+        XCTAssertNil(rig.store.ownKey, "what the old port answered says nothing about the new one")
+        XCTAssertEqual(rig.publisher.status().reason, "target_refused")
+    }
+
+    /// A slow proxy can keep a lookup waiting for seconds. With no VPN there is nobody else to ask, so that is no reason to take the entry.
+    func testWithoutAVPNLookupsConduitLeavesUnansweredKeepTheEntryWhileItAnswersTheProbe() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        for tick in 1...6 {
+            rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: tick * 4, lastUnanswered: true)
+            rig.tick()
         }
-        XCTAssertNil(rig.publisher.arm)
+        XCTAssertEqual(rig.store.ownKey, key)
+        XCTAssertEqual(rig.relay.mode, .conduit)
+        XCTAssertEqual(rig.relay.rechecked, [])
+    }
+
+    func testWithoutAVPNAHungForwarderLosesTheEntryAfterThreeTicksAndGetsItBack() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.relay.verdict = .silent
+        rig.tick()
+        rig.tick()
+        XCTAssertEqual(rig.store.ownKey, key)
+        rig.tick()
         XCTAssertNil(rig.store.ownKey)
-        XCTAssertEqual(rig.relay.probes, 0)
+        XCTAssertEqual(rig.outcomes.last, .withdrawn(service: "none", reason: .targetSilent))
+        XCTAssertEqual(rig.relay.mode, .conduit, "and still knows no other server")
+        rig.relay.verdict = .answered
+        rig.tick()
+        XCTAssertEqual(rig.store.ownKey, key)
+    }
+
+    func testAVPNThatConnectsTakesTheEntryUntilConduitNamesIt() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.store.connectFullTunnel(service, servers: servers)
+        rig.publisher.sync()
+        XCTAssertNil(rig.store.ownKey, "the VPN's own DNS stays first")
+        XCTAssertEqual(rig.publisher.status().reason, "vpn_changed")
+        _ = asked(rig)
+        XCTAssertEqual(rig.store.ownKey, key)
+        rig.store.clientRemove(service)
+        rig.publisher.sync()
+        XCTAssertEqual(rig.store.ownKey, key, "and the entry stays when the VPN goes")
+        XCTAssertEqual(rig.relay.servers, [], "without the VPN's servers")
+    }
+
+    /// Conduit names no tunnel then, and naming none must not match a VPN that lists none it can be asked on.
+    func testAVPNWithoutAUsableServerKeepsItsOwnDNSFirst() {
+        for listed in [["127.0.0.1"], ["0.0.0.0", "::1"], []] {
+            let rig = rig(vpn: false)
+            rig.store.connectFullTunnel(service, servers: listed)
+            _ = asked(rig, vpn: false)
+            XCTAssertNil(rig.store.ownKey, "\(listed)")
+            XCTAssertEqual(rig.publisher.status().reason, "vpn_changed", "\(listed)")
+        }
+    }
+
+    func testServersThatComeWhileConduitLosesLookupsAreTurnedToAtOnce() {
+        let rig = asked(rig())
+        rig.store.clientRewrite(service, servers: ["127.0.0.1"])
+        rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 4, lastUnanswered: true)
+        rig.tick()
+        XCTAssertEqual(rig.relay.mode, .conduit, "there is no server to turn to")
+
+        rig.store.clientRewrite(service, servers: servers)
+        _ = asked(rig)
+        XCTAssertEqual(rig.store.ownKey, key)
+        XCTAssertEqual(rig.relay.mode, .vpn, "the entry's first lookups are not sent to a Conduit that lost the last ones")
+    }
+
+    func testLookupsLeftUnansweredBeforeTheVPNCameDoNotCountUnderIt() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 9, lastUnanswered: true)
+        rig.publisher.sync()
+        rig.store.connectFullTunnel(service, servers: servers)
+        _ = asked(rig)
+        rig.tick()
+        XCTAssertEqual(rig.store.ownKey, key)
+        XCTAssertEqual(rig.relay.rechecked, [])
+    }
+
+    func testAPrimaryServiceThatCannotBeReadWithholdsTheEntry() {
+        for vpn in [false, true] {
+            let rig = asked(rig(vpn: vpn), vpn: vpn)
+            rig.store.failsPrimaryRead = true
+            rig.publisher.sync()
+            XCTAssertNil(rig.store.ownKey, "whether a VPN came is unknown")
+            XCTAssertEqual(rig.publisher.status().reason, "vpn_unreadable")
+            XCTAssertEqual(rig.relay.servers, vpn ? servers : [])
+            rig.store.failsPrimaryRead = false
+            rig.publisher.sync()
+            XCTAssertEqual(rig.store.ownKey, key)
+        }
+    }
+
+    // MARK: - Under a full tunnel
+
+    func testAnAskThatNamesTheTunnelPublishesWhileEverythingHolds() {
+        let rig = asked(rig())
+        XCTAssertEqual(rig.store.ownKey, key)
+        XCTAssertEqual(rig.relay.mode, .conduit)
+        XCTAssertEqual(rig.relay.servers, servers)
+        XCTAssertEqual(rig.outcomes, [.relayStarted(target: port), .asked(intent), .published(service: service)])
     }
 
     func testEachConditionHoldsTheKeyBackWithItsReason() {
         let cases: [(String, DNSEntryReason, (Rig) -> Void)] = [
-            ("no VPN key", .vpnChanged, { $0.store.clientRemove(self.service) }),
+            ("no VPN key", .vpnChanged, { $0.store.setTunnel(self.service, .init(dns: nil)) }),
             ("other servers", .vpnChanged, { $0.store.clientRewrite(self.service, servers: ["203.0.113.53"]) }),
             ("a split tunnel", .vpnChanged, {
                 $0.store.setTunnel(self.service, .init(dns: [
                     "ServerAddresses": .strings(self.servers), "SupplementalMatchDomains": .strings(["corp.example"]),
                 ]))
             }),
-            ("not overriding primary", .vpnChanged, {
-                $0.store.setTunnel(self.service, .init(dns: ["ServerAddresses": .strings(self.servers)], overridePrimary: false))
-            }),
-            ("IPv4 withdrawn", .vpnChanged, {
-                $0.store.setTunnel(self.service, .init(dns: ["ServerAddresses": .strings(self.servers)], ipv4: false))
-            }),
-            ("not primary", .vpnChanged, { $0.store.primary = "en0" }),
             ("relay without TCP", .relayStopped, { $0.relay.killTCP() }),
         ]
         for (name, reason, change) in cases {
-            let rig = armed(rig())
+            let rig = asked(rig())
             change(rig)
             rig.publisher.sync()
             XCTAssertNil(rig.store.ownKey, name)
             XCTAssertEqual(rig.outcomes.last, .withdrawn(service: service, reason: reason), name)
-            XCTAssertEqual(rig.publisher.status(caller: owner)?.reason, reason.rawValue, name)
-            XCTAssertNotNil(rig.publisher.arm, "\(name): the arm is kept")
+            XCTAssertEqual(rig.publisher.status().reason, reason.rawValue, name)
+            XCTAssertNotNil(rig.publisher.intent, "\(name): the request stands")
         }
     }
 
@@ -120,16 +220,16 @@ final class DNSEntryPublisherTests: XCTestCase {
         rig.store.setTunnel(service, .init(dns: [
             "ServerAddresses": .strings(servers), "SupplementalMatchDomains": .strings([]),
         ]))
-        _ = armed(rig)
+        _ = asked(rig)
         XCTAssertEqual(rig.store.ownKey, key, "an empty SupplementalMatchDomains is no split tunnel")
     }
 
     func testLoopbackInTheVPNsKeyIsNeverAFailoverTarget() {
         let rig = rig()
         rig.store.connectFullTunnel(service, servers: servers + ["127.0.0.1", "::", servers[0]])
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
+        _ = asked(rig)
         XCTAssertEqual(rig.relay.servers, servers)
-        XCTAssertEqual(rig.store.ownKey, key, "the usable servers match the arm")
+        XCTAssertEqual(rig.store.ownKey, key, "the usable servers match the ones named")
 
         rig.store.clientRewrite(service, servers: ["127.0.0.1", "0.0.0.0"])
         rig.publisher.sync()
@@ -138,8 +238,8 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testTheKeyComesBackOnceTheVPNRepublishes() {
-        let rig = armed(rig())
-        rig.store.setTunnel(service, .init(dns: ["ServerAddresses": .strings(servers)], ipv4: false))
+        let rig = asked(rig())
+        rig.store.setTunnel(service, .init(dns: nil))
         rig.publisher.sync()
         XCTAssertNil(rig.store.ownKey)
         rig.store.connectFullTunnel(service, servers: servers)
@@ -148,7 +248,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAConfigdRestartIsAnsweredByOneRepublish() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.configdRestart()
         XCTAssertNil(rig.store.ownKey)
         rig.publisher.sync()
@@ -159,33 +259,33 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testARemovalTheStoreRefusesClosesTheSession() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRemove = true
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         XCTAssertNil(rig.store.ownKey)
         XCTAssertEqual(rig.store.sessionsClosed, 1)
         XCTAssertEqual(Array(rig.outcomes.suffix(2)), [
-            .removalRefused(service: service), .withdrawn(service: service, reason: .disarmed),
+            .removalRefused(service: service), .withdrawn(service: service, reason: .stopped),
         ])
     }
 
     func testAFailedReadDuringStopStillRemovesThePublishedKey() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRead = true
-        rig.publisher.disarm(.relayStopped)
+        rig.publisher.withdraw(.relayStopped)
         XCTAssertNil(rig.store.ownKey, "a failed read is not absence")
         XCTAssertFalse(rig.publisher.cleanupPending)
         XCTAssertEqual(rig.outcomes.last, .withdrawn(service: service, reason: .relayStopped))
     }
 
     func testARefusedRemovalNobodyCanConfirmStaysPendingUntilAReadShowsTheKeyGone() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRead = true
         rig.store.failsRemove = true
-        rig.publisher.disarm(.relayStopped)
+        rig.publisher.withdraw(.relayStopped)
         XCTAssertEqual(rig.store.sessionsClosed, 1)
         XCTAssertTrue(rig.publisher.cleanupPending)
-        XCTAssertTrue(rig.publisher.wantsTicks, "the pending cleanup keeps the ticks going without an arm")
+        XCTAssertTrue(rig.publisher.wantsTicks, "the pending cleanup keeps the ticks going without a request")
         XCTAssertEqual(Array(rig.outcomes.suffix(2)), [
             .removalRefused(service: service), .cleanupPending(service: service, reason: .relayStopped),
         ])
@@ -203,7 +303,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testWhileACleanupIsPendingTheRelayStaysOnTheVPNsServers() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         XCTAssertEqual(rig.relay.mode, .conduit)
         rig.store.failsRemove = true
         rig.store.closeLeavesKey = true
@@ -213,7 +313,7 @@ final class DNSEntryPublisherTests: XCTestCase {
         XCTAssertEqual(rig.relay.mode, .vpn, "the key that should be gone sends its lookups where they would go without it")
         rig.tick()
         XCTAssertEqual(rig.relay.mode, .vpn, "an answered probe does not move it back while the key lingers")
-        rig.publisher.relayStarted(caller: owner)
+        _ = rig.publisher.relayOnly(port: port)
         XCTAssertEqual(rig.relay.mode, .vpn)
         rig.store.failsRemove = false
         rig.tick()
@@ -222,7 +322,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAnUnreadableVPNKeyKeepsTheLastServersButNotTheKey() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsVPNRead = true
         rig.publisher.sync()
         XCTAssertEqual(rig.relay.servers, servers, "a failed read is not the servers gone")
@@ -239,10 +339,10 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testDuringAPendingCleanupAnUnreadableVPNKeyKeepsTheFailoverServers() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRemove = true
         rig.store.closeLeavesKey = true
-        rig.publisher.disarm(.relayStopped)
+        rig.publisher.withdraw(.relayStopped)
         XCTAssertTrue(rig.publisher.cleanupPending)
         rig.store.failsVPNRead = true
         rig.tick()
@@ -252,67 +352,82 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAKeyAClosedSessionStillHoldsIsRemovedOnTheNextTickAndNothingIsPublishedMeanwhile() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRemove = true
         rig.store.closeLeavesKey = true
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         XCTAssertTrue(rig.publisher.cleanupPending)
         XCTAssertNotNil(rig.store.ownKey)
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
+        _ = asked(rig)
         XCTAssertFalse(rig.publisher.published, "no publish over a key awaiting cleanup")
         rig.store.failsRemove = false
         rig.tick()
         XCTAssertFalse(rig.publisher.cleanupPending)
-        XCTAssertTrue(rig.publisher.published, "the arm publishes once the old key is gone")
+        XCTAssertTrue(rig.publisher.published, "the request publishes once the old key is gone")
     }
 
     func testAKeyThisSessionDidNotAddIsACollisionAndIsLeftAlone() {
         let rig = rig()
-        let foreign = DNSEntryPublisher.ownKey(port: 5_300)
+        let foreign = foreignKey
         rig.store.placeForeignKey(foreign)
-        _ = armed(rig)
+        _ = asked(rig)
         XCTAssertFalse(rig.publisher.published)
         XCTAssertEqual(rig.outcomes.last, .publishCollision(service: service))
-        XCTAssertEqual(rig.store.ownKey, foreign, "someone else's key survives the arm")
+        XCTAssertEqual(rig.store.ownKey, foreign, "someone else's key survives the request")
 
         rig.tick()
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         rig.publisher.sync()
-        XCTAssertEqual(rig.store.ownKey, foreign, "and the tick, the disarm and the sync after it")
+        XCTAssertEqual(rig.store.ownKey, foreign, "and the tick, the withdrawal and the sync after it")
         XCTAssertFalse(rig.outcomes.contains { if case .withdrawn = $0 { true } else { false } })
 
         rig.store.endSession()
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
-        XCTAssertEqual(rig.store.ownKey, key, "once the path is free the arm publishes")
+        _ = asked(rig)
+        XCTAssertEqual(rig.store.ownKey, key, "once the path is free the entry is published")
     }
 
     func testAPublishTheStoreRefusesIsReportedAndRetriedOnTheNextSync() {
         let rig = rig()
         rig.store.failsPublish = true
-        _ = armed(rig)
+        _ = asked(rig)
         XCTAssertNil(rig.store.ownKey)
         XCTAssertEqual(rig.outcomes.last, .publishFailed(service: service))
         XCTAssertTrue(rig.outcomes.last!.isFailure)
-        XCTAssertEqual(rig.publisher.status(caller: owner)?.reason, "publish_failed")
+        XCTAssertEqual(rig.publisher.status().reason, "publish_failed")
         rig.store.failsPublish = false
         rig.publisher.sync()
         XCTAssertEqual(rig.store.ownKey, key)
     }
 
-    func testTheOwnersExitWithdrawsAndLeavesTheRelayOnTheVPN() {
-        let rig = armed(rig())
-        rig.publisher.ownerExited(owner + 1)
-        XCTAssertNotNil(rig.store.ownKey, "another pid's exit changes nothing")
+    func testTheOwnersExitEndsTheEntryAndTheRelay() {
+        for vpn in [false, true] {
+            let rig = asked(rig(vpn: vpn), vpn: vpn)
+            rig.publisher.ownerExited(owner + 1)
+            XCTAssertNotNil(rig.store.ownKey, "another pid's exit changes nothing")
+            rig.publisher.ownerExited(owner)
+            XCTAssertNil(rig.store.ownKey)
+            XCTAssertNil(rig.publisher.intent)
+            XCTAssertNil(rig.relay.listeningPort, "who still asks 127.0.0.1 is refused at once")
+            XCTAssertEqual(rig.outcomes.last, .withdrawn(service: vpn ? service : "none", reason: .ownerExited))
+            XCTAssertFalse(rig.publisher.wantsTicks)
+        }
+    }
+
+    func testTheOwnersExitKeepsTheRelayWhileTheStoreRefusesToRemoveTheKey() {
+        let rig = asked(rig())
+        rig.store.failsRemove = true
+        rig.store.closeLeavesKey = true
         rig.publisher.ownerExited(owner)
-        XCTAssertNil(rig.store.ownKey)
-        XCTAssertNil(rig.publisher.arm)
+        XCTAssertNotNil(rig.relay.listeningPort, "the key still names the relay")
         XCTAssertEqual(rig.relay.mode, .vpn)
-        XCTAssertEqual(rig.outcomes.last, .withdrawn(service: service, reason: .ownerExited))
-        XCTAssertEqual(rig.relay.servers, servers, "the relay keeps the VPN's servers to fail over to")
+        rig.store.failsRemove = false
+        rig.tick()
+        XCTAssertNil(rig.store.ownKey)
+        XCTAssertNil(rig.relay.listeningPort)
     }
 
     func testTwoRefusedTicksWithdrawAndAnAnswerBringsItBack() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.verdict = .refused
         rig.tick()
         XCTAssertEqual(rig.store.ownKey, key, "one refusal keeps the key")
@@ -327,7 +442,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testThreeSilentTicksWithdraw() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.verdict = .silent
         rig.tick()
         rig.tick()
@@ -338,7 +453,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAnAlternatingStreakWithdrawsOnceNothingWasConfirmedForTheBound() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         for verdict in [DNSFailoverProbeOutcome.silent, .refused] {
             rig.relay.verdict = verdict
             rig.tick()
@@ -351,7 +466,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAFailingProbeSocketKeepsTheModeButWithdrawsOnTheBound() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.verdict = .failed("Too many open files")
         rig.tick()
         rig.tick()
@@ -366,7 +481,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testASyncPastTheBoundWithdrawsWithoutWaitingForATick() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.clock += 31 * 1_000_000_000
         rig.publisher.sync()
         XCTAssertNil(rig.store.ownKey, "no tick ran, and the last answer is 31 s old")
@@ -374,7 +489,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAKeyGonePastTheBoundIsNotRepublishedOnAnOldAnswer() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.clock += 31 * 1_000_000_000
         rig.store.configdRestart()
         rig.publisher.sync()
@@ -384,7 +499,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testTheWatchdogRemovesTheKeyAtTheBoundWhileTheLoopIsHeld() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         XCTAssertNil(rig.expire(after: 29.9), "within the bound")
         XCTAssertEqual(rig.store.ownKey, key)
         XCTAssertEqual(rig.expire(after: 30), true, "at the bound, with no tick and no sync")
@@ -399,12 +514,12 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAKeyAnotherSessionAddsAfterTheWatchdogTookOursIsLeftAlone() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         XCTAssertEqual(rig.expire(after: 30), true)
-        let foreign = DNSEntryPublisher.ownKey(port: 5300)
+        let foreign = foreignKey
         rig.store.placeForeignKey(foreign)
         rig.clock += 30 * 1_000_000_000
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         XCTAssertEqual(rig.store.ownKey, foreign, "the loop's next step knows the watchdog took its key")
         XCTAssertFalse(rig.publisher.published)
         XCTAssertEqual(rig.outcomes.filter { if case .withdrawn = $0 { true } else { false } },
@@ -419,8 +534,7 @@ final class DNSEntryPublisherTests: XCTestCase {
         init(_ store: FakeDNSEntryStore) { self.store = store }
 
         func dns(service: String) -> DNSEntryVPNRead { store.dns(service: service) }
-        func overridesPrimary(service: String) -> Bool { store.overridesPrimary(service: service) }
-        func primaryService() -> String? { store.primaryService() }
+        func primary() -> DNSEntryPrimary { store.primary() }
         func publishOwnKey(_ value: [String: DNSEntryValue]) -> DNSEntryPublishResult { store.publishOwnKey(value) }
         func removeOwnKey() -> Bool { store.removeOwnKey() }
         func closeSession() { store.closeSession() }
@@ -443,11 +557,10 @@ final class DNSEntryPublisherTests: XCTestCase {
         fake.connectFullTunnel(service, servers: servers)
         let store = WatchdogAfterRead(fake)
         let relay = FakeDNSFailoverRelay()
-        _ = relay.start(targetPort: 5053)
         let expiry = DNSEntryExpiry()
         let clock = Box<UInt64>(1_000_000_000_000)
         let publisher = DNSEntryPublisher(store: store, relay: relay, now: { clock.value }, expiry: expiry) { _ in }
-        XCTAssertTrue(publisher.arm(service: service, servers: servers, owner: owner))
+        XCTAssertEqual(publisher.serve(intent, port: port), [])
         let oldDeadline = clock.value + 30 * 1_000_000_000
         clock.value = oldDeadline
 
@@ -474,7 +587,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAWatchdogRemovalTheStoreRefusesIsRetriedAtTheNextWake() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.store.failsRemove = true
         XCTAssertEqual(rig.expire(after: 30), false)
         XCTAssertEqual(rig.store.ownKey, key)
@@ -484,14 +597,14 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testEachConfirmedTickMovesTheDeadline() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.tick()
-        XCTAssertNil(rig.expire(after: 25), "35 s after the arm, 25 s after the last answer")
+        XCTAssertNil(rig.expire(after: 25), "35 s after the request, 25 s after the last answer")
         XCTAssertEqual(rig.expire(after: 30), true)
     }
 
     func testAnAnswerWithinTheBoundRestartsIt() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.verdict = .refused
         rig.tick()
         rig.relay.verdict = .answered
@@ -503,10 +616,10 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAChangedPrimaryServiceRenewsTheRelaysServerSockets() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.tick()
         XCTAssertEqual(rig.relay.socketRenewals, 0)
-        rig.store.primary = "other-service"
+        rig.store.primaryService = "other-service"
         rig.publisher.sync()
         XCTAssertEqual(rig.relay.socketRenewals, 1)
         rig.publisher.sync()
@@ -514,7 +627,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testATCPFailureAloneFailsTheTick() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.tcpVerdict = .silent
         for _ in 0..<3 { rig.tick() }
         XCTAssertNil(rig.store.ownKey, "both halves must answer")
@@ -523,7 +636,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAProbeAnswerCannotHideAForwarderThatDropsEveryRealQuery() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         for tick in 1...3 {
             rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: tick * 4, lastUnanswered: true)
             rig.tick()
@@ -534,7 +647,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testOnceRealQueriesGoUnansweredOnlyAnAnswerToOneEndsIt() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 4, lastUnanswered: true)
         rig.tick()
         XCTAssertEqual(rig.relay.mode, .vpn)
@@ -545,45 +658,46 @@ final class DNSEntryPublisherTests: XCTestCase {
         }
         XCTAssertNil(rig.store.ownKey, "30 s after the last confirmed answer")
         XCTAssertEqual(rig.outcomes.last, .withdrawn(service: service, reason: .targetSilent))
-        rig.publisher.relayStarted(caller: owner)
-        XCTAssertEqual(rig.relay.mode, .vpn, "a relay start does not send the lookups back either")
+        _ = asked(rig)
+        XCTAssertEqual(rig.relay.mode, .vpn, "asking again does not send the lookups back either")
 
         rig.relay.recheckVerdict = .answered
         rig.tick()
         XCTAssertEqual(rig.store.ownKey, key, "Conduit answered the question it had dropped")
         XCTAssertEqual(rig.relay.mode, .conduit)
         rig.tick()
-        XCTAssertEqual(rig.relay.rechecked, Array(repeating: .udp, count: 4), "no recheck once real queries are known to be answered")
+        XCTAssertEqual(rig.relay.rechecked, Array(repeating: .udp, count: 5), "no recheck once real queries are known to be answered")
     }
 
-    func testAnArmDoesNotEndTheFailure() {
-        let rig = armed(rig())
+    func testAskingAgainDoesNotEndTheFailure() {
+        let rig = asked(rig())
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 4, lastUnanswered: true)
         rig.tick()
-        rig.publisher.disarm(.disarmed)
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
-        XCTAssertNil(rig.store.ownKey, "the arm's own probe is screened the same way")
+        rig.publisher.withdraw(.stopped)
+        _ = asked(rig)
+        XCTAssertNil(rig.store.ownKey, "the new request's probe is screened the same way")
         XCTAssertEqual(rig.relay.mode, .vpn)
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 1, unanswered: 4, lastUnanswered: false)
         rig.tick()
         XCTAssertEqual(rig.store.ownKey, key, "a real query Conduit answered ends it")
     }
 
-    func testAQueryLostBetweenTicksIsSeenByAReArmAndTheTickAfterIt() {
-        let rig = armed(rig())
+    func testAQueryLostBetweenTicksIsSeenByTheNextTickAndTheOneAfterIt() {
+        let rig = asked(rig())
         rig.tick()
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 0, unanswered: 1, lastUnanswered: true)
-        XCTAssertTrue(rig.publisher.arm(service: service, servers: servers, owner: owner))
-        XCTAssertNil(rig.store.ownKey, "the re-arm's probe is screened against the loss")
-        XCTAssertEqual(rig.relay.mode, .vpn, "and the relay stops sending lookups to a Conduit that drops them")
+        _ = asked(rig)
+        XCTAssertEqual(rig.relay.rechecked, [], "asking for the same again probes nothing")
         rig.tick()
-        XCTAssertNil(rig.store.ownKey, "and the tick after it still sees it")
+        XCTAssertEqual(rig.store.ownKey, key, "one tick of three")
+        XCTAssertEqual(rig.relay.mode, .vpn, "but the relay stops sending lookups to a Conduit that drops them")
+        rig.tick()
         XCTAssertEqual(rig.relay.mode, .vpn)
         XCTAssertEqual(rig.relay.rechecked, [.udp, .udp])
     }
 
     func testSomeUnansweredQueriesBesideAnsweredOnesAreProgress() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         for tick in 1...4 {
             rig.relay.progress[.udp] = DNSFailoverProgress(answered: tick * 10, unanswered: tick, lastUnanswered: false)
             rig.tick()
@@ -592,7 +706,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testAnswersBeforeTheLastDroppedQueryDoNotEndTheFailure() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 10, unanswered: 1, lastUnanswered: true)
         rig.tick()
         XCTAssertEqual(rig.relay.mode, .vpn, "Conduit answered, then dropped the latest one")
@@ -600,7 +714,7 @@ final class DNSEntryPublisherTests: XCTestCase {
     }
 
     func testUDPAnswersDoNotEndATCPFailureAndOnlyATCPRecheckDoes() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.progress[.tcp] = DNSFailoverProgress(answered: 0, unanswered: 1, lastUnanswered: true)
         rig.relay.progress[.udp] = DNSFailoverProgress(answered: 20, unanswered: 0, lastUnanswered: false)
         rig.tick()
@@ -616,58 +730,76 @@ final class DNSEntryPublisherTests: XCTestCase {
         XCTAssertEqual(rig.relay.rechecked, [.tcp, .tcp, .tcp])
     }
 
-    func testAnArmWhoseProbeFailsWaitsForAnAnsweredTick() {
+    func testARequestWhoseProbeFailsWaitsForAnAnsweredTick() {
         let rig = rig()
         rig.relay.verdict = .refused
-        _ = armed(rig)
+        _ = asked(rig)
         XCTAssertNil(rig.store.ownKey)
-        XCTAssertEqual(rig.publisher.status(caller: owner)?.reason, "target_refused")
+        XCTAssertEqual(rig.publisher.status().reason, "target_refused")
         rig.relay.verdict = .answered
         rig.tick()
         XCTAssertEqual(rig.store.ownKey, key)
     }
 
-    func testARelayStartedByAnotherCallerFailsOverUntilAProbeAnswers() {
-        let rig = armed(rig())
-        rig.publisher.relayStarted(caller: owner + 1)
-        XCTAssertEqual(rig.relay.mode, .vpn)
-        rig.publisher.relayStarted(caller: owner)
-        XCTAssertEqual(rig.relay.mode, .conduit)
-        rig.publisher.relayRestarted()
-        XCTAssertEqual(rig.relay.mode, .vpn, "a relay that came back while armed waits for the next probe")
+    func testANewOwnerIsProbedForItself() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        rig.relay.verdict = .refused
+        _ = rig.publisher.serve(DNSEntryIntent(owner: owner + 1), port: port)
+        XCTAssertNil(rig.store.ownKey, "what the last owner's forwarder answered says nothing about this one")
     }
 
-    func testDisarmAndRelayStopWithdraw() {
-        let rig = armed(rig())
-        rig.relay.stop()
-        rig.publisher.disarm(.relayStopped)
+    func testARelayHalfThatCameBackWaitsForTheNextProbe() {
+        let rig = asked(rig())
+        rig.relay.killTCP()
+        rig.publisher.sync()
         XCTAssertNil(rig.store.ownKey)
-        XCTAssertNil(rig.publisher.arm)
-        XCTAssertNil(rig.publisher.status(caller: owner))
+        rig.publisher.restartDeadRelayHalves()
+        XCTAssertEqual(rig.relay.mode, .vpn)
+        rig.tick()
+        XCTAssertEqual(rig.store.ownKey, key)
+        XCTAssertEqual(rig.relay.mode, .conduit)
+    }
+
+    func testTheRelayAloneHasNoEntryAndServesConduit() {
+        let rig = asked(rig(vpn: false), vpn: false)
+        XCTAssertEqual(rig.publisher.relayOnly(port: port), [])
+        XCTAssertNil(rig.store.ownKey)
+        XCTAssertNil(rig.publisher.intent)
+        XCTAssertEqual(rig.relay.target, port)
+        XCTAssertEqual(rig.relay.mode, .conduit)
+    }
+
+    func testAStopWithdrawsAndStopsTheRelay() {
+        let rig = asked(rig())
+        XCTAssertTrue(rig.publisher.stopRelay())
+        XCTAssertNil(rig.store.ownKey)
+        XCTAssertNil(rig.publisher.intent)
+        XCTAssertNil(rig.relay.listeningPort)
+        XCTAssertEqual(rig.publisher.status(), HelperDNSEntryStatus(published: false, reason: "stopped"))
         XCTAssertEqual(rig.outcomes.last, .withdrawn(service: service, reason: .relayStopped))
         let count = rig.outcomes.count
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         XCTAssertEqual(rig.outcomes.count, count, "nothing published, nothing withdrawn")
     }
 
-    func testWithoutAnArmAKeyThisSessionDidNotAddIsLeftAlone() {
+    func testWithoutARequestAKeyThisSessionDidNotAddIsLeftAlone() {
         let rig = rig()
         rig.store.placeForeignKey(key)
         rig.publisher.sync()
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         XCTAssertEqual(rig.store.ownKey, key)
     }
 
     func testOutcomeLinesNameNoServerAddress() {
-        let rig = armed(rig())
+        let rig = asked(rig())
         rig.relay.verdict = .silent
         for _ in 0..<3 { rig.tick() }
         rig.store.failsRemove = true
         _ = rig.store.publishOwnKey(key)
-        rig.publisher.disarm(.disarmed)
+        rig.publisher.withdraw(.stopped)
         for outcome in rig.outcomes {
             XCTAssertFalse(outcome.logLine.contains("192.0.2"), outcome.logLine)
-            XCTAssertTrue(outcome.logLine.hasPrefix("vpn-dns-override "), outcome.logLine)
+            XCTAssertTrue(outcome.logLine.hasPrefix("dns-entry "), outcome.logLine)
         }
     }
 
