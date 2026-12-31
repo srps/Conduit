@@ -616,12 +616,12 @@ package final class RuntimeHost {
         )
         self.credentialManager = credentialManager
 
-        // `effects.gss == .system` keeps the factory's own GSS construction, so the Kerberos recovery and `auth.*`
-        // event sink are bound there (see `RuntimeGSSSource`).
+        // The worker is lazy. A dev/test provider bypasses it altogether.
         let authenticatorProvider = credentialBasedAuthenticatorProvider(
             configProvider: orchestrator.configSnapshotProvider,
             credentialProvider: credentialManager,
             kerberosTicketRecovery: effects.kerberosTicketRecovery,
+            kerberosWorker: effects.gss.workerLauncher,
             outcomeHandler: { [weak orchestrator] outcome, host, reason, diagnostics in
                 orchestrator?.reportAuthOutcome(outcome, host: host, reason: reason, diagnostics: diagnostics)
             },

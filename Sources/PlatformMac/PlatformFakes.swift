@@ -1133,6 +1133,31 @@ package final class FakeKerberosTicketRecovery: KerberosTicketRecovering {
     }
 }
 
+/// Each launch has its own scripted exchange and lifetime. No process or
+/// ticket cache is involved, including during fault and rotation tests.
+package struct FakeKerberosWorkerLauncher: KerberosWorkerLaunching {
+    private let make: @Sendable () throws -> any KerberosWorkerChannel
+    package init(_ make: @escaping @Sendable () throws -> any KerberosWorkerChannel) { self.make = make }
+    package func launch() throws -> any KerberosWorkerChannel { try make() }
+}
+
+package struct FakeKerberosWorkerChannel: KerberosWorkerChannel {
+    private let reply: @Sendable (SecretBytes, KerberosWorkerLane) throws -> SecretBytes
+    private let onClose: @Sendable () -> Void
+
+    package init(onClose: @escaping @Sendable () -> Void = {},
+                 reply: @escaping @Sendable (SecretBytes, KerberosWorkerLane) throws -> SecretBytes) {
+        self.reply = reply
+        self.onClose = onClose
+    }
+
+    package func exchange(_ frame: SecretBytes, on lane: KerberosWorkerLane) throws -> SecretBytes {
+        try reply(frame, lane)
+    }
+
+    package func close() { onClose() }
+}
+
 // MARK: - FakeDNSProbe
 
 /// Answers whether a resolver responds on a loopback port without sending a

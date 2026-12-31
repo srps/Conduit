@@ -45,6 +45,12 @@ The kernel owns the [`ProxyAuthenticator` protocol](../Sources/ProxyKernel/Abstr
 
 The provider remembers up to 64 proved hosts. Once full, it cannot track a further host's missing proof. It still refuses an invalid proof. NTLM and **None** have no Kerberos proof to check.
 
+### Kerberos handshake worker
+
+The app and daemon start a [copy of their own executable](../Sources/PlatformMac/KerberosWorker.swift) on the first Kerberos request. Apple Heimdal retains an allocation each time it builds an authenticator (FB26136647). The [worker pool](../Sources/ProxyAuth/KerberosWorkerPool.swift) sends new handshakes to a fresh process after 4,096 starts. The old process exits when the last outstanding handshake finishes. This releases its allocations without interrupting established connections. [Decision 0083](decisions/0083-retire-kerberos-workers.md) records the limits and the installed check still due.
+
+The parent serializes ticket requests across workers and owns the retry policy. Ticket priming for KDC recovery uses a separate one-shot process. Each challenge and final proof goes to the process holding that handshake's context. A lost context fails the handshake. A fresh request can start a replacement worker. Dev hosts use the injected provider and headless tools keep their in-process provider.
+
 ### NegotiateAuthenticator
 
 The composite authenticator tries Kerberos first. It can defer fallback while the kernel retries a transient credential failure. When the failure permits fallback, the authenticator asks for NTLM credentials and keeps the selected strategy for the rest of the handshake. A challenge error or rejected proof does not start a new NTLM handshake.
@@ -64,6 +70,7 @@ The composite authenticator tries Kerberos first. It can defer fallback while th
 ```sh
 export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 xcrun swift run pm-sim kerberos-proxy-identity
+xcrun swift run pm-sim kerberos-worker-rotation
 xcrun swift run pm-sim kerberos-fallback-flood
 xcrun swift run pm-sim ntlm-credential-cache
 xcrun swift run pm-sim auth-none-407

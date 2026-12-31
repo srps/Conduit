@@ -84,11 +84,17 @@ Current gaps: Swift `String` remains unavoidable for one-shot HTTP header values
 
 Planned work: connection audit log with masked fields only; continue shrinking token lifetime at auth boundaries.
 
+### Kerberos handshake worker
+
+The app and daemon isolate the lifetime of Apple's GSS allocations in a [handshake worker](decisions/0083-retire-kerberos-workers.md). The worker accepts only two inherited Unix socket pairs. It checks both peer audit tokens, its live parent's PID, effective user and code signature before sending a ready frame. The parent checks its child's signature before sending a service name or token. Both require the same code directory hash as their own executable. An update that changes the executable during launch can therefore reject a new worker. The dev app rejects worker entry before dispatch.
+
+The boundary carries service hosts, opaque Kerberos tokens, context IDs and typed outcomes. Context keys remain in the worker. Neither passwords nor NT hashes are sent. Frames travel in `SecretBytes` across modules. Intermediate framework and codec copies may remain in process memory. No named listener, file, command argument or diagnostic carries the tokens. A frame over 256 KiB, a bad response or a lost transport retires the channel. The parent never replays a continuation or accepts a supplied proof after losing its context. Only an eligible Kerberos error can authorize fallback.
+
 ### Kerberos KDC Recovery
 
 Apple's published [Heimdal negative-cache implementation](https://github.com/apple-oss-distributions/Heimdal/blob/1635de38a813f6e1dd3f8fd270683187ad4f02be/lib/gssapi/krb5/init_sec_context.c) retains failed service-ticket requests process-wide, without a TTL, until credential-cache/clock notifications. This is a source-backed explanation compatible with #99's restart recovery, not an independently reproduced diagnosis of the corporate incident.
 
-The app/daemon can request the affected ticket in a short-lived copy of the same signed executable. Worker dispatch precedes runtime composition; it accepts one bounded hostname argument, uses the existing SSO ticket cache, discards the token, and emits canonical JSON status codes only. No password/hash/token crosses the process boundary. PlatformMac owns process launch behind `KerberosTicketRecovering`; dev and both host harnesses inject a fake. Headless tools have no worker recovery collaborator.
+The app and daemon can request the affected ticket in a separate, one-shot copy of the same signed executable. Recovery dispatch precedes runtime composition. It accepts one bounded hostname argument, uses the existing SSO ticket cache, discards the token, and emits canonical JSON status codes only. No password, hash or token crosses this recovery channel. PlatformMac owns process launch behind `KerberosTicketRecovering`. Dev and both host harnesses inject a fake. Headless tools have no worker recovery collaborator.
 
 Recovery runs only for an initial-leg confirmed KDC-unreachable failure, once per minute across the factory, and holds the existing process GSS gate through priming and one retry. The worker command has a 3-second deadline, kept short because queued handshakes wait on the gate from cooperative-pool threads, and 512-byte per-stream output ceiling, plus CommandRunner's bounded termination/drain grace. Worker output is validated and never logged. Failure retains existing NTLM/no-password behavior; continuation/integrity/SPN errors are not retried by this policy. Probe causes are retained for at most the probe interval in a fixed-capacity cache so logging does not generate extra TGS requests; retained codes are labeled `krb5_probe=cached` and cannot trigger recovery.
 

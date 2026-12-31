@@ -10,3 +10,8 @@ public enum KerberosTicketRecoveryWorker {
         return 7
     }
 }
+
+public struct KerberosHandshakeWorker {
+    public init() {}
+    public func handle() {}
+}

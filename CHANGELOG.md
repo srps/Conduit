@@ -9,6 +9,9 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 
 ### Proxy and tunnels
 
+- The app and daemon periodically replace the process that makes Kerberos
+  tokens. This releases memory that macOS keeps after each sign-in while
+  established connections stay open (FB26136647).
 - When an upstream proxy dies, a new HTTPS connection moves to another one.
   Before, the retry could ask the dead proxy again and fail while a working
   one was available (#310).

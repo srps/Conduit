@@ -290,6 +290,15 @@ final class AuthCredentialRetryTests: XCTestCase {
         XCTAssertEqual(events.withLockedValue { $0 }.map(\.event), ["auth.handshake_rejected"])
         XCTAssertEqual(events.withLockedValue { $0 }.first?.detail, "host=proxy.example.com scope=token_calls pending=\(limit) limit=\(limit)")
 
+        do {
+            _ = try await retry.challenge(from: auth, headers: [], host: "proxy.example.com", eventSink: sink)
+            XCTFail("Continuation calls must use the same bounded token queue when worker I/O blocks (0083).")
+        } catch {
+            XCTAssertTrue(ConnectionPoolError.isAuthHandshakeLimitExceeded(error))
+        }
+        let proof = await retry.proof(from: auth, headers: [], host: "proxy.example.com", eventSink: sink)
+        XCTAssertEqual(try proof.get(), .notApplicable,
+                       "A saturated ticket queue must still leave capacity to check an outstanding proof (0066, 0083).")
         auth.release()
         let finished = try await held.value
         XCTAssertEqual(finished, limit)

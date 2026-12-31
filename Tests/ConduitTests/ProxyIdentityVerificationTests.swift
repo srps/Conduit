@@ -4,6 +4,7 @@ import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+import PlatformMac
 import XCTest
 @testable import ProxyAuth
 @testable import ProxyKernel
@@ -134,15 +135,21 @@ final class ProxyIdentityVerificationTests: XCTestCase {
     }
 
     private static func provider(
-        upstream: UpstreamProxy, log: RuntimeEventLog, verifyDelay: TimeInterval
+        upstream: UpstreamProxy, log: RuntimeEventLog, verifyDelay: TimeInterval, throughWorker: Bool = false
     ) -> @Sendable (UpstreamProxy) throws -> ProxyAuthenticator {
         var config = ProxyConfig.testFixture()
         config.auth.mode = .systemNegotiated
         config.upstreams = [upstream]
         let frozen = config
+        let make: @Sendable () -> any GSSTokenProvider = { ScriptedGSS(verifyDelay: verifyDelay) }
+        let worker = FakeKerberosWorkerLauncher {
+            let server = KerberosHandshakeWorker(make: make)
+            return FakeKerberosWorkerChannel(reply: server.handle)
+        }
         return credentialBasedAuthenticatorProvider(
-            configProvider: { frozen }, credentialProvider: NoCredentials(), eventSink: { log.append($0) },
-            kerberosTokenProvider: { ScriptedGSS(verifyDelay: verifyDelay) })
+            configProvider: { frozen }, credentialProvider: NoCredentials(),
+            kerberosWorker: throughWorker ? worker : nil, eventSink: { log.append($0) },
+            kerberosTokenProvider: throughWorker ? nil : make)
     }
 
     @RuntimeActor
@@ -163,10 +170,10 @@ final class ProxyIdentityVerificationTests: XCTestCase {
         config.upstreams = [upstream]
         let frozen = config
         let log = RuntimeEventLog()
-        let provider = Self.provider(upstream: upstream, log: log, verifyDelay: verifyDelay)
+        let provider = Self.provider(upstream: upstream, log: log, verifyDelay: verifyDelay, throughWorker: true)
         let pool = ConnectionPool(group: group, logger: DiscardingLogSink(), configProvider: { frozen }, authenticatorProvider: provider)
         addTeardownBlock {
-            await pool.closeAll()
+            pool.closeAll()
             try? await listener.close().get()
         }
         return Fixture(
@@ -197,7 +204,7 @@ private final class ScriptedGSS: GSSTokenProvider {
     func generateToken(host: String, inputToken: Data?) throws -> Data? { Data("client".utf8) }
     func verifyAcceptor(host: String, token: Data) throws {
         Thread.sleep(forTimeInterval: verifyDelay)
-        guard token == Data("good".utf8) else { throw ProxyIdentityRejected(detail: "scripted") }
+        guard token == Data("good".utf8) else { throw ProxyIdentityRejected.malformed }
     }
     func resetContext() {}
 }

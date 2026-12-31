@@ -168,10 +168,14 @@ def main():
             # Worker modes run before preparation, and their own status is the exit.
             check_child("kerberos worker first", run_child(entry, ["--conduit-kerberos-ticket"]), 7,
                         expected_stdout=["worker kerberos"])
+            check_child("handshake worker before app setup", run_child(entry, ["--conduit-kerberos-handshakes"]), 8,
+                        expected_stdout=["worker handshakes"])
             check_child("update helper worker first", run_child(entry, ["--conduit-update-helper-preflight"]), 9,
                         expected_stdout=["worker updater"])
             # A dev request with a worker mode is refused before any worker or preparation.
             check_child("dev worker refusal first", run_child(entry, ["--dev", "--conduit-kerberos-ticket"]), 64,
+                        expected_stdout=[], stderr_contains="worker modes are not available in the dev instance")
+            check_child("dev refusal before handshake worker", run_child(entry, ["--dev", "--conduit-kerberos-handshakes"]), 64,
                         expected_stdout=[], stderr_contains="worker modes are not available in the dev instance")
             # A refused root exits in preparation: nothing is presented.
             check_child("refused root exits before present", run_child(entry, standin="refuse-prepare"), 75,

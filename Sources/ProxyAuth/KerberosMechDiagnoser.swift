@@ -5,7 +5,7 @@ import ProxyKernel
 
 /// What the raw Kerberos mech answered when asked for the same service name
 /// SPNEGO could not get a ticket for.
-package enum KerberosMechStatus: Equatable, Sendable {
+package enum KerberosMechStatus: Equatable, Sendable, Codable {
     /// The mech's own major and minor status. A minor that is a Kerberos
     /// error names the real cause SPNEGO hid behind `BAD_MECH, minor 0`.
     case status(major: OM_uint32, minor: OM_uint32)
@@ -63,6 +63,14 @@ package final class KerberosMechDiagnoser: @unchecked Sendable {
     /// Attach the latest probe within the interval. Independent log gates
     /// can then report its cause without triggering another TGS request.
     package func annotate(_ failure: KerberosAuthError) -> KerberosAuthError {
+        annotate(failure, using: probe)
+    }
+
+    /// Keep the per-host budget in the parent across worker rotations. Only
+    /// a cache miss needs a second exchange with the GSS process.
+    func annotate(
+        _ failure: KerberosAuthError, using probe: (String) throws -> KerberosMechStatus
+    ) rethrows -> KerberosAuthError {
         guard case .serviceTicketUnavailable(let host, let major, let minor, nil) = failure
         else {
             return failure
@@ -79,7 +87,7 @@ package final class KerberosMechDiagnoser: @unchecked Sendable {
             }
             return .serviceTicketUnavailable(host: host, major: major, minor: minor, mech: status)
         }
-        let status = probe(host)
+        let status = try probe(host)
         if entries[host] == nil, entries.count >= capacity,
            let oldest = entries.min(by: { $0.value.probedAt < $1.value.probedAt })?.key {
             entries.removeValue(forKey: oldest)
