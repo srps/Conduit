@@ -1,11 +1,11 @@
 # 0077: DNS keeps answering after Conduit dies
 
 - Date: 2026-12-30
-- Decision: accepted (owner, 2026-12-30, #584)
+- Decision: superseded (owner, 2026-12-30, #584)
 - Implementation: planned
 - Validation: none
 - Supersedes: none
-- Superseded by: none
+- Superseded by: 0082
 
 ## Context
 

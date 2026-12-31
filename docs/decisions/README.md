@@ -100,8 +100,9 @@ Each record carries three statuses, because merged does not mean it works:
 | [0074](0074-one-owner-for-a-shared-resolver-file.md) | A shared resolver file is the intercept's while DNS serves it | accepted | implemented | none |
 | [0075](0075-how-a-request-chooses-its-upstream.md) | How a request chooses its upstream | accepted | partial | none |
 | [0076](0076-a-silent-upstream-that-answers-others.md) | A silent upstream that answers others keeps its place | accepted | planned | none |
-| [0077](0077-dns-keeps-answering-after-a-crash.md) | DNS keeps answering after Conduit dies | accepted | planned | none |
+| [0077](0077-dns-keeps-answering-after-a-crash.md) | DNS keeps answering after Conduit dies | superseded | planned | none |
 | [0078](0078-one-control-protocol.md) | One control protocol, and the daemon saves the NTLM hash | accepted | partial | none |
 | [0079](0079-quit-with-the-daemon.md) | Quit leaves the proxy running, and the menu says so | accepted | planned | none |
 | [0080](0080-stop-and-start-everything.md) | `pmctl stop` stops everything for now, and `start` brings it back | accepted | implemented | none |
 | [0081](0081-the-daemon-keeps-running-what-should-run.md) | The daemon keeps running what should run | accepted | implemented | none |
+| [0082](0082-one-temporary-dns-entry.md) | One temporary DNS entry instead of changed network settings | accepted | planned | none |
