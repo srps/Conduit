@@ -86,6 +86,20 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(fromMacOS.compactMap(\.ipAddress), ["255.255.255.255"], "DNS that did not start leaves the name to macOS")
     }
 
+    func testALookupThatAStopEndsFailsWithoutAReport() async throws {
+        let doh = try await dohProvider(silent: true)
+        let lookup = try await start(doh: doh)
+        let running = Task { try await lookup.addresses(of: Self.proxy, family: AF_INET) }
+        try await Task.sleep(for: .milliseconds(100))
+        lookup.close()
+        lookup.use(nil)
+        do {
+            let found = try await running.value
+            XCTFail("found \(found)")
+        } catch {}
+        XCTAssertFalse(events.withLockedValue { $0 }.contains { $0.event == "dns.proxy_host_lookup_failed" })
+    }
+
     func testAStartThatNeverSettlesFailsALookupAndDoesNotAskMacOS() async throws {
         let lookup = try await start(active: false, limit: .milliseconds(200))
         lookup.expectForwarder()

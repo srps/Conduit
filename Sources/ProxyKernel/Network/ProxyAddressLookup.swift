@@ -55,11 +55,15 @@ package final class ProxyAddressLookup: Sendable {
         let ttl: TimeInterval
     }
 
+    private enum Pause { case starting, closed }
+
     private struct State {
         /// Nil while the lookup is off.
         var forwarder: LocalDNSForwarder?
-        /// Conduit's DNS is about to start, so neither it nor macOS is asked yet.
-        var starting = false
+        /// Set while neither Conduit's DNS nor macOS is asked.
+        var pause: Pause?
+        /// Counts `close` calls, so a lookup that waited through one fails even when it looks again only after the next `use`.
+        var closings: UInt64 = 0
         var context: Context?
         /// Names the context; a lookup started under an older one is not joined and stores nothing.
         var generation: UInt64 = 0
@@ -91,32 +95,44 @@ package final class ProxyAddressLookup: Sendable {
     }
 
     /// Whether macOS may not be asked now.
-    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil || $0.starting } }
+    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil || $0.pause != nil } }
 
-    package var isStarting: Bool { state.withLockedValue { $0.starting } }
+    package var isStarting: Bool { state.withLockedValue { $0.pause == .starting } }
 
     /// Holds every lookup until `use` says who answers. The caller must call `use` on every way out.
     package func expectForwarder() {
         state.withLockedValue { state in
-            if state.forwarder == nil { state.starting = true }
+            if state.forwarder == nil { state.pause = .starting }
         }
     }
 
-    /// Whether this lookup answers rather than macOS, once Conduit's DNS has started or failed to. One that does neither within the
-    /// budget still answers, with a failure, so macOS is never asked by default.
-    package func answers() async throws -> Bool {
-        let deadline = NIODeadline.now() + limit
+    /// The proxy is about to stop: every lookup fails until `use`, those that wait included, so none of them ends up with macOS.
+    package func close() {
+        use(nil)
+        state.withLockedValue { state in
+            state.pause = .closed
+            state.closings &+= 1
+        }
+    }
+
+    /// Whether this lookup answers rather than macOS, once Conduit's DNS has started or failed to. One that does neither by `deadline`
+    /// still answers, with a failure, so macOS is never asked by default.
+    package func answers(by deadline: NIODeadline) async throws -> Bool {
+        let closings = state.withLockedValue { $0.closings }
         while isStarting, NIODeadline.now() < deadline {
             try await Task.sleep(for: .nanoseconds(Self.startingStep.nanoseconds))
         }
-        return isActive
+        return try state.withLockedValue { state in
+            guard state.pause != .closed, state.closings == closings else { throw Failure.forwarderStopped }
+            return state.forwarder != nil || state.pause != nil
+        }
     }
 
     /// Given the forwarder while **Manage system DNS** is on and Conduit runs its DNS, and nil otherwise.
     package func use(_ forwarder: LocalDNSForwarder?) {
         state.withLockedValue { state in
             state.forwarder = forwarder
-            state.starting = false
+            state.pause = nil
             state.context = nil
             state.generation &+= 1
             state.kept = [:]
@@ -127,10 +143,12 @@ package final class ProxyAddressLookup: Sendable {
     /// not the lookup, which others may share.
     package func addresses(of host: String, family: Int32, within budget: TimeAmount = ProxyAddressLookup.budget) async throws -> [String] {
         let key = Key(name: ProxyHostNames.normalize(host), family: family)
+        let closings = state.withLockedValue { $0.closings }
         do {
             return try await shared(key, deadline: .now() + budget)
         } catch let failure as Failure {
-            report(failure, name: key.name)
+            // A lookup the proxy's own Stop ended is no failure to tell of.
+            if state.withLockedValue({ $0.pause != .closed && $0.closings == closings }) { report(failure, name: key.name) }
             throw failure
         }
     }

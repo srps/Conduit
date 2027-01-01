@@ -86,7 +86,9 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 - A lookup of a proxy's name never starts another one through that proxy.
 - A "no such name" from before a VPN connects does not stop the first attempt after the VPN's servers are in use.
 - One fallback gives at most one notification.
-- From a start until Conduit's DNS has started or failed to, no proxy's name is asked of macOS. Every way a start can end also ends the wait.
+- From a start until Conduit's DNS has started or failed to, no proxy's name is asked of macOS. Every way a start can end also ends the wait. When another DNS start is in flight, that one ends it.
+- A Stop of DNS and the proxy fails every lookup until both are down, so none ends up with macOS on the way.
+- Before the first check of the proxies, a start does not go direct because the VPN is off.
 
 Each needs a unit test. The second also needs a `pm-sim` scenario, with a network DNS server that gives a false address for the proxy, and a stand-in at that address that records what it receives. The fourth needs one with DNS over HTTPS and a proxy that has a name. The fifth extends `dns-name-missed-before-vpn-servers`.
 
@@ -108,7 +110,9 @@ The design is disproved if a sign-in reaches an address that an untrusted networ
 | The same address as before | `testTheLongestRuleWinsAndConduitsOwnComesFirstForOneDomain`, `testARuleBehindATunnelIsAskedThroughThatTunnelOnly`, `MachineNameRulesTests` | |
 | No lookup through its own proxy | `testDNSOverHTTPSGoesDirectAndNeverThroughTheLocalProxy` | `dns-proxy-address-over-doh` |
 | No wait after a VPN connects | `testANameThatDoesNotExistIsAskedAgainEachTime`, `testALookupInFlightWhenItIsSwitchedOffGivesNothing` | `dns-name-missed-before-vpn-servers` |
-| Nobody is asked during a start | `testWhileConduitsDNSStartsNobodyIsAskedAndThenTheOneItBecomesIs`, `testAStartThatNeverSettlesFailsALookupAndDoesNotAskMacOS`, `RuntimeHostDNSEntryTests.testAStartAsksMacOSForNoProxyBeforeItsDNSRuns`, `testAProxyStartWithItsDNSCompanionWaitsTheSameWay`, `testADNSThatCannotStartLeavesTheProxiesNamesToMacOS`, `testAProxyThatCannotBindEndsTheWait` | `dns-proxy-address-at-start` |
+| Nobody is asked during a start | `testWhileConduitsDNSStartsNobodyIsAskedAndThenTheOneItBecomesIs`, `testAStartThatNeverSettlesFailsALookupAndDoesNotAskMacOS`, `RuntimeHostDNSEntryTests.testAStartAsksMacOSForNoProxyBeforeItsDNSRuns`, `testAProxyStartWithItsDNSCompanionWaitsTheSameWay`, `testADNSThatCannotStartLeavesTheProxiesNamesToMacOS`, `testAProxyThatCannotBindEndsTheWait`, `testAProxyStartBesideADNSStartInFlightLeavesTheWaitToIt`, `testALookupThatSettlesBeforeTheListenerRunsLosesNothing` | `dns-proxy-address-at-start` |
+| No lookup ends up with macOS during a Stop | `RuntimeHostDNSEntryTests.testAStopWhileDNSStartsFailsWhatWaitsAndAsksMacOSForNothing`, `ProxyAddressLookupTests.testALookupThatAStopEndsFailsWithoutAReport` | |
+| Nothing goes direct before the first check | `RuntimeHostDNSEntryTests.testAStartWithTheVPNOffSendsNothingDirectBeforeItsFirstCheck` | |
 | One notification | `RuntimeHostDNSEntryTests.testAMissingEntryIsToldOnceUntilItWasBack`, `testAStopDuringAGapTellsNothing`, `AppStateHarnessTests.testAMissingDNSEntryPostsOneNotificationOnceItHasLasted` | |
 
 The code settles nine points that the decision leaves open:
@@ -122,6 +126,8 @@ The code settles nine points that the decision leaves open:
 - The PAC file is fetched as soon as its host's IPv4 address is known. An IPv6 address that takes more than 250 ms longer is not used for that fetch.
 - A DNS answer cut off before its first address counts as no answer. Conduit does not ask again over TCP.
 - The PAC preview in Settings still asks macOS. Its script routes nothing.
+
+A second review, of the rule for a start, found seven more. Six are fixed. The seventh stays: a wake or a VPN change during a start can check the proxies twice, which costs one extra request without a sign-in.
 
 An independent review of the first version found ten defects, all fixed with tests where one could be written. The points about the 10 s limit and the cut-off answer come from it.
 

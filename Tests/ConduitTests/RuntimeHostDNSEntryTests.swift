@@ -47,11 +47,13 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         let host: RuntimeHost
         let harness: InteractiveHostHarness
         let locations: FakeNetworkLocationStore
+        /// Events from before the part under test.
+        var earlier = 0
 
         var machine: FakeMachine { harness.machine }
 
         @RuntimeActor var lines: [String] {
-            host.orchestrator.eventLog.events.map { "\($0.event) \($0.detail ?? "")" }
+            host.orchestrator.eventLog.events.dropFirst(earlier).map { "\($0.event) \($0.detail ?? "")" }
         }
 
         @RuntimeActor var entryLines: [String] { lines.filter { $0.hasPrefix("dns.entry_") } }
@@ -280,6 +282,89 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertNotNil(running.host.status().bindings.proxyPort, "the proxy runs")
         XCTAssertNotNil(running.host.snapshot()?.dnsError, "and the DNS error is shown")
         XCTAssertNil(running.machine.dnsEntryStore.ownKey, "the Mac keeps the network's DNS")
+    }
+
+    /// A host stopped with the VPN known to be off, whose next DNS start is held between its two binds.
+    @RuntimeActor private func stoppedWithDNSHeld() async throws -> (Running, RebindGate) {
+        let gate = RebindGate()
+        var running = try await start(rebind: gate, prepare: withPAC())
+        await running.report(.disconnected(reason: .userInitiated), live: [])
+        await running.host.stopRuntime()
+        await running.host.deliveries.drain()
+        running.earlier = running.host.orchestrator.eventLog.events.count
+        await gate.arm()
+        return (running, gate)
+    }
+
+    @RuntimeActor private func waitUntilHeld(_ gate: RebindGate) async throws {
+        for _ in 0..<1_000 where !(await gate.holding) { try await Task.sleep(for: .milliseconds(5)) }
+        let held = await gate.holding
+        XCTAssertTrue(held, "DNS is held while it starts")
+    }
+
+    /// At the office the proxies are in reach with the VPN off, so a request before the first check must not go direct.
+    @RuntimeActor func testAStartWithTheVPNOffSendsNothingDirectBeforeItsFirstCheck() async throws {
+        let (running, gate) = try await stoppedWithDNSHeld()
+        let start = Task { try await running.host.startRuntime() }
+        try await waitUntilHeld(gate)
+        XCTAssertEqual(running.host.orchestrator.snapshot.runtimeStatus.state, .running)
+        XCTAssertEqual(running.host.orchestrator.snapshot.directModeCause, .none)
+        await gate.open()
+        try await start.value
+        try await assertStartWaitedForDNS(running, lookup: "conduit")
+    }
+
+    /// Another Start got to DNS first, so the proxy's own Start ends while DNS is still starting. That does not end the wait.
+    @RuntimeActor func testAProxyStartBesideADNSStartInFlightLeavesTheWaitToIt() async throws {
+        let (running, gate) = try await stoppedWithDNSHeld()
+        let dns = Task { try await running.host.startDNS() }
+        try await waitUntilHeld(gate)
+        let outcome = try await running.host.startProxy(conditionalDNS: true)
+        XCTAssertEqual(outcome.conditionalDNS, .alreadyActive)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isStarting, "macOS is not asked while that DNS starts")
+        XCTAssertNil(running.index("connectivity.startup_resumed"))
+        await gate.open()
+        _ = try await dns.value
+        try await assertStartWaitedForDNS(running, lookup: "conduit")
+    }
+
+    /// `broadcasthost` is in every Mac's hosts file, so an address for it is macOS's answer.
+    @RuntimeActor func testAStopWhileDNSStartsFailsWhatWaitsAndAsksMacOSForNothing() async throws {
+        let (running, gate) = try await stoppedWithDNSHeld()
+        let start = Task { try await running.host.startRuntime() }
+        try await waitUntilHeld(gate)
+        let resolver = AddressFamilyAwareResolver(
+            group: MultiThreadedEventLoopGroup.singleton, proxyAddresses: running.host.orchestrator.proxyAddresses
+        )
+        let waiting = resolver.initiateAQuery(host: "broadcasthost", port: 80)
+        try await Task.sleep(for: .milliseconds(100))
+        let stop = Task { await running.host.stopRuntime() }
+        try await Task.sleep(for: .milliseconds(100))
+        await gate.open()
+        await stop.value
+        _ = try? await start.value // Superseded by the Stop, or done just before it.
+        do {
+            let found = try await waiting.get()
+            XCTFail("macOS answered: \(found)")
+        } catch {}
+        XCTAssertNil(running.index("connectivity.startup_resumed"), "a stopped proxy starts no check")
+        XCTAssertNil(running.index("pac.refreshed"))
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive, "stopped, the lookup is off")
+    }
+
+    /// DNS can settle while the proxy's listener still binds. What the start put off runs all the same.
+    @RuntimeActor func testALookupThatSettlesBeforeTheListenerRunsLosesNothing() async throws {
+        let (running, gate) = try await stoppedWithDNSHeld()
+        await gate.open()
+        let orchestrator = running.host.orchestrator
+        orchestrator.expectProxyAddresses()
+        let start = Task { try await orchestrator.startProxy() }
+        while running.index("connectivity.startup_deferred") == nil { await Task.yield() }
+        orchestrator.setLooksUpProxyAddresses(false)
+        try await start.value
+        try await assertStartWaitedForDNS(running, lookup: "macos")
+        await orchestrator.stopProxy()
     }
 
     @RuntimeActor func testAStartWithoutManageSystemDNSWaitsForNothing() async throws {

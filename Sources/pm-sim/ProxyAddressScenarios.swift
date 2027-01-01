@@ -169,7 +169,8 @@ enum ProxyAddressScenarios {
             check("each start says who looks up the proxies", resumed == ["lookup=conduit", "lookup=conduit", "lookup=macos"])
             let starts = events.map(\.event).filter { ["connectivity.startup_deferred", "connectivity.startup_resumed"].contains($0) }
             check("each start first puts its checks off", starts == Array(repeating: ["connectivity.startup_deferred", "connectivity.startup_resumed"], count: 3).flatMap(\.self))
-            check("no lookup failed", !events.contains { $0.event == "dns.proxy_host_lookup_failed" })
+            let failed = events.filter { $0.event == "dns.proxy_host_lookup_failed" }.compactMap(\.detail)
+            check("no lookup failed\(failed.first.map { ": \($0)" } ?? "")", failed.isEmpty)
         }
     }
 

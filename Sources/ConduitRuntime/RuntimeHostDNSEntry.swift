@@ -40,7 +40,10 @@ extension RuntimeHost {
         dnsServing = serving
         proxyLookupOpening?.cancel()
         proxyLookupOpening = nil
-        if serving == .entry, orchestrator.proxyAddresses.isStarting {
+        if serving == .entry { proxyLookupClosed = false }
+        if proxyLookupClosed {
+            // `endProxyLookupStop` opens it.
+        } else if serving == .entry, orchestrator.proxyAddresses.isStarting {
             openProxyLookupOnceTheNetworkIsRead()
         } else {
             orchestrator.setLooksUpProxyAddresses(serving == .entry)
@@ -57,14 +60,40 @@ extension RuntimeHost {
         let intent = workflow.dnsIntent
         let startsDNS = start.active.contains(.dns) || (start.actions.dns == .conditionalActivation && intent.configured && !intent.fenced)
         guard startsDNS, dnsServing != .entry, platformConfig.manageSystemDNS, heldRuntimeConfig.dnsForwarderEnabled else { return nil }
+        proxyLookupClosed = false
+        orchestrator.setLooksUpProxyAddresses(false)
         proxyLookupStart = (proxyLookupStart.serial &+ 1, networkReadsLanded.withLockedValue { $0 })
         orchestrator.expectProxyAddresses()
         return proxyLookupStart.serial
     }
 
     /// The start is over, however it ended. DNS that does not serve leaves the proxies' names to macOS, as without **Manage system DNS**.
+    /// A DNS operation still in flight, this start's own teardown or another Start that got to DNS first, decides before that.
     func endProxyLookupStart(_ serial: UInt64?) {
-        guard let serial, serial == proxyLookupStart.serial, dnsServing != .entry else { return }
+        guard let serial else { return }
+        Task { [weak self] in
+            while let self, serial == proxyLookupStart.serial, dnsServing != .entry, !lanes.dns.isIdle {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+            }
+            guard let self, serial == proxyLookupStart.serial, dnsServing != .entry, !proxyLookupClosed,
+                  orchestrator.proxyAddresses.isStarting else { return }
+            orchestrator.setLooksUpProxyAddresses(false)
+        }
+    }
+
+    /// Before a Stop of DNS and the proxy, which takes DNS down first. Returns what `endProxyLookupStop` takes.
+    func beginProxyLookupStop() -> UInt64 {
+        proxyLookupStart.serial &+= 1
+        proxyLookupOpening?.cancel()
+        proxyLookupOpening = nil
+        proxyLookupClosed = true
+        orchestrator.closeProxyAddresses()
+        return proxyLookupStart.serial
+    }
+
+    func endProxyLookupStop(_ serial: UInt64) {
+        guard serial == proxyLookupStart.serial, proxyLookupClosed else { return }
+        proxyLookupClosed = false
         orchestrator.setLooksUpProxyAddresses(false)
     }
 

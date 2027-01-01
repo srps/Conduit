@@ -1329,16 +1329,26 @@ package final class ProxyOrchestrator {
     /// start put off meanwhile.
     package func setLooksUpProxyAddresses(_ on: Bool) {
         proxyAddresses.use(on ? dnsForwarder : nil)
-        guard startAwaitsProxyAddresses else { return }
+        finishStartOnceProxyAddressesAreKnown()
+    }
+
+    /// Runs once for a start that put its PAC fetch and its probe off, when the lookup has settled and the listener runs, in either order.
+    private func finishStartOnceProxyAddressesAreKnown() {
+        guard startAwaitsProxyAddresses, !proxyAddresses.isStarting, isProxyLive, snapshot.runtimeStatus.state != .starting else { return }
         startAwaitsProxyAddresses = false
-        guard isProxyLive else { return }
-        emitEvent(.health, "connectivity.startup_resumed", detail: "lookup=\(on ? "conduit" : "macos")")
+        emitEvent(.health, "connectivity.startup_resumed", detail: "lookup=\(proxyAddresses.isActive ? "conduit" : "macos")")
         let lifecycle = lifecycleEpoch
         Task {
             async let pacRefreshed: Void = self.refreshPACRouting(force: true)
             await self.probeAndResumeMonitoring(lifecycle: lifecycle)
             await pacRefreshed
         }
+    }
+
+    /// Before a Stop of DNS and the proxy together: DNS goes first, and until the proxy is down no lookup may end up with macOS.
+    package func closeProxyAddresses() {
+        startAwaitsProxyAddresses = false
+        proxyAddresses.close()
     }
 
     /// Conduit's DNS starts right after the proxy, so no proxy's name is asked of macOS until it has started or failed to (decision 0085).
@@ -1744,6 +1754,7 @@ package final class ProxyOrchestrator {
                 pacRefetchAfterStart = false
                 if !startAwaitsProxyAddresses { await refreshPACRouting(force: true) }
             }
+            finishStartOnceProxyAddressesAreKnown()
         } catch {
             // A superseded start owns nothing: the newer operation that superseded it owns the listeners, and its own teardown or start closes
             // or reuses what this one left. Closing here would close what that owner published.
@@ -3292,7 +3303,10 @@ package final class ProxyOrchestrator {
         if proxyAddresses.isStarting {
             if !startAwaitsProxyAddresses { emitEvent(.health, "connectivity.startup_deferred", detail: "reason=dns_starting") }
             startAwaitsProxyAddresses = true
-            setDirectMode(deriveDirectModeCause(probeSummary: nil))
+            // Not the verdict of a VPN that is off: at the office the proxies are in reach without it, and only the probe can tell.
+            var cause = deriveDirectModeCause(probeSummary: nil)
+            if cause == .vpnDisconnected, !config.enabledUpstreams.isEmpty { cause = .none }
+            setDirectMode(cause)
             refreshUpstreamStatuses()
             return UpstreamProbeSummary(results: [])
         }

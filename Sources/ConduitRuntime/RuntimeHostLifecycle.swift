@@ -746,6 +746,8 @@ extension RuntimeHost {
         // landed is covered by the journal.
         let config = heldRuntimeConfig
         let platform = completedPlatformBaseline
+        let proxyLookup = remaining.isSuperset(of: [.dns, .proxy]) ? beginProxyLookupStop() : nil
+        defer { if let proxyLookup { endProxyLookupStop(proxyLookup) } }
         if remaining.contains(.dns),
            !(await tearDownDNS(under: effect, config: config, platform: platform, terminal: terminal, proxyStops: remaining.contains(.proxy))) {
             remaining.remove(.dns)
