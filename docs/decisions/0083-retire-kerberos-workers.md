@@ -1,7 +1,7 @@
 # 0083: Retire Kerberos workers to reclaim Heimdal allocations
 
 - Date: 2026-12-31
-- Decision: proposed
+- Decision: accepted (owner, 2027-01-01, #600)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
@@ -45,7 +45,9 @@ An accelerated run of 256 workers with 64 calls apiece observed five open parent
 
 On 2027-01-01 an installed build used the login session's SSO credentials on a corporate VPN. Two proxies proved their identity through the worker. At one reading, 181 sign-ins had left 181 allocations of 224 bytes, all in the worker. In about 10 hours of that Mac's logs, mostly from builds without the worker, the slowest of 20,733 successful sign-ins had its token after 4.6 seconds. A lookup that hung or failed is not in that count. A simulator run with synthetic tokens took 13,440 handshakes, 48 at a time, through three rotations at the shipped limit without a failure and with at most two workers alive.
 
-Does not prove: real proxy authentication across rotation, how long a lookup takes when the KDC does not answer, or the combined footprint of an installed app and its workers over a day. Check all three before treating validation as passed.
+The 15-second limit was tested on 2027-01-01 on macOS 27.3.1, with a made-up realm in a container and a KDC on loopback that accepts requests and never answers. One proxy ticket lookup took 133 seconds to fail. Lookups run one at a time, so without a limit every new sign-in waits behind it, also to a proxy whose ticket is cached: in-process, one was still waiting at 75 seconds. Through the worker the lookup ended at 15 seconds, a fresh worker took over, and all 109 sign-ins to the other proxy succeeded in 42 seconds, two of them after a 15-second wait. One sign-in whose proof had been left open from before the lookup failed, as described above. A proof normally follows its token by milliseconds, and no new token is made during the lookup, so few can be open when the limit is reached. With one silent KDC and one that answers, a ticket took 1 second.
+
+Does not prove: real proxy authentication across rotation, or the combined footprint of an installed app and its workers over a day. Check both before treating validation as passed.
 
 ## Open questions
 

@@ -1,7 +1,7 @@
 # 0084: Restore Kerberos key exchange and keep proxy proof checks
 
 - Date: 2026-12-31
-- Decision: proposed
+- Decision: accepted (owner, 2027-01-01, #600)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: 0066
