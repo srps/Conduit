@@ -38,9 +38,11 @@ extension RuntimeHost {
 
     private func setDNSServing(_ serving: DNSServing) {
         dnsServing = serving
+        orchestrator.setLooksUpProxyAddresses(serving == .entry)
         replacedDNSDue = false
         dnsEntryCheck?.cancel()
         dnsEntryCheck = nil
+        watchDNSEntryGap()
     }
 
     /// Asks for a pass in its own delivery, so a caller in a synchronous turn never waits on the helper. `refresh` asks the helper even when
@@ -52,6 +54,7 @@ extension RuntimeHost {
 
     /// The entry came or went in the store. A helper that died took it along, so its return is asked for at once.
     func dnsEntrySeen(_ present: Bool) async {
+        watchDNSEntryGap()
         guard dnsServing == .entry, present != dnsEntry.state.isPublished else { return }
         await runDNSEntry(refresh: true)
     }
@@ -182,11 +185,53 @@ extension RuntimeHost {
         return dnsEntry.heldTunnel != .init(ask.tunnel)
     }
 
+    package nonisolated static let networkAnswersNotice = "The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself."
+
+    /// Whether the network's own DNS answers the Mac although Conduit wants the entry. A VPN's own DNS coming first is not that.
+    private var networkAnswersForTheMac: Bool {
+        guard dnsServing == .entry else { return false }
+        return switch dnsEntry.state {
+        case .withheld(.publishCollision): true // The entry in the store is another program's.
+        case _ where dnsEntryLastSeen.withLockedValue { $0 }: false
+        case .published, .relayOnly, .withheld(.vpnChanged), .withheld(.vpnUnreadable): false
+        case .idle, .withheld, .helperMissing, .helperOutdated, .helperRefused, .failed: true
+        }
+    }
+
+    /// Tells of a gap once it has lasted `dnsEntryGapNotice`, and not again until the entry was back (decision 0085 item 8).
+    func watchDNSEntryGap() {
+        // The helper can put the entry back by itself, so the store counts as well as its last answer. An entry that was there all along is
+        // another program's.
+        let isSeen = dnsEntryLastSeen.withLockedValue { $0 }
+        if !isSeen { dnsEntryGapSawItGone = true }
+        let isBack = dnsEntry.state.isPublished || (isSeen && dnsEntryGapSawItGone && !networkAnswersForTheMac)
+        if dnsServing != .entry || isBack { dnsEntryGapTold = false }
+        guard networkAnswersForTheMac, quit == nil else { return endDNSEntryGapCheck() }
+        guard !dnsEntryGapTold, dnsEntryGapCheck == nil else { return }
+        dnsEntryGapCheck = Task { [weak self, dnsEntryGapNotice] in
+            do { try await Task.sleep(for: dnsEntryGapNotice) } catch { return } // The entry came back, or is no longer wanted.
+            guard let self, !Task.isCancelled else { return }
+            dnsEntryGapCheck = nil
+            dnsEntryGapTold = true
+            dnsEntryGapSawItGone = !dnsEntryLastSeen.withLockedValue { $0 }
+            recordLifecycle(
+                RuntimeEvent(kind: .health, event: "dns.entry_missing", detail: "after_seconds=\(dnsEntryGapNotice.components.seconds)"),
+                level: .warning
+            )
+        }
+    }
+
+    /// A Stop or a Quit says nothing, however long it waits for work in flight before it reaches DNS.
+    func endDNSEntryGapCheck() {
+        dnsEntryGapCheck?.cancel()
+        dnsEntryGapCheck = nil
+    }
+
     /// The DNS error a running forwarder shows while macOS does not ask Conduit first, or nil. A full-tunnel VPN whose own DNS stays first
     /// is no error.
     var systemDNSError: String? {
         guard dnsServing == .entry else { return nil }
-        return switch dnsEntry.state {
+        let reason: String? = switch dnsEntry.state {
         case .idle, .relayOnly, .published(first: true): nil
         case .withheld(.vpnChanged), .withheld(.vpnUnreadable): nil
         case .published(first: false): "System DNS not applied: macOS asks another DNS server before Conduit."
@@ -200,5 +245,7 @@ extension RuntimeHost {
         case .helperRefused: "System DNS not applied: the helper refuses this build. Reinstall it in Settings."
         case .failed: "System DNS not applied"
         }
+        guard let reason, networkAnswersForTheMac else { return reason }
+        return reason + (reason.hasSuffix(".") ? " " : ". ") + Self.networkAnswersNotice
     }
 }

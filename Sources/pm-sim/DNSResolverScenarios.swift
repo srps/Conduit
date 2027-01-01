@@ -597,6 +597,7 @@ final class FakeAnsweringDoHProvider: @unchecked Sendable {
     private let ip: String
     private let requests = NIOLockedValueBox<[String]>([])
     private let holding = NIOLockedValueBox(false)
+    private let delay: TimeAmount
     private var channel: Channel?
 
     var port: Int { channel?.localAddress?.port ?? 0 }
@@ -614,19 +615,22 @@ final class FakeAnsweringDoHProvider: @unchecked Sendable {
         requests.withLockedValue { $0.filter { $0.contains(label) }.count }
     }
 
-    init(group: EventLoopGroup, ip: String) {
+    /// Each answer leaves `delay` after its request.
+    init(group: EventLoopGroup, ip: String, delay: TimeAmount = .zero) {
         self.group = group
         self.ip = ip
+        self.delay = delay
     }
 
     func start() async throws {
         let ip = ip
         let requests = requests
         let holding = holding
+        let delay = delay
         channel = try await ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandler(DNSJSONAnswerHandler(ip: ip, requests: requests, holding: holding))
+                channel.pipeline.addHandler(DNSJSONAnswerHandler(ip: ip, requests: requests, holding: holding, delay: delay))
             }
             .bind(host: "127.0.0.1", port: 0)
             .get()
@@ -645,9 +649,11 @@ private final class DNSJSONAnswerHandler: ChannelInboundHandler, @unchecked Send
     private let ip: String
     private let requests: NIOLockedValueBox<[String]>
     private let holding: NIOLockedValueBox<Bool>
+    private let delay: TimeAmount
     private var responded = false
 
-    init(ip: String, requests: NIOLockedValueBox<[String]>, holding: NIOLockedValueBox<Bool>) {
+    init(ip: String, requests: NIOLockedValueBox<[String]>, holding: NIOLockedValueBox<Bool>, delay: TimeAmount) {
+        self.delay = delay
         self.ip = ip
         self.requests = requests
         self.holding = holding
@@ -667,8 +673,8 @@ private final class DNSJSONAnswerHandler: ChannelInboundHandler, @unchecked Send
         let channel = context.channel
         var buffer = channel.allocator.buffer(capacity: response.utf8.count)
         buffer.writeString(response)
-        context.writeAndFlush(wrapOutboundOut(buffer)).whenComplete { _ in
-            channel.close(promise: nil)
+        context.eventLoop.scheduleTask(in: delay) { [buffer] in
+            channel.writeAndFlush(buffer).whenComplete { _ in channel.close(promise: nil) }
         }
     }
 }

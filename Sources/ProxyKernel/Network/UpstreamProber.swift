@@ -36,8 +36,12 @@ package final class UpstreamProber: @unchecked Sendable {
     private let group: EventLoopGroup
     private let logger: any LogSink
     private let timeoutSeconds: TimeInterval
+    private let proxyAddresses: ProxyAddressLookup?
 
-    package init(group: EventLoopGroup, logger: any LogSink, timeoutSeconds: TimeInterval = 3) {
+    package init(
+        group: EventLoopGroup, logger: any LogSink, timeoutSeconds: TimeInterval = 3, proxyAddresses: ProxyAddressLookup? = nil
+    ) {
+        self.proxyAddresses = proxyAddresses
         self.group = group
         self.logger = logger
         self.timeoutSeconds = timeoutSeconds
@@ -76,7 +80,7 @@ package final class UpstreamProber: @unchecked Sendable {
         let channel: Channel
         do {
             channel = try await ClientBootstrap(group: group)
-                .resolver(AddressFamilyAwareResolver(group: group))
+                .resolver(AddressFamilyAwareResolver(group: group, proxyAddresses: proxyAddresses))
                 .connectTimeout(.milliseconds(Int64(timeoutSeconds * 1_000)))
                 .channelInitializer { channel in
                     channel.pipeline.addHandler(

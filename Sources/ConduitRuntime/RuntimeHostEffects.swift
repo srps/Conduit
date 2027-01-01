@@ -114,6 +114,8 @@ package struct RuntimeHostEffects: Sendable {
     /// The pinned HTTPS probe of a trusted-network entry (decision 0058 item 9). Production makes a direct TLS
     /// connection (`SystemTrustedNetworkProbe`); a test or simulator scripts outcomes with `FakeTrustedNetworkProbe`.
     package let trustProbe: any TrustedNetworkProbing
+    /// The Mac's own name rules, which Conduit's lookup of its proxies' names follows (decision 0085).
+    package let systemNames: any SystemNameRules
     /// Cisco Secure Client's VPN profiles, for their trusted networks (decision 0058 item 10). Production reads
     /// `/opt/cisco` (`SystemCiscoProfileDirectory`); a test or simulator passes `FakeCiscoProfileDirectory`.
     package let ciscoProfiles: any CiscoProfileDirectoryReading
@@ -150,6 +152,7 @@ package struct RuntimeHostEffects: Sendable {
         pushedResolvers: any PushedResolverObserving,
         managedPreferences: any ManagedPreferencesReading,
         trustProbe: any TrustedNetworkProbing,
+        systemNames: any SystemNameRules,
         ciscoProfiles: any CiscoProfileDirectoryReading,
         wake: any SystemWakeObserving,
         homeDirectory: URL,
@@ -174,6 +177,7 @@ package struct RuntimeHostEffects: Sendable {
         self.pushedResolvers = pushedResolvers
         self.managedPreferences = managedPreferences
         self.trustProbe = trustProbe
+        self.systemNames = systemNames
         self.ciscoProfiles = ciscoProfiles
         self.wake = wake
         self.homeDirectory = homeDirectory

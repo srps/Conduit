@@ -44,6 +44,7 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
     /// The runtime's outbound socket registry; every pool this listener
     /// builds tracks its sockets there (#156).
     private let sockets: OutboundSocketRegistry
+    private let proxyAddresses: ProxyAddressLookup?
     private let socksHandshakeTimeout: TimeAmount
     /// Count of accept sockets this server has successfully bound. Lets callers
     /// (and tests) distinguish "the listener was preserved" from "the listener
@@ -186,10 +187,12 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
         bindRetryLimit: Int = 10,
         socksHandshakeTimeout: TimeAmount = .seconds(10),
         portHolderProbe: (any ListenerPortHolderProbing)? = nil,
-        sockets: OutboundSocketRegistry = .standalone()
+        sockets: OutboundSocketRegistry = .standalone(),
+        proxyAddresses: ProxyAddressLookup? = nil
     ) {
         precondition(socksHandshakeTimeout.nanoseconds > 0)
         self.sockets = sockets
+        self.proxyAddresses = proxyAddresses
         self.socksHandshakeTimeout = socksHandshakeTimeout
         self.bindRetryLimit = max(1, bindRetryLimit)
         self.portHolderProbe = portHolderProbe
@@ -264,7 +267,8 @@ package final class LocalProxyServer: @unchecked Sendable, RecoverableProxyServi
             authenticatorProvider: authenticatorProvider,
             authHandshakeLimiter: authHandshakeLimiter,
             eventSink: eventSink,
-            sockets: sockets
+            sockets: sockets,
+            proxyAddresses: proxyAddresses
         )
         let coordinator = CONNECTCoordinator(
             pool: pool,

@@ -52,6 +52,15 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - After a VPN connects, Conduit no longer stays in direct mode because macOS
   remembers that your proxies' names do not exist. macOS now keeps a "no such
   name" answer from public DNS for about a minute, not for hours.
+- With **Manage system DNS** on, Conduit looks up its proxies' addresses
+  itself instead of asking macOS. An untrusted network can no longer give a
+  false address for a proxy while macOS uses the network's DNS. Proxies can
+  also be reached as soon as a VPN's DNS servers are in use, not a minute
+  later. If only another tool's DNS rule finds a proxy, and that rule's
+  server is on a network you have not trusted, trust the network in
+  **Settings > DNS** or add a split-DNS entry.
+- If macOS has used the network's DNS for 10 seconds although
+  **Manage system DNS** is on, Conduit tells you once.
 - Programs that send their lookups through one chosen network interface now
   use that network's DNS servers instead of Conduit.
 - Pending DNS lookups wait for the applicable trust decision, cancellation

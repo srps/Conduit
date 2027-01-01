@@ -164,6 +164,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
         queuedEvaluationLimit: Int = 64,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
         proxyHosts: PACProxyHosts? = nil,
+        proxyAddresses: ProxyAddressLookup? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.now = now
@@ -180,7 +181,7 @@ package final class PACRoutingEngine: @unchecked Sendable {
         self.refreshInterval = refreshInterval
         self.evalTimeoutSeconds = evalTimeoutSeconds
         self.pacLoader = pacLoader ?? { url in
-            try await resolver.fetchPAC(from: url)
+            try await resolver.fetchPAC(from: url, proxyAddresses: proxyAddresses)
         }
     }
 

@@ -19,7 +19,7 @@ final class CFPACEvaluatorTests: XCTestCase {
     func testFetchPACUsesInsecureFetcherForHTTPURLs() async throws {
         let expected = "function FindProxyForURL(url, host) { return \"DIRECT\"; }"
         let evaluator = CFPACEvaluator(
-            insecureFetcher: { url in
+            insecureFetcher: { url, _ in
                 XCTAssertEqual(url.absoluteString, "http://example.test/proxy.pac")
                 return expected
             }

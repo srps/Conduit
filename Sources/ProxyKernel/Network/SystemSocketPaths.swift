@@ -66,6 +66,12 @@ package struct SystemSocketPaths: SocketPathChecking {
         return withUnsafeBytes(of: v6.address.sin6_addr) { $0[0] == 0xFE && $0[1] & 0xC0 == 0x80 }
     }
 
+    /// The interface the kernel would send to `address` through now; nil without a route.
+    package static func interface(toward address: String) -> String? {
+        guard let peer = try? SocketAddress(ipAddress: address, port: 53), case .source(let source) = route(to: peer) else { return nil }
+        return (try? interfacesByAddress())?[source]
+    }
+
     private enum Route {
         case source(String)
         case none

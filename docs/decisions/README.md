@@ -108,3 +108,4 @@ Each record carries three statuses, because merged does not mean it works:
 | [0082](0082-one-temporary-dns-entry.md) | One temporary DNS entry instead of changed network settings | accepted | implemented | none |
 | [0083](0083-retire-kerberos-workers.md) | Retire Kerberos workers to reclaim Heimdal allocations | accepted | implemented | pending |
 | [0084](0084-restore-kerberos-key-exchange.md) | Restore Kerberos key exchange and keep proxy proof checks | accepted | implemented | pending |
+| [0085](0085-look-up-the-proxies-addresses-in-conduit.md) | Conduit looks up its proxies' addresses itself | accepted | implemented | pending |

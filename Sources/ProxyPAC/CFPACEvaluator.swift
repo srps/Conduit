@@ -305,7 +305,7 @@ private func rawEndpoint(from dict: CFDictionary) -> String? {
 /// CFNetwork-backed `PacEvaluator`.
 package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     private let session: URLSession
-    private let insecureFetcher: @Sendable (URL) async throws -> String
+    private let insecureFetcher: @Sendable (URL, ProxyAddressLookup?) async throws -> String
     private let downloadWillResume: (@Sendable (URLSession) throws -> Void)?
 
     /// The app and ConduitDaemon inject `CurlPACFetcher` for plaintext PAC
@@ -318,7 +318,7 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     /// session the fetch really uses, before they let a proxy answer 407.
     package init(
         session: URLSession = CFPACEvaluator.directSession,
-        insecureFetcher: (@Sendable (URL) async throws -> String)? = nil,
+        insecureFetcher: (@Sendable (URL, ProxyAddressLookup?) async throws -> String)? = nil,
         downloadWillResume: (@Sendable (URLSession) throws -> Void)? = nil
     ) {
         self.session = session
@@ -340,7 +340,7 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     }()
 
     @Sendable
-    private static func defaultInsecureFetcher(_ url: URL) async throws -> String {
+    private static func defaultInsecureFetcher(_ url: URL, _: ProxyAddressLookup?) async throws -> String {
         throw PACResolverError.fetchFailed(
             "Plaintext PAC URL \(redactedURL(url)) requires an explicit " +
             "`insecureFetcher`, which this program does not supply. Use an https PAC URL."
@@ -348,6 +348,10 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
     }
 
     package func fetchPAC(from urlString: String) async throws -> String {
+        try await fetchPAC(from: urlString, proxyAddresses: nil)
+    }
+
+    package func fetchPAC(from urlString: String, proxyAddresses: ProxyAddressLookup?) async throws -> String {
         try Task.checkCancellation()
         guard let url = URL(string: urlString) else {
             throw PACResolverError.invalidURL
@@ -365,7 +369,7 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
             }
         }
         if url.scheme?.lowercased() == "http" {
-            return try await fetchInsecure(url)
+            return try await fetchInsecure(url, proxyAddresses)
         }
 
         guard url.scheme?.lowercased() == "https" else {
@@ -376,7 +380,7 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
             return try await fetchHTTPS(url)
         } catch {
             if Self.isATSError(error) {
-                return try await fetchInsecure(url)
+                return try await fetchInsecure(url, proxyAddresses)
             }
             throw error
         }
@@ -397,10 +401,10 @@ package final class CFPACEvaluator: PacEvaluator, @unchecked Sendable {
         }
     }
 
-    private func fetchInsecure(_ url: URL) async throws -> String {
+    private func fetchInsecure(_ url: URL, _ proxyAddresses: ProxyAddressLookup?) async throws -> String {
         // Injected transports must bound their own reads (the app's curl
         // transport does); also enforce the contract on their returned script.
-        let script = try await insecureFetcher(url)
+        let script = try await insecureFetcher(url, proxyAddresses)
         try Task.checkCancellation()
         guard script.utf8.count <= PACFetchLimits.maxScriptBytes else { throw Self.sizeLimitError }
         return script

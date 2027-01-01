@@ -56,6 +56,9 @@ package protocol PacEvaluator: Sendable {
     /// throw on overflow rather than returning a truncated script.
     func fetchPAC(from urlString: String) async throws -> String
 
+    /// As above. A plaintext URL's host is reached at the address `proxyAddresses` gives, while that is active (decision 0085).
+    func fetchPAC(from urlString: String, proxyAddresses: ProxyAddressLookup?) async throws -> String
+
     /// Parse a PAC script into an evaluator. Synchronous; may take tens of
     /// milliseconds on large scripts — `PACRoutingEngine` dispatches onto
     /// a dedicated serial queue and gates on a timeout semaphore.
@@ -76,5 +79,11 @@ extension PacEvaluator {
     /// duplicating the pair-call.
     package func resolveProxyChain(for url: URL, pacScript: String) throws -> [String] {
         try makeEvaluator(pacScript: pacScript).resolveProxyChain(for: url)
+    }
+}
+
+extension PacEvaluator {
+    package func fetchPAC(from urlString: String, proxyAddresses _: ProxyAddressLookup?) async throws -> String {
+        try await fetchPAC(from: urlString)
     }
 }

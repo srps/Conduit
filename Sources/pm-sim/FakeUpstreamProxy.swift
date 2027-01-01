@@ -56,6 +56,9 @@ final class FakeUpstreamProxy: @unchecked Sendable {
     /// Request heads read, whether answered with a 407, a tunnel or a refusal.
     private let requestHeadCountBox = NIOLockedValueBox(0)
     var requestHeadCount: Int { requestHeadCountBox.withLockedValue { $0 } }
+    /// The first 64 requests as they arrived, with what followed the head in the same read.
+    private let requestsBox = NIOLockedValueBox<[String]>([])
+    var requests: [String] { requestsBox.withLockedValue { $0 } }
     /// Request heads that carried `Proxy-Authorization`.
     private let credentialedHeadCountBox = NIOLockedValueBox(0)
     var credentialedHeadCount: Int { credentialedHeadCountBox.withLockedValue { $0 } }
@@ -123,6 +126,7 @@ final class FakeUpstreamProxy: @unchecked Sendable {
                 let connectAttemptCountBox = self?.connectAttemptCountBox
                 let requestHeadCountBox = self?.requestHeadCountBox
                 let credentialedHeadCountBox = self?.credentialedHeadCountBox
+                let requestsBox = self?.requestsBox
                 let floodMetricsBox = self?.floodMetricsBox
                 return channel.pipeline.addHandler(
                     FakeUpstreamSession(
@@ -134,7 +138,8 @@ final class FakeUpstreamProxy: @unchecked Sendable {
                         challenge: challenge,
                         onConnect: { connectCountBox?.withLockedValue { $0 += 1 } },
                         onConnectAttempt: { connectAttemptCountBox?.withLockedValue { $0 += 1 } },
-                        onRequestHead: { credentialed in
+                        onRequestHead: { request, credentialed in
+                            requestsBox?.withLockedValue { if $0.count < 64 { $0.append(request) } }
                             requestHeadCountBox?.withLockedValue { $0 += 1 }
                             if credentialed { credentialedHeadCountBox?.withLockedValue { $0 += 1 } }
                         },
@@ -186,7 +191,7 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
     private let challenge: String
     private let onConnect: @Sendable () -> Void
     private let onConnectAttempt: @Sendable () -> Void
-    private let onRequestHead: @Sendable (_ credentialed: Bool) -> Void
+    private let onRequestHead: @Sendable (_ request: String, _ credentialed: Bool) -> Void
     private let floodMetricsBox: NIOLockedValueBox<FloodRelayMetrics>?
     private let originRelaySetupDelayMilliseconds: Int
     private let connectRefusal: @Sendable () -> Int?
@@ -204,7 +209,7 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
         challenge: String = "Negotiate",
         onConnect: @escaping @Sendable () -> Void = {},
         onConnectAttempt: @escaping @Sendable () -> Void = {},
-        onRequestHead: @escaping @Sendable (_ credentialed: Bool) -> Void = { _ in },
+        onRequestHead: @escaping @Sendable (_ request: String, _ credentialed: Bool) -> Void = { _, _ in },
         floodMetricsBox: NIOLockedValueBox<FloodRelayMetrics>? = nil,
         originRelaySetupDelayMilliseconds: Int,
         connectRefusal: @escaping @Sendable () -> Int? = { nil },
@@ -239,7 +244,7 @@ private final class FakeUpstreamSession: ChannelInboundHandler, @unchecked Senda
             return
         }
 
-        onRequestHead(str.lowercased().contains("\r\nproxy-authorization:"))
+        onRequestHead(str, str.lowercased().contains("\r\nproxy-authorization:"))
         let requestLine = str.split(separator: "\r\n").first.map(String.init) ?? ""
         let method = requestLine.split(separator: " ").first.map(String.init) ?? ""
         accumulated.clear()

@@ -2972,3 +2972,30 @@ package final class FakeSetupStateStore: SetupStateStoring, @unchecked Sendable 
         }
     }
 }
+
+/// The Mac's name rules as a test sets them. A server without a path of its own is unreachable.
+package final class FakeSystemNameRules: SystemNameRules, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _reading = SystemNameReading.empty
+    private var _hosts: [String: [String]] = [:]
+    private var _paths: [String: DNSServerPath] = [:]
+
+    package init() {}
+
+    package func set(rules: [SystemNameRule]) { lock.withLock { _reading.rules = rules } }
+    package func set(tunnelSearchDomains: [String]) { lock.withLock { _reading.tunnelSearchDomains = tunnelSearchDomains } }
+
+    package func set(hosts: [String: [String]]) {
+        lock.withLock {
+            _hosts = hosts
+            _reading.hostsVersion = hosts.description
+        }
+    }
+
+    /// Keyed by `address`, for every port.
+    package func set(paths: [String: DNSServerPath]) { lock.withLock { _paths = paths } }
+
+    package func read() -> SystemNameReading { lock.withLock { _reading } }
+    package func hostsAddresses(for name: String) -> [String]? { lock.withLock { _hosts[name] } }
+    package func path(to server: String, interface _: String?) -> DNSServerPath { lock.withLock { _paths[server] ?? .unreachable } }
+}
