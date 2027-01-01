@@ -1430,6 +1430,7 @@ final class AppState: ObservableObject {
                 continue
             }
             if event.event == "dns.entry_missing" {
+                guard !quitFence else { continue }
                 notificationManager.post(title: "Conduit's DNS Is Not in Use", body: RuntimeHost.networkAnswersNotice)
                 continue
             }

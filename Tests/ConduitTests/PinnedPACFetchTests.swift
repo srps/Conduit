@@ -44,6 +44,22 @@ final class PinnedPACFetchTests: XCTestCase {
         await assertFails(try url("http://pac.corp.example:\(port)/loop"), lookup, "redirects more than")
     }
 
+    func testAServerReachableOverIPv6OnlyIsReachedWhenItsNameHasBothFamilies() async throws {
+        let (lookup, port) = try await start(host: "::1")
+        system.set(hosts: ["pac.corp.example": ["127.0.0.1", "::1"]])
+        let script = try await CurlPACFetcher.fetch(try url("http://pac.corp.example:\(port)/proxy.pac"), lookup)
+        XCTAssertEqual(script, Self.script)
+    }
+
+    func testTheSizeLimitIsTheDocumentsOwn() async throws {
+        let largest = String(repeating: "x", count: CurlPACFetcher.maxOutputBytes)
+        let (lookup, port) = try await start(script: largest)
+        system.set(hosts: ["pac.corp.example": ["127.0.0.1"]])
+        let script = try await CurlPACFetcher.fetch(try url("http://pac.corp.example:\(port)/proxy.pac"), lookup)
+        XCTAssertEqual(script.utf8.count, largest.utf8.count)
+        await assertFails(try url("http://pac.corp.example:\(port)/longer"), lookup, "\(CurlPACFetcher.maxOutputBytes)-byte limit")
+    }
+
     private func url(_ text: String) throws -> URL { try XCTUnwrap(URL(string: text)) }
 
     private func assertFails(_ url: URL, _ lookup: ProxyAddressLookup, _ words: String, file: StaticString = #filePath, line: UInt = #line) async {
@@ -55,10 +71,10 @@ final class PinnedPACFetchTests: XCTestCase {
         }
     }
 
-    private func start() async throws -> (ProxyAddressLookup, Int) {
+    private func start(host: String = "127.0.0.1", script: String = PinnedPACFetchTests.script) async throws -> (ProxyAddressLookup, Int) {
         let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .childChannelInitializer { $0.pipeline.addHandler(PACServer(script: Self.script)) }
-            .bind(host: "127.0.0.1", port: 0).get()
+            .childChannelInitializer { $0.pipeline.addHandler(PACServer(script: script)) }
+            .bind(host: host, port: 0).get()
         self.server = server
         var config = ProxyConfig.testFixture()
         config.dohProviders = ["http://127.0.0.1:9/dns-query"]
@@ -87,6 +103,7 @@ final class PinnedPACFetchTests: XCTestCase {
             let port = context.channel.localAddress?.port ?? 0
             let target = head.hasPrefix("GET /moved ") ? "http://files.corp.example:\(port)/proxy.pac"
                 : head.hasPrefix("GET /loop ") ? "http://pac.corp.example:\(port)/loop" : nil
+            let script = head.hasPrefix("GET /longer ") ? script + "x" : script
             let reply = target.map { "HTTP/1.1 302 Found\r\nLocation: \($0)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
                 ?? "HTTP/1.1 200 OK\r\nContent-Length: \(script.utf8.count)\r\nConnection: close\r\n\r\n\(script)"
             let channel = context.channel

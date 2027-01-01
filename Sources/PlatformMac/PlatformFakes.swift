@@ -2983,6 +2983,7 @@ package final class FakeSystemNameRules: SystemNameRules, @unchecked Sendable {
     package init() {}
 
     package func set(rules: [SystemNameRule]) { lock.withLock { _reading.rules = rules } }
+    package func set(tunnelSearchDomains: [String]) { lock.withLock { _reading.tunnelSearchDomains = tunnelSearchDomains } }
 
     package func set(hosts: [String: [String]]) {
         lock.withLock {

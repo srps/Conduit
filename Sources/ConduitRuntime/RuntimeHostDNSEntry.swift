@@ -54,6 +54,7 @@ extension RuntimeHost {
 
     /// The entry came or went in the store. A helper that died took it along, so its return is asked for at once.
     func dnsEntrySeen(_ present: Bool) async {
+        watchDNSEntryGap()
         guard dnsServing == .entry, present != dnsEntry.state.isPublished else { return }
         await runDNSEntry(refresh: true)
     }
@@ -190,6 +191,8 @@ extension RuntimeHost {
     private var networkAnswersForTheMac: Bool {
         guard dnsServing == .entry else { return false }
         return switch dnsEntry.state {
+        case .withheld(.publishCollision): true // The entry in the store is another program's.
+        case _ where dnsEntryLastSeen.withLockedValue { $0 }: false
         case .published, .relayOnly, .withheld(.vpnChanged), .withheld(.vpnUnreadable): false
         case .idle, .withheld, .helperMissing, .helperOutdated, .helperRefused, .failed: true
         }
@@ -198,11 +201,7 @@ extension RuntimeHost {
     /// Tells of a gap once it has lasted `dnsEntryGapNotice`, and not again until the entry was back (decision 0085 item 8).
     func watchDNSEntryGap() {
         if dnsServing != .entry || dnsEntry.state.isPublished { dnsEntryGapTold = false }
-        guard networkAnswersForTheMac else {
-            dnsEntryGapCheck?.cancel()
-            dnsEntryGapCheck = nil
-            return
-        }
+        guard networkAnswersForTheMac, quit == nil else { return endDNSEntryGapCheck() }
         guard !dnsEntryGapTold, dnsEntryGapCheck == nil else { return }
         dnsEntryGapCheck = Task { [weak self, dnsEntryGapNotice] in
             do { try await Task.sleep(for: dnsEntryGapNotice) } catch { return } // The entry came back, or is no longer wanted.
@@ -214,6 +213,12 @@ extension RuntimeHost {
                 level: .warning
             )
         }
+    }
+
+    /// A Stop or a Quit says nothing, however long it waits for work in flight before it reaches DNS.
+    func endDNSEntryGapCheck() {
+        dnsEntryGapCheck?.cancel()
+        dnsEntryGapCheck = nil
     }
 
     /// The DNS error a running forwarder shows while macOS does not ask Conduit first, or nil. A full-tunnel VPN whose own DNS stays first

@@ -731,6 +731,7 @@ extension RuntimeHost {
     @discardableResult
     func tearDown(_ modules: Set<ControlModule>, under effect: RuntimeLifecycleEffect, terminal: Bool) async -> Set<ControlModule> {
         guard !modules.isEmpty else { return [] }
+        if modules.contains(.dns) { endDNSEntryGapCheck() }
         await reconciler.quiesceEffects()
         func goesOn(_ module: ControlModule) -> Bool { terminal || holdsLane(effect, module) }
         // A newer start or stop may have begun during that wait. It owns its modules' observers and state now.
@@ -1044,6 +1045,7 @@ extension RuntimeHost {
         workflow.admitStop(terminal: true)
         stopWakeObserver()
         stopHostChecks()
+        endDNSEntryGapCheck()
         // In the latch's own turn, so no client sees the latch without the window.
         let flush = deadline.map { RuntimeQuitFlush(until: $0, admitting: parts, workflow: workflow) }
         quitFlush = flush

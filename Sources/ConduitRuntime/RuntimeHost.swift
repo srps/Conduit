@@ -337,7 +337,7 @@ package final class RuntimeHost {
     var dnsEntryRefresh = false
     /// The entry's comings and goings in the store: one hop to the owner at a time.
     private let dnsEntrySightings = CoalescedObserverDelivery()
-    private let dnsEntryLastSeen = NIOLockedValueBox(false)
+    let dnsEntryLastSeen = NIOLockedValueBox(false)
     /// A failed entry-file write or removal, retried once the helper is
     /// seen available (#165).
     var splitDNSRepair = SplitDNSEntryFileRepair()

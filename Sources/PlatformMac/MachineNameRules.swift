@@ -12,6 +12,7 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
 
     /// As many name servers as `resolver(5)` takes from one file.
     private static let fileServerLimit = 3
+    private static let maximumResolverFiles = 256
     private static let maximumResolverFileBytes = 64 * 1024
     private static let maximumHostsBytes = 16 * 1024 * 1024
     private static let keptHostsNames = 64
@@ -43,13 +44,18 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
     package func read() -> SystemNameReading {
         var unreadable: [String] = []
         var found = resolverFiles(&unreadable)
+        var searchDomains: [String] = []
         if let store = readStore([PushedResolverReading.dnsKeyPattern, PushedResolverReading.ipv4KeyPattern, PushedResolverReading.ipv6KeyPattern]) {
             found += Self.serviceRules(store)
+            searchDomains = Self.tunnelSearchDomains(store)
         } else {
             unreadable.append("network_services")
         }
         let ordered = found.enumerated().sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }
-        return SystemNameReading(rules: ordered.map(\.element.rule), hostsVersion: hostsVersion(&unreadable), unreadable: unreadable)
+        return SystemNameReading(
+            rules: ordered.map(\.element.rule), tunnelSearchDomains: searchDomains,
+            hostsVersion: hostsVersion(&unreadable), unreadable: unreadable
+        )
     }
 
     package func path(to server: String, interface: String?) -> DNSServerPath {
@@ -64,7 +70,7 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
     // MARK: - Rules
 
     private func resolverFiles(_ unreadable: inout [String]) -> [(rule: SystemNameRule, order: Int)] {
-        let names: [String]
+        var names: [String]
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: resolverDirectory).filter { !$0.hasPrefix(".") }.sorted()
         } catch CocoaError.fileReadNoSuchFile {
@@ -73,11 +79,15 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
             unreadable.append("resolver_files")
             return []
         }
+        if names.count > Self.maximumResolverFiles {
+            unreadable.append("resolver_files")
+            names = Array(names.prefix(Self.maximumResolverFiles))
+        }
         let known = state.withLockedValue { $0.files }
         var files: [String: (version: String, rule: SystemNameRule?, order: Int)] = [:]
         for name in names {
             let path = resolverDirectory + "/" + name
-            guard let version = Self.version(of: path) else { continue } // Removed since the listing.
+            guard let version = Self.version(of: path) else { continue } // Removed since the listing, or no regular file.
             if let kept = known[name], kept.version == version {
                 files[name] = kept
             } else if let text = Self.contents(of: path, atMost: Self.maximumResolverFileBytes) {
@@ -133,9 +143,7 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
             let servers = (dns["ServerAddresses"] as? [String] ?? []).filter(IPAddressSyntax.isLiteral)
                 .prefix(PushedResolverReading.networkServerLimit)
             guard !servers.isEmpty, (1...65535).contains(port) else { return [] }
-            let service = key.dropLast("/DNS".count)
-            let interface = (dns["InterfaceName"] as? String) ?? ["/IPv4", "/IPv6"].lazy
-                .compactMap { (store[service + $0] as? [String: Any])?["InterfaceName"] as? String }.first
+            let interface = Self.interface(of: key, dns, in: store)
             return (dns["SupplementalMatchDomains"] as? [String] ?? []).map(TrustedNetwork.normalizedDomain)
                 .filter(DomainNameSyntax.isValid)
                 .map { domain in
@@ -143,6 +151,22 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
                     return (SystemNameRule(domain: domain, servers: listed, interface: interface), (dns["SearchOrder"] as? NSNumber)?.intValue ?? 0)
                 }
         }
+    }
+
+    private static func interface(of key: String, _ dns: [String: Any], in store: [String: Any]) -> String? {
+        let service = key.dropLast("/DNS".count)
+        return (dns["InterfaceName"] as? String) ?? ["/IPv4", "/IPv6"].lazy
+            .compactMap { (store[service + $0] as? [String: Any])?["InterfaceName"] as? String }.first
+    }
+
+    private static func tunnelSearchDomains(_ store: [String: Any]) -> [String] {
+        var domains: [String] = []
+        for key in store.keys.sorted() where key.hasSuffix("/DNS") && key != PushedResolverReading.dnsEntryKey {
+            guard let dns = store[key] as? [String: Any], let interface = interface(of: key, dns, in: store),
+                  PushedResolverReading.isTunnelInterface(interface) else { continue }
+            domains += PushedResolverReading.networkDomains(dns).filter { !domains.contains($0) }
+        }
+        return Array(domains.prefix(PushedResolverReading.networkDomainLimit))
     }
 
     // MARK: - The hosts file
@@ -188,10 +212,10 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
 
     // MARK: - Files
 
-    /// What changes when the file does; nil when there is none.
+    /// What changes when the file does; nil when there is no regular file. Opening a pipe would block.
     private static func version(of path: String) -> String? {
         var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         return "\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
     }
 

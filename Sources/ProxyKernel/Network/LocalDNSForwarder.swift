@@ -514,11 +514,13 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         return networkResolverProvider?().match != nil
     }
 
-    /// The domains a name without dots is looked up under: the ones a tunnel pushed, else a trusted network's.
-    func proxySearchDomains() async -> [String] {
+    /// The domains a name without dots is looked up under. While a tunnel's servers are in use, its search domains (`tunnel`) and then
+    /// the domains it claims; else a trusted network's.
+    func proxySearchDomains(tunnel: [String]) async -> [String] {
         let table = proxyLookupContext.table
         if table.usesPushedServers {
-            return table.rules.filter { $0.origins.contains { $0 != .manual } }.map(\.domain)
+            let claimed = table.rules.filter { $0.origins.contains { $0 != .manual } }.map(\.domain)
+            return tunnel + claimed.filter { !tunnel.contains($0) }
         }
         guard await isOnTrustedNetwork() else { return [] }
         return networkResolverProvider?().network.domains ?? []

@@ -226,6 +226,20 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertTrue(second, "a new gap is told")
     }
 
+    /// An ask that fails while the entry is still in the store is no gap: macOS still asks Conduit.
+    @RuntimeActor func testAnEntrySeenInTheStoreIsNotMissingWhateverTheLastAskSaid() async throws {
+        let running = try await start { harness, _ in
+            harness.machine.privilege.failsDNSEntry = true
+            harness.dnsEntryGapNotice = .milliseconds(400)
+        }
+        running.harness.pushedResolvers.reportEntry(true)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertFalse(running.lines.contains { $0.hasPrefix("dns.entry_missing") })
+        running.harness.pushedResolvers.reportEntry(false)
+        let told = try await running.eventually { running.lines.contains { $0.hasPrefix("dns.entry_missing") } }
+        XCTAssertTrue(told)
+    }
+
     /// A Stop says nothing, and hands the proxies' names back to macOS.
     @RuntimeActor func testAStopDuringAGapTellsNothing() async throws {
         let running = try await start { harness, _ in

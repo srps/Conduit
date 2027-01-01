@@ -67,6 +67,23 @@ final class MachineNameRulesTests: XCTestCase {
         ])
     }
 
+    /// Reading a pipe nobody writes to would hold every lookup.
+    func testAPipeInTheResolverDirectoryIsPassedOver() throws {
+        XCTAssertEqual(mkfifo(directory.appendingPathComponent("resolver/pipe.example").path, 0o644), 0)
+        try write("resolver/corp.example", "nameserver 192.0.2.1\n")
+        XCTAssertEqual(rules().read().rules.map(\.domain), ["corp.example"])
+    }
+
+    func testOnlyATunnelsSearchDomainsAreListed() {
+        store.withLockedValue { $0 = [
+            "State:/Network/Service/vpn/DNS": ["SearchDomains": ["de.corp.example", "corp.example"], "ServerAddresses": ["192.0.2.53"]],
+            "State:/Network/Service/vpn/IPv4": ["InterfaceName": ["utun6"]],
+            "State:/Network/Service/wifi/DNS": ["SearchDomains": ["home.example"], "ServerAddresses": ["192.0.2.1"]],
+            "State:/Network/Service/wifi/IPv4": ["InterfaceName": ["en0"]],
+        ] }
+        XCTAssertEqual(rules().read().tunnelSearchDomains, ["de.corp.example", "corp.example"])
+    }
+
     func testWhatCannotBeReadIsNamed() throws {
         store.withLockedValue { $0 = nil }
         try write("resolver/big", String(repeating: "#", count: 70_000))

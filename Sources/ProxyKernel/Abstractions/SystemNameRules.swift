@@ -31,6 +31,8 @@ package struct SystemNameRule: Hashable, Sendable {
 package struct SystemNameReading: Hashable, Sendable {
     /// Two rules for one domain are asked in this order.
     package var rules: [SystemNameRule]
+    /// The search domains of the services on a VPN's tunnel, in order.
+    package var tunnelSearchDomains: [String]
     /// Changes whenever the hosts file does.
     package var hostsVersion: String
     /// What could not be read, so a rule may be missing: `resolver_files`, `network_services` or `hosts_file`.
@@ -38,8 +40,11 @@ package struct SystemNameReading: Hashable, Sendable {
 
     package static let empty = SystemNameReading()
 
-    package init(rules: [SystemNameRule] = [], hostsVersion: String = "", unreadable: [String] = []) {
+    package init(
+        rules: [SystemNameRule] = [], tunnelSearchDomains: [String] = [], hostsVersion: String = "", unreadable: [String] = []
+    ) {
         self.rules = rules
+        self.tunnelSearchDomains = tunnelSearchDomains
         self.hostsVersion = hostsVersion
         self.unreadable = unreadable
     }

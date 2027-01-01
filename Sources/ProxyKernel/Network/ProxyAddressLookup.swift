@@ -17,6 +17,8 @@ package final class ProxyAddressLookup: Sendable {
     package enum Failure: String, Error, Hashable, Sendable {
         /// Every server asked said that the name does not exist.
         case unknownName = "unknown_name"
+        /// The name exists without an address of either family.
+        case noAddress = "no_address"
         /// Nobody who may answer did.
         case noAnswer = "no_answer"
         case forwarderStopped = "forwarder_stopped"
@@ -28,8 +30,8 @@ package final class ProxyAddressLookup: Sendable {
     /// Names kept and lookups in flight, each. A kept answer past it replaces the oldest; a new lookup past it fails.
     static let capacity = 64
     static let longestKept: TimeInterval = 60
-    /// No further name is tried once a lookup has taken this long.
-    private static let budget: TimeAmount = .seconds(10)
+    /// The longest a lookup takes, rules that change during it included.
+    package static let budget: TimeAmount = .seconds(10)
     private static let attemptsAcrossChanges = 3
     private static let ruleServerTimeout: TimeAmount = .milliseconds(2000)
     /// A DNS section edit restarts the forwarder; a lookup waits this many steps of 100 ms for it.
@@ -87,53 +89,57 @@ package final class ProxyAddressLookup: Sendable {
     package func use(_ forwarder: LocalDNSForwarder?) {
         state.withLockedValue { state in
             state.forwarder = forwarder
+            state.context = nil
+            state.generation &+= 1
             state.kept = [:]
         }
     }
 
     /// `host`'s addresses of `family`, as IP literals; empty when the name exists without one.
-    package func addresses(of host: String, family: Int32) async throws -> [String] {
+    package func addresses(of host: String, family: Int32, within budget: TimeAmount = ProxyAddressLookup.budget) async throws -> [String] {
         let key = Key(name: ProxyHostNames.normalize(host), family: family)
         do {
-            return try await shared(key)
+            return try await shared(key, deadline: .now() + budget)
         } catch let failure as Failure {
             report(failure, name: key.name)
             throw failure
         }
     }
 
-    private func shared(_ key: Key) async throws -> [String] {
-        for _ in 0..<Self.attemptsAcrossChanges {
+    private func shared(_ key: Key, deadline: NIODeadline) async throws -> [String] {
+        for attempt in 0..<Self.attemptsAcrossChanges where attempt == 0 || NIODeadline.now() < deadline {
             guard let forwarder = state.withLockedValue({ $0.forwarder }) else { throw Failure.forwarderStopped }
             let context = currentContext(forwarder)
-            let task = try state.withLockedValue { state -> Task<[String], any Error> in
+            let started = try state.withLockedValue { state -> (task: Task<[String], any Error>, generation: UInt64)? in
+                guard state.forwarder === forwarder else { return nil }
                 if state.context != context {
                     state.context = context
                     state.generation &+= 1
                     state.kept = [:]
                 }
                 if let kept = state.kept[key] {
-                    if kept.until > now() { return Task { kept.addresses } }
+                    if kept.until > now() { return (Task { kept.addresses }, state.generation) }
                     state.kept[key] = nil
                 }
-                if let running = state.inFlight[key], running.generation == state.generation { return running.task }
+                if let running = state.inFlight[key], running.generation == state.generation { return (running.task, running.generation) }
                 guard state.inFlight.count < Self.capacity else { throw Failure.overLimit }
                 let generation = state.generation
                 let task = Task { [self] in
                     defer { finish(key, generation: generation) }
-                    let answer = try await lookUp(key, forwarder)
+                    let answer = try await lookUp(key, forwarder, deadline: deadline)
                     keep(answer, for: key, generation: generation)
                     return answer.addresses
                 }
                 state.inFlight[key] = (generation, task)
-                return task
+                return (task, generation)
             }
-            let result = await task.result
+            guard let started else { continue }
+            let result = await started.task.result
             // The answer came by rules that no longer hold: ask by the new ones.
-            guard currentContext(forwarder) == context else { continue }
+            guard currentContext(forwarder) == context, state.withLockedValue({ $0.generation }) == started.generation else { continue }
             return try result.get()
         }
-        throw Failure.rulesChanging
+        throw isActive ? Failure.rulesChanging : Failure.forwarderStopped
     }
 
     private func currentContext(_ forwarder: LocalDNSForwarder) -> Context {
@@ -160,39 +166,71 @@ package final class ProxyAddressLookup: Sendable {
 
     // MARK: - One lookup
 
-    private func lookUp(_ key: Key, _ forwarder: LocalDNSForwarder) async throws -> Answer {
+    private func lookUp(_ key: Key, _ forwarder: LocalDNSForwarder, deadline: NIODeadline) async throws -> Answer {
         if let listed = hosts(key.name, family: key.family) { return listed }
         if key.name == "localhost" || key.name.hasSuffix(".localhost") {
             return Answer(addresses: [key.family == AF_INET6 ? "::1" : "127.0.0.1"], ttl: 0)
         }
         try await waitFor(forwarder)
-        let began = NIODeadline.now()
-        let rules = system.read().rules
+        let reading = system.read()
+        let names = await names(for: key.name, tunnelDomains: reading.tunnelSearchDomains, forwarder)
         var failure = Failure.unknownName
         var exists = false
-        for name in await names(for: key.name, forwarder) where NIODeadline.now() - began < Self.budget {
+        for name in names {
             if name != key.name, let listed = hosts(name, family: key.family) { return listed }
-            let query = DNSWireFormat.buildQuery(
-                domain: name, txID: UInt16.random(in: .min ... .max), qtype: key.family == AF_INET6 ? 28 : 1
-            )
-            guard let reply = await ask(query, for: name, rules: rules, forwarder) else {
-                failure = .noAnswer
-                continue
-            }
-            switch DNSWireFormat.extractRCode(from: reply) {
-            case 0:
-                let found = DNSWireFormat.addresses(in: reply, family: key.family)
-                // An empty answer can be a domain above the proxy's real name, so an IPv4 lookup goes on to the next name.
-                guard found.addresses.isEmpty, key.family == AF_INET else {
-                    return Answer(addresses: found.addresses, ttl: TimeInterval(found.ttl))
+            switch await reply(for: name, family: key.family, rules: reading.rules, forwarder, deadline) {
+            case .addresses(let answer): return answer
+            case .unknown: continue
+            case .none: failure = .noAnswer
+            case .empty:
+                let isIPv6 = key.family == AF_INET6
+                if isIPv6, names.count == 1 { return Answer(addresses: [], ttl: 0) }
+                // The name is the proxy's if it has an address of the other family. Otherwise the proxy can be under the next domain.
+                switch await reply(for: name, family: isIPv6 ? AF_INET : AF_INET6, rules: reading.rules, forwarder, deadline) {
+                case .addresses: return Answer(addresses: [], ttl: 0)
+                case .empty, .unknown: exists = true
+                case .none: failure = .noAnswer
                 }
-                exists = true
-            case 3: continue
-            default: failure = .noAnswer
             }
         }
-        if exists { return Answer(addresses: [], ttl: 0) }
-        throw failure
+        throw exists && failure == .unknownName ? Failure.noAddress : failure
+    }
+
+    private enum Reply {
+        case addresses(Answer)
+        /// The name exists without an address of the family.
+        case empty
+        case unknown
+        /// No usable answer: none came, the server failed, or it was cut off before the first address.
+        case none
+    }
+
+    private func reply(
+        for name: String, family: Int32, rules: [SystemNameRule], _ forwarder: LocalDNSForwarder, _ deadline: NIODeadline
+    ) async -> Reply {
+        let query = DNSWireFormat.buildQuery(
+            domain: name, txID: UInt16.random(in: .min ... .max), qtype: family == AF_INET6 ? 28 : 1
+        )
+        let left = deadline - .now()
+        guard left > .nanoseconds(0) else { return .none }
+        let reply = await withTaskGroup(of: [UInt8]?.self) { group in
+            group.addTask { [self] in await ask(query, for: name, rules: rules, forwarder) }
+            group.addTask {
+                do { try await Task.sleep(for: .nanoseconds(left.nanoseconds)) } catch { return nil } // The answer came first.
+                return nil
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+        guard let reply else { return .none }
+        switch DNSWireFormat.extractRCode(from: reply) {
+        case 0:
+            let found = DNSWireFormat.addresses(in: reply, family: family)
+            if !found.addresses.isEmpty { return .addresses(Answer(addresses: found.addresses, ttl: TimeInterval(found.ttl))) }
+            return DNSWireFormat.isTruncated(reply) ? .none : .empty
+        case 3: return .unknown
+        default: return .none
+        }
     }
 
     private func hosts(_ name: String, family: Int32) -> Answer? {
@@ -210,9 +248,9 @@ package final class ProxyAddressLookup: Sendable {
     }
 
     /// A name without dots gets the search domains of a VPN or of a trusted network, and no others.
-    private func names(for name: String, _ forwarder: LocalDNSForwarder) async -> [String] {
+    private func names(for name: String, tunnelDomains: [String], _ forwarder: LocalDNSForwarder) async -> [String] {
         guard !name.contains(".") else { return [name] }
-        return await forwarder.proxySearchDomains().map { "\(name).\($0)" } + [name]
+        return await forwarder.proxySearchDomains(tunnel: tunnelDomains).map { "\(name).\($0)" } + [name]
     }
 
     private func ask(_ query: [UInt8], for name: String, rules: [SystemNameRule], _ forwarder: LocalDNSForwarder) async -> [UInt8]? {

@@ -14,6 +14,8 @@ package enum CurlPACFetcher {
     private static let maximumRedirects = 10
     /// Before the redirect's URL, on the line after the document.
     private static let redirectMarker = "conduit-redirect:"
+    /// Room for the marker and the redirect's URL beside a document of `maxOutputBytes`.
+    private static let redirectBytes = 8 * 1024
     private static let timeLimit: Duration = .seconds(15)
 
     /// Fetches through curl, never through Conduit's own proxy. While `proxyAddresses` is active, each plaintext host is reached at
@@ -24,18 +26,21 @@ package enum CurlPACFetcher {
             throw PACResolverError.fetchFailed("PAC URLs must not contain embedded credentials.")
         }
         guard let proxyAddresses, proxyAddresses.isActive else {
-            return try await run(["--location", "--max-time", "15"], url)
+            return try await run(["--location", "--max-time", "15"], url, atMost: maxOutputBytes)
         }
         let deadline = ContinuousClock.now + timeLimit
         var next = url
         for _ in 0...maximumRedirects {
             var arguments = ["--write-out", "\n\(redirectMarker)%{redirect_url}"]
-            if next.scheme?.lowercased() == "http" { arguments += try await pinned(next, proxyAddresses) }
+            if next.scheme?.lowercased() == "http" { arguments += try await pinned(next, proxyAddresses, within: deadline - .now) }
             let left = (deadline - .now).components.seconds
             guard left > 0 else { throw PACResolverError.fetchFailed("The PAC server took longer than 15 seconds.") }
-            let output = try await run(arguments + ["--max-time", String(left)], next)
+            let output = try await run(arguments + ["--max-time", String(left)], next, atMost: maxOutputBytes + redirectBytes)
             guard let mark = output.range(of: redirectMarker, options: .backwards) else {
                 throw PACResolverError.fetchFailed("curl did not report the response.")
+            }
+            guard output[..<mark.lowerBound].utf8.count <= maxOutputBytes + 1 else { // The line break before the marker.
+                throw PACResolverError.fetchFailed("PAC script exceeds the \(maxOutputBytes)-byte limit.")
             }
             let redirect = output[mark.upperBound...]
             if redirect.isEmpty { return output[..<mark.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -48,21 +53,26 @@ package enum CurlPACFetcher {
         throw PACResolverError.fetchFailed("The PAC server redirects more than \(maximumRedirects) times.")
     }
 
-    private static func pinned(_ url: URL, _ proxyAddresses: ProxyAddressLookup) async throws -> [String] {
+    private static func pinned(_ url: URL, _ proxyAddresses: ProxyAddressLookup, within limit: Duration) async throws -> [String] {
         guard let host = url.host, !host.isEmpty else { throw PACResolverError.invalidURL }
         if IPAddressSyntax.isLiteral(host) { return [] }
-        var addresses: [String] = []
-        do {
-            addresses = try await proxyAddresses.addresses(of: host, family: AF_INET)
-            if addresses.isEmpty { addresses = try await proxyAddresses.addresses(of: host, family: AF_INET6).map { "[\($0)]" } }
-        } catch let failure as ProxyAddressLookup.Failure {
-            throw PACResolverError.fetchFailed("No trusted DNS server gave the PAC server's address (\(failure.rawValue)).")
+        let budget = min(.nanoseconds(Int64(limit / .nanoseconds(1))), ProxyAddressLookup.budget)
+        async let v4 = result { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
+        async let v6 = result { try await proxyAddresses.addresses(of: host, family: AF_INET6, within: budget) }
+        let (first, second) = await (v4, v6)
+        let addresses = ((try? first.get()) ?? []) + ((try? second.get()) ?? []).map { "[\($0)]" }
+        guard !addresses.isEmpty else {
+            let reason: String = if case .failure(let error) = first { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
+            throw PACResolverError.fetchFailed("No trusted DNS server gave the PAC server's address (\(reason)).")
         }
-        guard !addresses.isEmpty else { throw PACResolverError.fetchFailed("The PAC server's name has no address.") }
         return ["--resolve", "\(host):\(url.port ?? 80):\(addresses.joined(separator: ","))"]
     }
 
-    private static func run(_ options: [String], _ url: URL) async throws -> String {
+    private static func result(_ body: () async throws -> [String]) async -> Result<[String], any Error> {
+        do { return .success(try await body()) } catch { return .failure(error) }
+    }
+
+    private static func run(_ options: [String], _ url: URL, atMost limit: Int) async throws -> String {
         try await Task.detached(priority: .utility) {
             let result: CommandResult
             do {
@@ -73,7 +83,7 @@ package enum CurlPACFetcher {
                         // The PAC decides how the proxy routes; fetching it through that proxy sends the request around the loop.
                         "--noproxy", "*",
                     ] + options + [url.absoluteString],
-                    maxOutputBytes: maxOutputBytes
+                    maxOutputBytes: limit
                 )
             } catch let error as CommandRunnerError {
                 // One error type for every failure on this path.

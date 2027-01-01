@@ -221,6 +221,8 @@ package enum DNSWireFormat {
         return nil
     }
 
+    package static func isTruncated(_ response: [UInt8]) -> Bool { response.count > 2 && response[2] & 0x02 != 0 }
+
     /// Every address of `family` in the answer section, in order, each once, and the lowest TTL of that section: a CNAME on the
     /// way to the address bounds how long the address may be kept.
     package static func addresses(in response: [UInt8], family: Int32) -> (addresses: [String], ttl: UInt32) {

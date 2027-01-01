@@ -169,6 +169,8 @@ Reviewed through `bbaf9775` for 0.8.1, then rewritten for decision 0082. Compare
 | `OwnerExit`, `AppLaunch`, `ForwarderFault`, `ForwarderRecovers` | the environment |
 | `LoopFree` | `HelperEventLoop`: one event at a time, none while a request is served |
 
+Decision 0085 changed `RuntimeHostDNSEntry` and no modelled step. `setDNSServing` also switches the lookup of the proxies' names on or off. `watchDNSEntryGap` runs a timer that reads the entry's state and emits `dns.entry_missing`, and `systemDNSError` adds a sentence. None of them asks the helper, changes `dnsServing` or the entry's state, or reorders a pass, so the model still holds. The lookup sends its own queries, which pass through neither the entry nor the relay, and the model describes only those two.
+
 ## Semantic choices
 
 1. Each helper event is one step: the helper serves one event at a time, and each store call is atomic. The model's helper never interleaves with itself.

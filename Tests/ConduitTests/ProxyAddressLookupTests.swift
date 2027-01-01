@@ -224,6 +224,73 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(unknowing.queryCount(Self.proxy), 2)
     }
 
+    /// A lookup that began before the switch went off belongs to nobody afterwards, also once it is on again.
+    func testALookupInFlightWhenItIsSwitchedOffGivesNothing() async throws {
+        let corp = try await dns("corp.example", Self.proxyIP)
+        let quiet = try await silentServer()
+        useTable([Self.server], manual: true)
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: [rule(Self.proxy, quiet)])
+        let lookup = try await start(endpoints: [Self.server: corp.port])
+        let first = Task { try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(400)) }
+        try await Task.sleep(for: .milliseconds(100))
+        lookup.use(nil)
+        do {
+            _ = try await first.value
+            XCTFail("a lookup answered after the switch went off")
+        } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .forwarderStopped) }
+    }
+
+    func testSilentServersHoldALookupNoLongerThanItsLimit() async throws {
+        let quiet = try await silentServer()
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: (0..<3).map { _ in rule("corp.example", quiet) })
+        let lookup = try await start()
+        let began = ContinuousClock.now
+        do {
+            _ = try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(300))
+            XCTFail("a silent server answered")
+        } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .noAnswer) }
+        XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(1500), "three servers would take 6 s")
+    }
+
+    func testAVPNsSearchDomainsComeBeforeTheDomainsItClaims() async throws {
+        let corp = try await dns("de.corp.example", Self.proxyIP)
+        table.withLockedValue { $0 = SplitDNSTable(manual: [], detected: [
+            SplitDNSRule(domain: "corp.example", servers: [Self.server], origins: [.detected(interface: "utun4")]),
+        ]) }
+        system.set(tunnelSearchDomains: ["de.corp.example"])
+        let lookup = try await start(endpoints: [Self.server: corp.port])
+        let found = try await lookup.addresses(of: "proxy", family: AF_INET)
+        XCTAssertEqual(found, [Self.proxyIP])
+        XCTAssertEqual(corp.queryCount("proxy.corp.example"), 0)
+    }
+
+    /// A name without an address of either family is not the proxy's; one with an address of the other family is.
+    func testASearchGoesOnPastANameWithoutAnAddressForBothFamilies() async throws {
+        let port = try await scriptedServer(["proxy.b.example": ["2001:db8::9"], "proxy.a.example": []])
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: [rule("a.example", port), rule("b.example", port)])
+        system.set(tunnelSearchDomains: ["a.example", "b.example"])
+        table.withLockedValue { $0 = SplitDNSTable(manual: [], detected: [
+            SplitDNSRule(domain: "claimed.example", servers: [Self.server], origins: [.detected(interface: "utun4")]),
+        ]) }
+        let lookup = try await start()
+        let v6 = try await lookup.addresses(of: "proxy", family: AF_INET6)
+        let v4 = try await lookup.addresses(of: "proxy", family: AF_INET)
+        XCTAssertEqual(v6, ["2001:db8::9"])
+        XCTAssertEqual(v4, [])
+        await assertFails(lookup, .noAddress, name: "proxy.a.example")
+        XCTAssertEqual(details("dns.proxy_host_lookup_failed"), ["name=proxy.a.example reason=no_address suppressed=0"])
+    }
+
+    func testAnAnswerCutOffBeforeTheFirstAddressIsNoAnswer() async throws {
+        let port = try await scriptedServer([Self.proxy: []], truncated: true)
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: [rule("corp.example", port)])
+        await assertFails(try await start(), .noAnswer)
+    }
+
     // MARK: - Messages
 
     func testAddressesComeFromTheAnswerSectionWithItsLowestTTL() throws {
@@ -305,6 +372,52 @@ final class ProxyAddressLookupTests: XCTestCase {
         let server = try await FakeSplitDNSServer.start(domain: domain, ip: ip)
         stops.append { await server.stop() }
         return server
+    }
+
+    private func silentServer() async throws -> Int {
+        let channel = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton).bind(host: "127.0.0.1", port: 0).get()
+        stops.append { await channel.closeForTest() }
+        return try XCTUnwrap(channel.localAddress?.port)
+    }
+
+    /// Answers each name with its addresses of the family asked for, and NXDOMAIN for any other name.
+    private func scriptedServer(_ names: [String: [String]], truncated: Bool = false) async throws -> Int {
+        let channel = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(ScriptedDNS(names: names, truncated: truncated)) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        stops.append { await channel.closeForTest() }
+        return try XCTUnwrap(channel.localAddress?.port)
+    }
+
+    private final class ScriptedDNS: ChannelInboundHandler, Sendable {
+        typealias InboundIn = AddressedEnvelope<ByteBuffer>
+        typealias OutboundOut = AddressedEnvelope<ByteBuffer>
+        private let names: [String: [String]]
+        private let truncated: Bool
+
+        init(names: [String: [String]], truncated: Bool) {
+            self.names = names
+            self.truncated = truncated
+        }
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let envelope = unwrapInboundIn(data)
+            var reply = Array(envelope.data.readableBytesView)
+            let type = reply[reply.count - 3]
+            let listed = names[DNSWireFormat.extractDomainName(from: reply).lowercased()]
+            let wanted = (listed ?? []).filter { $0.contains(":") == (type == 28) }
+            reply[2] = truncated ? 0x83 : 0x81
+            reply[3] = listed == nil ? 0x83 : 0x80
+            reply[7] = UInt8(wanted.count)
+            for address in wanted {
+                var storage = in6_addr()
+                let isIPv6 = inet_pton(AF_INET6, address, &storage) == 1
+                if !isIPv6 { inet_pton(AF_INET, address, &storage) }
+                let bytes = withUnsafeBytes(of: &storage) { Array($0.prefix(isIPv6 ? 16 : 4)) }
+                reply += [0xC0, 12, 0, type, 0, 1, 0, 0, 0, 30, 0, UInt8(bytes.count)] + bytes
+            }
+            context.writeAndFlush(wrapOutboundOut(AddressedEnvelope(remoteAddress: envelope.remoteAddress, data: ByteBuffer(bytes: reply))), promise: nil)
+        }
     }
 
     private func dohProvider(silent: Bool = false) async throws -> AnsweringDoHProvider {
