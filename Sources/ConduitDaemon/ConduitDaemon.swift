@@ -78,6 +78,9 @@ enum ConduitDaemon {
         if let status = KerberosTicketRecoveryWorker.run(arguments: args) {
             exit(status)
         }
+        if let status = SystemKerberosWorker.run(arguments: args, handle: KerberosHandshakeWorker().handle) {
+            exit(status)
+        }
         EventLoopBudget.apply()
 
         if args.contains("--help") || args.contains("-h") {

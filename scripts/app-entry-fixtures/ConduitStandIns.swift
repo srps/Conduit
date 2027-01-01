@@ -8,7 +8,8 @@ import Foundation
 enum DevLaunch {
     static func workerRefusal(arguments: [String], bundleIdentifier: String?) -> String? {
         let args = arguments.dropFirst()
-        guard args.contains("--dev"), args.contains("--conduit-kerberos-ticket") else { return nil }
+        guard args.contains("--dev"),
+              args.contains("--conduit-kerberos-ticket") || args.contains("--conduit-kerberos-handshakes") else { return nil }
         return "worker modes are not available in the dev instance"
     }
 

@@ -1037,6 +1037,14 @@ final class DaemonRuntimeHostTests: XCTestCase {
     /// Negotiated auth takes its token from the injected provider, through the host's own authenticator provider, and the
     /// system GSS stack is never reached.
     @RuntimeActor func testNegotiatedAuthTakesItsTokenFromTheInjectedProvider() async throws {
+        try await checkNegotiatedAuth(throughWorker: false)
+    }
+
+    @RuntimeActor func testNegotiatedAuthUsesTheHostsWorkerWithoutCallingSystemGSSInTheHost() async throws {
+        try await checkNegotiatedAuth(throughWorker: true)
+    }
+
+    @RuntimeActor private func checkNegotiatedAuth(throughWorker: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("pm-daemon-witness-gss-\(UUID().uuidString)", isDirectory: true)
         defer { removeScratch([directory]) }
@@ -1050,6 +1058,10 @@ final class DaemonRuntimeHostTests: XCTestCase {
         try ProxyConfigPersistence.save(config, in: environment)
 
         let gss = FixedGSSProvider()
+        let worker = FakeKerberosWorkerLauncher {
+            let server = KerberosHandshakeWorker(make: { gss })
+            return FakeKerberosWorkerChannel(reply: server.handle)
+        }
         let host = try await RuntimeHost.open(
             stateSession: session, logger: DiscardingLogSink(),
             startupAllowsMissing: true,
@@ -1057,7 +1069,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
             effects: makeHostEffects(loopbackPortProbe: FakeLoopbackPortProbe(),
                 privilege: { _ in RuntimePrivilegeAdapters(client: RecordingPrivilegeClient(), helperStatus: nil) },
                 credentials: InMemorySecretStore(),
-                gss: .injected { gss },
+                gss: throughWorker ? .system(worker) : .injected { gss },
                 pacEvaluator: FakePacEvaluator(),
                 commandRunner: Self.offMachine,
                 networkPath: FakeNetworkPathObserver(), networkLocation: FakeNetworkLocationObserver(),
@@ -1075,6 +1087,10 @@ final class DaemonRuntimeHostTests: XCTestCase {
         XCTAssertEqual(try authenticator.initialToken(for: "upstream.example"),
                        "Negotiate " + FixedGSSProvider.token.base64EncodedString())
         XCTAssertEqual(gss.requestedHosts, ["upstream.example"])
+        let starts = host.orchestrator.eventLog.events.filter { $0.event == "auth.kerberos_worker_started" }
+        XCTAssertEqual(starts.count, throughWorker ? 1 : 0,
+                       "RuntimeHost must pass its launcher only for system Kerberos so FB26136647 stays outside the host while dev remains isolated.")
+        authenticator.reset()
         // The stopped effects join before the flush, or a late writer recreates files in the scratch directory.
         await quiesce(host)
     }

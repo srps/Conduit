@@ -6,13 +6,17 @@ import ProxyKernel
 
 /// Where a host's Kerberos token comes from.
 ///
-/// `.system` leaves `credentialBasedAuthenticatorProvider` to build `SystemGSSTokenProvider` itself,
-/// over the host's ticket recovery and structured event sink (`KerberosKDCRecovery`, `auth.*`
-/// events). Production must use it: a provider built outside that factory loses both.
+/// `.system` gives the factory the host's worker launcher. The factory still
+/// owns the GSS gate, ticket recovery and structured event sink in the parent.
 /// `.injected` replaces the system stack for a test or simulator, so no GSS call is made.
 package enum RuntimeGSSSource: Sendable {
-    case system
+    case system(any KerberosWorkerLaunching)
     case injected(@Sendable () -> any GSSTokenProvider)
+
+    var workerLauncher: (any KerberosWorkerLaunching)? {
+        if case .system(let launcher) = self { return launcher }
+        return nil
+    }
 
     /// The override `credentialBasedAuthenticatorProvider` takes. `nil` keeps its own construction.
     var tokenProviderOverride: (@Sendable () -> any GSSTokenProvider)? {
