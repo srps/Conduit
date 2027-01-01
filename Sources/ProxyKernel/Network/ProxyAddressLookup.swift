@@ -303,7 +303,7 @@ package final class ProxyAddressLookup: Sendable {
                 for (server, interface) in servers {
                     if let reply = await forwarder.askForProxy(
                         query, server: server.address, port: server.port, interface: interface, timeout: Self.ruleServerTimeout
-                    ) { return reply }
+                    ), [0, 3].contains(DNSWireFormat.extractRCode(from: reply)) { return reply } // Any other code is a failure of that server.
                 }
                 silent = rule.domain
             case .conduit: continue

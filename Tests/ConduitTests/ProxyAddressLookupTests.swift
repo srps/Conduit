@@ -135,6 +135,31 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(details("dns.proxy_host_rule_skipped"), [])
     }
 
+    func testAServerThatFailsIsFollowedByTheNextOneOfItsRule() async throws {
+        let lookup = try await start(doh: try await dohProvider())
+        system.set(paths: ["127.0.0.1": .thisMac])
+        func server(_ failure: UInt8?, _ names: [String: [String]] = [Self.proxy: [Self.ruleIP]]) async throws -> SystemNameRule.Server {
+            let channel = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .channelInitializer { $0.pipeline.addHandler(ScriptedDNS(names: names, truncated: false, delay: .zero, failure: failure)) }
+                .bind(host: "127.0.0.1", port: 0).get()
+            stops.append { await channel.closeForTest() }
+            return .init(address: "127.0.0.1", port: try XCTUnwrap(channel.localAddress?.port))
+        }
+        let servfail = try await server(2), refused = try await server(5), unknown = try await server(nil, [:]), works = try await server(nil)
+        func find(_ servers: [SystemNameRule.Server]) async throws -> [String] {
+            system.set(rules: [SystemNameRule(domain: "corp.example", servers: servers)])
+            return try await lookup.addresses(of: Self.proxy, family: AF_INET)
+        }
+        let found = try await find([servfail, refused, works])
+        XCTAssertEqual(found, [Self.ruleIP])
+        for (servers, reason) in [([servfail, refused], ProxyAddressLookup.Failure.noAnswer), ([unknown, works], .unknownName)] {
+            do {
+                _ = try await find(servers)
+                XCTFail("found an address")
+            } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, reason) }
+        }
+    }
+
     /// Another tool can listen where Conduit does, on another loopback address.
     func testAnotherToolsServerOnConduitsPortIsNotTakenForConduit() async throws {
         let lookup = try await start(doh: try await dohProvider())
@@ -472,8 +497,10 @@ final class ProxyAddressLookupTests: XCTestCase {
         private let names: [String: [String]]
         private let truncated: Bool
         private let delay: TimeAmount
+        private let failure: UInt8?
 
-        init(names: [String: [String]], truncated: Bool, delay: TimeAmount) {
+        init(names: [String: [String]], truncated: Bool, delay: TimeAmount, failure: UInt8? = nil) {
+            self.failure = failure
             self.delay = delay
             self.names = names
             self.truncated = truncated
@@ -486,7 +513,7 @@ final class ProxyAddressLookupTests: XCTestCase {
             let listed = names[DNSWireFormat.extractDomainName(from: reply).lowercased()]
             let wanted = (listed ?? []).filter { $0.contains(":") == (type == 28) }
             reply[2] = truncated ? 0x83 : 0x81
-            reply[3] = listed == nil ? 0x83 : 0x80
+            reply[3] = 0x80 | (failure ?? (listed == nil ? 3 : 0))
             reply[7] = UInt8(wanted.count)
             for address in wanted {
                 var storage = in6_addr()
