@@ -135,6 +135,24 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(details("dns.proxy_host_rule_skipped"), [])
     }
 
+    /// The proxy's server knows only that the name is an alias. The alias is asked for by its own rule.
+    func testAnAliasWithoutItsAddressIsFollowed() async throws {
+        let corp = try await scriptedServer([
+            Self.proxy: ["alias:gateway.other.example"], "loop.corp.example": ["alias:loop.corp.example"],
+            "gone.corp.example": ["alias:gone.other.example"],
+        ])
+        let other = try await scriptedServer(["gateway.other.example": ["alias:node.other.example"], "node.other.example": [Self.ruleIP]])
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: [rule("corp.example", corp), rule("other.example", other)])
+        let lookup = try await start()
+        let v4 = try await lookup.addresses(of: Self.proxy, family: AF_INET)
+        let v6 = try await lookup.addresses(of: Self.proxy, family: AF_INET6)
+        XCTAssertEqual(v4, [Self.ruleIP])
+        XCTAssertEqual(v6, [])
+        await assertFails(lookup, .noAnswer, name: "loop.corp.example")
+        await assertFails(lookup, .unknownName, name: "gone.corp.example")
+    }
+
     func testAServerThatFailsIsFollowedByTheNextOneOfItsRule() async throws {
         let lookup = try await start(doh: try await dohProvider())
         system.set(paths: ["127.0.0.1": .thisMac])
@@ -511,11 +529,16 @@ final class ProxyAddressLookupTests: XCTestCase {
             var reply = Array(envelope.data.readableBytesView)
             let type = reply[reply.count - 3]
             let listed = names[DNSWireFormat.extractDomainName(from: reply).lowercased()]
-            let wanted = (listed ?? []).filter { $0.contains(":") == (type == 28) }
+            let wanted = (listed ?? []).filter { !$0.hasPrefix("alias:") && $0.contains(":") == (type == 28) }
             reply[2] = truncated ? 0x83 : 0x81
             reply[3] = 0x80 | (failure ?? (listed == nil ? 3 : 0))
             reply[7] = UInt8(wanted.count)
-            for address in wanted {
+            for alias in (listed ?? []) where alias.hasPrefix("alias:") {
+                let target = Array(DNSWireFormat.buildQuery(domain: String(alias.dropFirst(6))).dropFirst(12).dropLast(4))
+                reply[7] += 1
+                reply += [0xC0, 12, 0, 5, 0, 1, 0, 0, 0, 30, 0, UInt8(target.count)] + target
+            }
+            for address in wanted where !address.hasPrefix("alias:") {
                 var storage = in6_addr()
                 let isIPv6 = inet_pton(AF_INET6, address, &storage) == 1
                 if !isIPv6 { inet_pton(AF_INET, address, &storage) }

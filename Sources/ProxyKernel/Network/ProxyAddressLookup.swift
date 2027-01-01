@@ -234,6 +234,8 @@ package final class ProxyAddressLookup: Sendable {
         throw exists && failure == .unknownName ? Failure.noAddress : failure
     }
 
+    private static let longestAliasChain = 8
+
     private enum Reply {
         case addresses(Answer)
         /// The name exists without an address of the family.
@@ -244,7 +246,8 @@ package final class ProxyAddressLookup: Sendable {
     }
 
     private func reply(
-        for name: String, family: Int32, rules: [SystemNameRule], _ forwarder: LocalDNSForwarder, _ deadline: NIODeadline
+        for name: String, family: Int32, rules: [SystemNameRule], _ forwarder: LocalDNSForwarder, _ deadline: NIODeadline,
+        aliasesLeft: Int = ProxyAddressLookup.longestAliasChain
     ) async -> Reply {
         let query = DNSWireFormat.buildQuery(
             domain: name, txID: UInt16.random(in: .min ... .max), qtype: family == AF_INET6 ? 28 : 1
@@ -263,9 +266,15 @@ package final class ProxyAddressLookup: Sendable {
         guard let reply else { return .none }
         switch DNSWireFormat.extractRCode(from: reply) {
         case 0:
-            let found = DNSWireFormat.addresses(in: reply, family: family)
+            let found = DNSWireFormat.answer(in: reply, family: family)
             if !found.addresses.isEmpty { return .addresses(Answer(addresses: found.addresses, ttl: TimeInterval(found.ttl))) }
-            return DNSWireFormat.isTruncated(reply) ? .none : .empty
+            if DNSWireFormat.isTruncated(reply) { return .none }
+            guard let alias = found.alias else { return .empty }
+            // The server left the alias's own address to be asked for, by the rules for that name.
+            guard aliasesLeft > 0, Self.fitsDNS(alias) else { return .none }
+            let reply = await self.reply(for: alias, family: family, rules: rules, forwarder, deadline, aliasesLeft: aliasesLeft - 1)
+            guard case .addresses(let answer) = reply else { return reply }
+            return .addresses(Answer(addresses: answer.addresses, ttl: min(answer.ttl, TimeInterval(found.ttl))))
         case 3: return .unknown
         default: return .none
         }

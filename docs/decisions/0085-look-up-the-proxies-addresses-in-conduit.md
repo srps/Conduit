@@ -135,4 +135,14 @@ Does not prove: that macOS reports the office network as the rehearsal did, a wa
 
 - Whether the lookup also covers the time before Conduit's DNS runs, at each start.
 
+A review on 2027-01-01 compared this lookup with macOS's own. These rare differences remain, each of which can lose a proxy or PAC host that macOS finds:
+
+- A VPN's DNS server on a port other than 53, while Conduit follows the VPN's servers.
+- A PAC host whose first address family does not connect while the other family's address takes more than 250 ms longer to arrive.
+- In an `/etc/resolver` file: `interface` and `flags`, a server with an interface (`fe80::1%en0`), a repeated directive, and a number that is not decimal. In the hosts file: names separated by commas, an address with an interface, and the further addresses of an alias's main name.
+- A service whose interface is `*`, and a server on `127.0.0.1:15053` that is not Conduit's.
+- A name written as `proxy.` to mean no search domain, a search domain past the eighth, a service's own search order beside its `DomainName`, and, while Conduit follows the VPN's servers, a domain marked as not for searching.
+- A PAC URL with an IPv6 zone or a shortened IPv4 address (`127.1`), a redirect with a body over the script's size limit, and a server that takes more than 14 s of the 15 s.
+- More than 256 resolver files, or a file over the size limits.
+
 One possible follow-up needs its own decision: let a proxy that signs in with Kerberos connect even without a safe answer, with NTLM and Basic off for that connection. Kerberos proves the proxy, so a false address gets no usable sign-in.

@@ -144,15 +144,21 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
                 .prefix(PushedResolverReading.networkServerLimit)
             guard !servers.isEmpty, (1...65535).contains(port) else { return [] }
             let interface = Self.interface(of: key, dns, in: store)
-            var domains = (dns["SupplementalMatchDomains"] as? [String] ?? []).map(TrustedNetwork.normalizedDomain)
-                .filter(DomainNameSyntax.isValid)
-            if domains.isEmpty, isFullTunnel(key, interface, in: store) { domains = PushedResolverReading.networkDomains(dns) }
-            return domains
-                .map { domain in
-                    let listed = servers.map { SystemNameRule.Server(address: $0, port: port) }
-                    return (SystemNameRule(domain: domain, servers: listed, interface: interface), (dns["SearchOrder"] as? NSNumber)?.intValue ?? 0)
-                }
+            let order = (dns["SearchOrder"] as? NSNumber)?.intValue ?? 0
+            let orders = (dns["SupplementalMatchOrders"] as? [NSNumber] ?? []).map(\.intValue)
+            var domains = claimedDomains(dns).map { (name: $0.name, order: $0.index < orders.count ? orders[$0.index] : order) }
+            if domains.isEmpty, isFullTunnel(key, interface, in: store) {
+                domains = PushedResolverReading.networkDomains(dns).map { ($0, order) }
+            }
+            let listed = servers.map { SystemNameRule.Server(address: $0, port: port) }
+            return domains.map { (SystemNameRule(domain: $0.name, servers: listed, interface: interface), $0.order) }
         }
+    }
+
+    /// The valid domains that a service claims, each with its place in the service's list.
+    private static func claimedDomains(_ dns: [String: Any]) -> [(index: Int, name: String)] {
+        (dns["SupplementalMatchDomains"] as? [String] ?? []).map(TrustedNetwork.normalizedDomain).enumerated()
+            .filter { DomainNameSyntax.isValid($0.element) }.map { ($0.offset, $0.element) }
     }
 
     /// A full tunnel names its domains as `PushedResolverReading` reads them, without claiming them.
@@ -169,12 +175,15 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
     }
 
     private static func tunnelSearchDomains(_ store: [String: Any]) -> [String] {
-        var domains: [String] = []
+        var domains: [String] = [], claimed: [String] = []
         for key in store.keys.sorted() where key.hasSuffix("/DNS") && key != PushedResolverReading.dnsEntryKey {
             guard let dns = store[key] as? [String: Any], let interface = interface(of: key, dns, in: store),
                   PushedResolverReading.isTunnelInterface(interface) else { continue }
             domains += PushedResolverReading.networkDomains(dns).filter { !domains.contains($0) }
+            // macOS searches these too, unless the service says not to.
+            if (dns["SupplementalMatchDomainsNoSearch"] as? NSNumber)?.boolValue != true { claimed += claimedDomains(dns).map(\.name) }
         }
+        for domain in claimed where !domains.contains(domain) { domains.append(domain) }
         return Array(domains.prefix(PushedResolverReading.networkDomainLimit))
     }
 

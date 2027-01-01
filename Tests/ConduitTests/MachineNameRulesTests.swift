@@ -86,6 +86,34 @@ final class MachineNameRulesTests: XCTestCase {
         XCTAssertEqual(found("en0", overrides: 1), [])
     }
 
+    /// The order is the domain's own, by its place in the list, also past an entry that is no domain.
+    func testAServicesOrderForADomainPutsItsRuleFirst() {
+        func service(_ orders: [Int]?, _ server: String) -> [String: Any] {
+            var dns: [String: Any] = ["SupplementalMatchDomains": ["", "corp.example"], "ServerAddresses": [server], "SearchOrder": 50]
+            dns["SupplementalMatchOrders"] = orders
+            return dns
+        }
+        let found = MachineNameRules.serviceRules([
+            "State:/Network/Service/a/DNS": service([1, 200], "192.0.2.1"), "State:/Network/Service/b/DNS": service([300, 100], "192.0.2.2"),
+            "State:/Network/Service/c/DNS": service(nil, "192.0.2.3"),
+        ])
+        XCTAssertEqual(found.map(\.order), [200, 100, 50])
+    }
+
+    /// macOS searches a tunnel's claimed domains too, after those it lists for that, unless it says not to.
+    func testATunnelsClaimedDomainsAreSearchedUnlessItSaysNo() {
+        func found(noSearch: Int) -> [String] {
+            MachineNameRules(readStore: { _ in [
+                "State:/Network/Service/vpn/DNS": [
+                    "SupplementalMatchDomains": ["claimed.example", "listed.example"], "SearchDomains": ["listed.example"],
+                    "SupplementalMatchDomainsNoSearch": noSearch, "ServerAddresses": ["192.0.2.53"], "InterfaceName": "utun6",
+                ] as [String: Any],
+            ] }).read().tunnelSearchDomains
+        }
+        XCTAssertEqual(found(noSearch: 0), ["listed.example", "claimed.example"])
+        XCTAssertEqual(found(noSearch: 1), ["listed.example"])
+    }
+
     /// Reading a pipe nobody writes to would hold every lookup.
     func testAPipeInTheResolverDirectoryIsPassedOver() throws {
         XCTAssertEqual(mkfifo(directory.appendingPathComponent("resolver/pipe.example").path, 0o644), 0)

@@ -226,18 +226,27 @@ package enum DNSWireFormat {
     /// Every address of `family` in the answer section, in order, each once, and the lowest TTL of that section: a CNAME on the
     /// way to the address bounds how long the address may be kept.
     package static func addresses(in response: [UInt8], family: Int32) -> (addresses: [String], ttl: UInt32) {
+        let answer = answer(in: response, family: family)
+        return (answer.addresses, answer.ttl)
+    }
+
+    /// `addresses`, and the last name that the answer's CNAMEs lead to, when there is one.
+    package static func answer(in response: [UInt8], family: Int32) -> (addresses: [String], ttl: UInt32, alias: String?) {
         let (wanted, length): (UInt16, Int) = family == AF_INET6 ? (28, 16) : (1, 4)
         var found: [String] = []
         var lowest: UInt32?
+        var aliases: [String: String] = [:]
+        var name = extractDomainName(from: response).lowercased()
         var offset = 4
         guard let questionCount = readUInt16(from: response, at: &offset),
-              let answerCount = readUInt16(from: response, at: &offset) else { return ([], 0) }
+              let answerCount = readUInt16(from: response, at: &offset) else { return ([], 0, nil) }
         offset = 12
         for _ in 0..<questionCount {
-            guard skipName(in: response, offset: &offset), offset + 4 <= response.count else { return ([], 0) }
+            guard skipName(in: response, offset: &offset), offset + 4 <= response.count else { return ([], 0, nil) }
             offset += 4
         }
         for _ in 0..<answerCount {
+            var ownerOffset = offset
             guard skipName(in: response, offset: &offset), offset + 10 <= response.count,
                   let type = readUInt16(from: response, at: &offset),
                   readUInt16(from: response, at: &offset) != nil, // CLASS
@@ -251,9 +260,15 @@ package enum DNSWireFormat {
                ).ipAddress, !found.contains(address) {
                 found.append(address)
             }
+            var target = offset
+            if type == 5, let owner = readName(in: response, offset: &ownerOffset), let labels = readName(in: response, offset: &target) {
+                aliases[owner.joined(separator: ".")] = labels.joined(separator: ".")
+            }
             offset += Int(rdLength)
         }
-        return (found, lowest ?? 0)
+        var alias: String?
+        while let next = aliases.removeValue(forKey: name) { (name, alias) = (next, next) }
+        return (found, lowest ?? 0, alias)
     }
 
     /// Whether `domain` is a `.local` name, which belongs to multicast DNS and
