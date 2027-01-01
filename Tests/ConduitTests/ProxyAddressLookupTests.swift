@@ -52,66 +52,6 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(literal.compactMap(\.ipAddress), ["192.0.2.9"], "an address needs no lookup")
     }
 
-    /// Every Mac's hosts file lists `broadcasthost`, so an answer for it that the lookup's own rules do not give is macOS's.
-    func testWhileConduitsDNSStartsNobodyIsAskedAndThenTheOneItBecomesIs() async throws {
-        let corp = try await dns("corp.example", Self.proxyIP)
-        useTable([Self.server], manual: true)
-        let lookup = try await start(endpoints: [Self.server: corp.port], active: false)
-        let resolver = AddressFamilyAwareResolver(group: MultiThreadedEventLoopGroup.singleton, proxyAddresses: lookup)
-        let answered = NIOLockedValueBox(0)
-        func ask(_ name: String) -> EventLoopFuture<[SocketAddress]> {
-            let found = resolver.initiateAQuery(host: name, port: 80)
-            found.whenComplete { _ in answered.withLockedValue { $0 += 1 } }
-            return found
-        }
-
-        lookup.expectForwarder()
-        let own = ask(Self.proxy), machine = ask("broadcasthost")
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(answered.withLockedValue { $0 }, 0, "a lookup waits while DNS starts")
-        XCTAssertEqual(corp.totalQueries, 0)
-        lookup.use(forwarder)
-        let found = try await own.get()
-        XCTAssertEqual(found.compactMap(\.ipAddress), [Self.proxyIP])
-        do {
-            _ = try await machine.get()
-            XCTFail("macOS answered although Conduit's DNS started")
-        } catch {}
-
-        lookup.use(nil)
-        lookup.expectForwarder()
-        let waiting = ask("broadcasthost")
-        lookup.use(nil)
-        let fromMacOS = try await waiting.get()
-        XCTAssertEqual(fromMacOS.compactMap(\.ipAddress), ["255.255.255.255"], "DNS that did not start leaves the name to macOS")
-    }
-
-    func testALookupThatAStopEndsFailsWithoutAReport() async throws {
-        let doh = try await dohProvider(silent: true)
-        let lookup = try await start(doh: doh)
-        let running = Task { try await lookup.addresses(of: Self.proxy, family: AF_INET) }
-        try await Task.sleep(for: .milliseconds(100))
-        lookup.close()
-        lookup.use(nil)
-        do {
-            let found = try await running.value
-            XCTFail("found \(found)")
-        } catch {}
-        XCTAssertFalse(events.withLockedValue { $0 }.contains { $0.event == "dns.proxy_host_lookup_failed" })
-    }
-
-    func testAStartThatNeverSettlesFailsALookupAndDoesNotAskMacOS() async throws {
-        let lookup = try await start(active: false, limit: .milliseconds(200))
-        lookup.expectForwarder()
-        let resolver = AddressFamilyAwareResolver(group: MultiThreadedEventLoopGroup.singleton, proxyAddresses: lookup)
-        do {
-            let found = try await resolver.initiateAQuery(host: "broadcasthost", port: 80).get()
-            XCTFail("macOS answered: \(found)")
-        } catch {
-            XCTAssertTrue(error is AddressFamilyAwareResolver.ResolutionError, "\(error)")
-        }
-    }
-
     func testTheHostsFileAnswersBeforeEveryRule() async throws {
         let corp = try await dns("corp.example", Self.proxyIP)
         useTable([Self.server], manual: true)

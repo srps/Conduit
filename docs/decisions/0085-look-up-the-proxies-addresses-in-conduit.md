@@ -1,7 +1,7 @@
 # 0085: Conduit looks up its proxies' addresses itself
 
 - Date: 2026-12-31
-- Decision: accepted (owner, 2027-01-01, #596; item 2's rule for a start added and accepted the same day)
+- Decision: accepted (owner, 2027-01-01, #596)
 - Implementation: implemented
 - Validation: pending
 - Supersedes: none
@@ -32,9 +32,6 @@ Four principles follow from what the owner asked for:
 
 1. **Which names.** The names 0050 item 8 protects: every upstream proxy, every proxy a PAC answer names, and the PAC file's host. Every connection to a proxy uses the lookup, health checks and retries included.
 2. **When.** While **Manage system DNS** is on and Conduit runs its DNS, whether the entry is there or not. With either off, lookups go to macOS as today.
-   - **While it starts.** The proxy starts before DNS. In between, a proxy's name is asked of nobody: a request for it waits, at most 10 s. The PAC file and the first check of the proxies wait for DNS too, and the proxy's start does not wait for them.
-   - **If it cannot start.** Lookups go to macOS, as with **Manage system DNS** off, and the DNS error is shown. Otherwise a port that another program took would also cost the user the proxies, and on many VPNs every public site with them.
-   - **If it stops answering later.** Item 5 holds. Restarting Conduit or switching **Manage system DNS** off gives the lookups back to macOS.
 3. **Who answers.** The first of these that applies. An address written as numbers needs no lookup.
    1. `/etc/hosts`. Only an administrator can change that file.
    2. The longest matching rule for the name's domain. The rules are Conduit's split DNS, the VPN's own (already followed, unless `dns.followVPNResolvers` is off), and other tools' rules from item 4. For the same domain, Conduit's own rule comes first.
@@ -60,8 +57,6 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 - **Ask the user when it happens.** The Mac has no DNS until they answer, and a hung Conduit may not be able to ask.
 - **Keep asking macOS, and refuse to sign in while the entry is gone.** Smaller. But macOS keeps answers for a while, so a false address can outlast the fallback. It also stops sign-ins on trusted networks.
 - **Remember the last good address.** Rejected in 0058: it goes stale when a proxy moves.
-- **Start DNS before the proxy.** No wait is needed then. But the DNS that comes with a proxy Start is decided only once the proxy runs ([0036](0036-conditional-dns-activation.md)).
-- **Refuse macOS also when Conduit's DNS cannot start.** Safer on a hostile network, which cannot normally cause that failure. But nothing starts DNS again by itself, so the proxies stay lost until the user changes a setting.
 - **Follow no rule of another tool.** Simpler. But a proxy whose name only such a tool knows works today and would stop.
 - **Follow every rule of another tool, as macOS does.** A rule left behind can name an address that a hostile network owns. That is the exposure this decision closes.
 - **Read the rules from `scutil --dns`.** It prints what macOS uses, but its format is not documented. The files are documented in `resolver(5)`, and Conduit already reads the network services' DNS settings.
@@ -69,8 +64,6 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 ## Consequences
 
 - While Conduit's DNS hangs, new proxy connections stop on every network, a trusted one included, because the forwarder is what would ask the trusted network. An answer kept under item 6 and a rule of another tool still work. Other programs keep their DNS.
-- A request in the first moment after a start waits for DNS. Until the PAC file has loaded, requests go to the configured proxies, as after every VPN change.
-- If Conduit's DNS cannot start, a network can answer a proxy's name, as today.
 - While only the helper is down, proxies keep working wherever Conduit's own DNS can find them.
 - A lookup no longer passes through the relay and macOS, so it does not depend on the helper. What macOS remembers from before a VPN connects no longer holds up the proxies.
 - Conduit now chooses among rules as macOS does. If the two ever differ, a proxy can get another address in Conduit than in other programs, or none.
@@ -86,9 +79,6 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 - A lookup of a proxy's name never starts another one through that proxy.
 - A "no such name" from before a VPN connects does not stop the first attempt after the VPN's servers are in use.
 - One fallback gives at most one notification.
-- From a start until Conduit's DNS has started or failed to, no proxy's name is asked of macOS. Every way a start can end also ends the wait. When another DNS start is in flight, that one ends it.
-- A Stop of DNS and the proxy fails every lookup until both are down, so none ends up with macOS on the way.
-- Before the first check of the proxies, a start does not go direct because the VPN is off.
 
 Each needs a unit test. The second also needs a `pm-sim` scenario, with a network DNS server that gives a false address for the proxy, and a stand-in at that address that records what it receives. The fourth needs one with DNS over HTTPS and a proxy that has a name. The fifth extends `dns-name-missed-before-vpn-servers`.
 
@@ -110,24 +100,18 @@ The design is disproved if a sign-in reaches an address that an untrusted networ
 | The same address as before | `testTheLongestRuleWinsAndConduitsOwnComesFirstForOneDomain`, `testARuleBehindATunnelIsAskedThroughThatTunnelOnly`, `MachineNameRulesTests` | |
 | No lookup through its own proxy | `testDNSOverHTTPSGoesDirectAndNeverThroughTheLocalProxy` | `dns-proxy-address-over-doh` |
 | No wait after a VPN connects | `testANameThatDoesNotExistIsAskedAgainEachTime`, `testALookupInFlightWhenItIsSwitchedOffGivesNothing` | `dns-name-missed-before-vpn-servers` |
-| Nobody is asked during a start | `testWhileConduitsDNSStartsNobodyIsAskedAndThenTheOneItBecomesIs`, `testAStartThatNeverSettlesFailsALookupAndDoesNotAskMacOS`, `RuntimeHostDNSEntryTests.testAStartAsksMacOSForNoProxyBeforeItsDNSRuns`, `testAProxyStartWithItsDNSCompanionWaitsTheSameWay`, `testADNSThatCannotStartLeavesTheProxiesNamesToMacOS`, `testAProxyThatCannotBindEndsTheWait`, `testAProxyStartBesideADNSStartInFlightLeavesTheWaitToIt`, `testALookupThatSettlesBeforeTheListenerRunsLosesNothing` | `dns-proxy-address-at-start` |
-| No lookup ends up with macOS during a Stop | `RuntimeHostDNSEntryTests.testAStopWhileDNSStartsFailsWhatWaitsAndAsksMacOSForNothing`, `ProxyAddressLookupTests.testALookupThatAStopEndsFailsWithoutAReport` | |
-| Nothing goes direct before the first check | `RuntimeHostDNSEntryTests.testAStartWithTheVPNOffSendsNothingDirectBeforeItsFirstCheck` | |
 | One notification | `RuntimeHostDNSEntryTests.testAMissingEntryIsToldOnceUntilItWasBack`, `testAStopDuringAGapTellsNothing`, `AppStateHarnessTests.testAMissingDNSEntryPostsOneNotificationOnceItHasLasted` | |
 
-The code settles nine points that the decision leaves open:
+The code settles eight points that the decision leaves open:
 
 - With `dns.followVPNResolvers` off, a rule in the VPN's own DNS settings is still followed for a proxy's name, through the VPN's tunnel, as macOS did before. Otherwise the third invariant would not hold.
 - A redirect from an `http` PAC address is followed at most 10 times, and each host name on the way is looked up the same way.
 - A full-tunnel VPN whose own DNS stays first is not a missing entry, so it gives no notification.
-- After DNS has started, lookups also wait for the first reading of the network's and the VPN's servers, at most 1 s. A lookup before it would go to DNS over HTTPS.
 - While Conduit's DNS restarts, a lookup waits for it for at most 2 s.
 - A lookup takes at most 10 s in all, and fetching the PAC file at most 15 s.
 - The PAC file is fetched as soon as its host's IPv4 address is known. An IPv6 address that takes more than 250 ms longer is not used for that fetch.
 - A DNS answer cut off before its first address counts as no answer. Conduit does not ask again over TCP.
 - The PAC preview in Settings still asks macOS. Its script routes nothing.
-
-A second review, of the rule for a start, found seven more. Six are fixed. The seventh stays: a wake or a VPN change during a start can check the proxies twice, which costs one extra request without a sign-in.
 
 An independent review of the first version found ten defects, all fixed with tests where one could be written. The points about the 10 s limit and the cut-off answer come from it.
 
@@ -142,11 +126,13 @@ Office rehearsal (2027-01-01, a throwaway program over the same VPN): the runtim
 
 - Woken at the office with the network already trusted: the PAC file, a proxy and a sign-in were ready within 0.5 s.
 - Each of the three enabled proxies passed a request alone, with Kerberos. Requests also passed after a wake on the office network and with the DNS entry gone. Once the network was no longer trusted, no new sign-in was sent.
-- When Conduit starts, its proxy starts before its DNS. In the first three runs the PAC file's host and the proxies were looked up through macOS in between, and a sign-in went to an address found that way. Item 2's rule for a start closes that: with it, no sign-in came before DNS, which was ready 0.03 s after the proxy (one run).
+- When Conduit starts, its proxy starts before its DNS. In between, the PAC file's host and the proxies are still looked up through macOS, and a sign-in went to an address found that way, in each of three runs. Item 2 allows it, as Conduit does not run its DNS yet, but a hostile network can use it. Open.
 - After a network is trusted while Conduit is in direct mode, the proxies are tried again only at the next 60 s check.
 
 Does not prove: that macOS reports the office network as the rehearsal did, a wake with the VPN staying up, or a hostile network. The `pm-sim` network, tunnel and proxy are stand-ins on one Mac. The exposure was found by reading the code and has not been reproduced on a real network. The owner's check of the office network is open.
 
 ## Open questions
+
+- Whether the lookup also covers the time before Conduit's DNS runs, at each start.
 
 One possible follow-up needs its own decision: let a proxy that signs in with Kerberos connect even without a safe answer, with NTLM and Basic off for that connection. Kerberos proves the proxy, so a false address gets no usable sign-in.

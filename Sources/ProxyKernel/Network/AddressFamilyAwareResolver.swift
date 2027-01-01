@@ -143,12 +143,8 @@ package final class AddressFamilyAwareResolver: Resolver, Sendable {
         }
         if let proxyAddresses, proxyAddresses.isActive {
             return eventLoop.makeFutureWithTask {
-                let deadline = NIODeadline.now() + ProxyAddressLookup.budget
                 do {
-                    guard try await proxyAddresses.answers(by: deadline) else {
-                        return try await resolve(host: host, port: port, family: family, on: eventLoop, lookupQueue: lookupQueue).get()
-                    }
-                    return try await proxyAddresses.addresses(of: host, family: family, within: deadline - .now()).map {
+                    return try await proxyAddresses.addresses(of: host, family: family).map {
                         try SocketAddress(ipAddress: $0, port: port)
                     }
                 } catch let failure as ProxyAddressLookup.Failure {

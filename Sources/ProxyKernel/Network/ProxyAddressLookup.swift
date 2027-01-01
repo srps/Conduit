@@ -12,8 +12,7 @@ import NIOCore
 /// network's DNS gave macOS ever receives a sign-in.
 ///
 /// The hosts file answers first, then the longest matching rule, then the forwarder, asked in-process. Without an answer the lookup
-/// fails; it never asks macOS instead. Without a forwarder in `use` it is off, and callers ask macOS. Between `expectForwarder` and
-/// `use` nobody is asked: callers wait in `answers()` for which of the two it becomes.
+/// fails; it never asks macOS instead. Without a forwarder in `use` it is off, and callers ask macOS.
 package final class ProxyAddressLookup: Sendable {
     package enum Failure: String, Error, Hashable, Sendable {
         /// Every server asked said that the name does not exist.
@@ -37,7 +36,6 @@ package final class ProxyAddressLookup: Sendable {
     private static let ruleServerTimeout: TimeAmount = .milliseconds(2000)
     /// A DNS section edit restarts the forwarder; a lookup waits this many steps of 100 ms for it.
     private static let forwarderRestartSteps = 20
-    private static let startingStep: TimeAmount = .milliseconds(20)
 
     private struct Key: Hashable {
         let name: String
@@ -55,15 +53,9 @@ package final class ProxyAddressLookup: Sendable {
         let ttl: TimeInterval
     }
 
-    private enum Pause { case starting, closed }
-
     private struct State {
         /// Nil while the lookup is off.
         var forwarder: LocalDNSForwarder?
-        /// Set while neither Conduit's DNS nor macOS is asked.
-        var pause: Pause?
-        /// Counts `close` calls, so a lookup that waited through one fails even when it looks again only after the next `use`.
-        var closings: UInt64 = 0
         var context: Context?
         /// Names the context; a lookup started under an older one is not joined and stores nothing.
         var generation: UInt64 = 0
@@ -94,45 +86,12 @@ package final class ProxyAddressLookup: Sendable {
         self.limit = limit
     }
 
-    /// Whether macOS may not be asked now.
-    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil || $0.pause != nil } }
-
-    package var isStarting: Bool { state.withLockedValue { $0.pause == .starting } }
-
-    /// Holds every lookup until `use` says who answers. The caller must call `use` on every way out.
-    package func expectForwarder() {
-        state.withLockedValue { state in
-            if state.forwarder == nil { state.pause = .starting }
-        }
-    }
-
-    /// The proxy is about to stop: every lookup fails until `use`, those that wait included, so none of them ends up with macOS.
-    package func close() {
-        use(nil)
-        state.withLockedValue { state in
-            state.pause = .closed
-            state.closings &+= 1
-        }
-    }
-
-    /// Whether this lookup answers rather than macOS, once Conduit's DNS has started or failed to. One that does neither by `deadline`
-    /// still answers, with a failure, so macOS is never asked by default.
-    package func answers(by deadline: NIODeadline) async throws -> Bool {
-        let closings = state.withLockedValue { $0.closings }
-        while isStarting, NIODeadline.now() < deadline {
-            try await Task.sleep(for: .nanoseconds(Self.startingStep.nanoseconds))
-        }
-        return try state.withLockedValue { state in
-            guard state.pause != .closed, state.closings == closings else { throw Failure.forwarderStopped }
-            return state.forwarder != nil || state.pause != nil
-        }
-    }
+    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil } }
 
     /// Given the forwarder while **Manage system DNS** is on and Conduit runs its DNS, and nil otherwise.
     package func use(_ forwarder: LocalDNSForwarder?) {
         state.withLockedValue { state in
             state.forwarder = forwarder
-            state.pause = nil
             state.context = nil
             state.generation &+= 1
             state.kept = [:]
@@ -143,12 +102,10 @@ package final class ProxyAddressLookup: Sendable {
     /// not the lookup, which others may share.
     package func addresses(of host: String, family: Int32, within budget: TimeAmount = ProxyAddressLookup.budget) async throws -> [String] {
         let key = Key(name: ProxyHostNames.normalize(host), family: family)
-        let closings = state.withLockedValue { $0.closings }
         do {
             return try await shared(key, deadline: .now() + budget)
         } catch let failure as Failure {
-            // A lookup the proxy's own Stop ended is no failure to tell of.
-            if state.withLockedValue({ $0.pause != .closed && $0.closings == closings }) { report(failure, name: key.name) }
+            report(failure, name: key.name)
             throw failure
         }
     }

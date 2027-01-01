@@ -400,8 +400,6 @@ final class HeldTCPListener {
 
 /// The machine surfaces the module tests manage: the system proxy and environment for the proxy, the system DNS for DNS.
 private let proxyAndDNS = PlatformIntegrationConfig(manageSystemProxy: true, manageEnvironmentVariables: true, manageSystemDNS: true)
-/// Without **Manage system DNS** a proxy Start awaits its PAC fetch before it binds (decision 0085), which is how a test holds it there.
-private let proxyHeldByItsPAC = PlatformIntegrationConfig(manageSystemProxy: true, manageEnvironmentVariables: true)
 
 /// The per-module lifecycle facade of the actual `RuntimeHost` (decisions 0031, 0035, 0036 and 0037), over a `FakeMachine` and a scratch
 /// root. Each test drives the package facade the daemon and `pm-sim` use, and reads the machine, the files and the typed events.
@@ -622,7 +620,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
     /// leaves no listener and no surface, and the saved disable stays a fact.
     @RuntimeActor func testADNSDisableSavedBeforeTheProxyBindsHoldsTheProxyStart() async throws {
         let fetch = HeldPACFetch()
-        let (host, harness) = try await launch(platform: proxyHeldByItsPAC, dnsForwarderEnabled: true, heldPAC: fetch)
+        let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: true, heldPAC: fetch)
         let start = Task { try await host.startProxy(conditionalDNS: true) }
         for _ in 0..<5_000 where !fetch.isHeld {
             try await Task.sleep(for: .milliseconds(1))
@@ -657,7 +655,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
     @RuntimeActor func testAStartThatThrowsAfterAuthorizationLeavesNoGrantForItsUnsettledMembers() async throws {
         let fetch = HeldPACFetch()
         let (host, harness) = try await launch(
-            platform: proxyHeldByItsPAC, dnsForwarderEnabled: true,
+            platform: proxyAndDNS, dnsForwarderEnabled: true,
             tunnels: [TunnelDefinition(localPort: try freeTCPPort(), remoteHost: "127.0.0.1", remotePort: 9)],
             heldPAC: fetch
         )

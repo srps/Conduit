@@ -38,85 +38,12 @@ extension RuntimeHost {
 
     private func setDNSServing(_ serving: DNSServing) {
         dnsServing = serving
-        proxyLookupOpening?.cancel()
-        proxyLookupOpening = nil
-        if serving == .entry { proxyLookupClosed = false }
-        if proxyLookupClosed {
-            // `endProxyLookupStop` opens it.
-        } else if serving == .entry, orchestrator.proxyAddresses.isStarting {
-            openProxyLookupOnceTheNetworkIsRead()
-        } else {
-            orchestrator.setLooksUpProxyAddresses(serving == .entry)
-        }
+        orchestrator.setLooksUpProxyAddresses(serving == .entry)
         replacedDNSDue = false
         dnsEntryCheck?.cancel()
         dnsEntryCheck = nil
         watchDNSEntryGap()
     }
-
-    /// Before the proxy starts: whether `start` goes on to DNS that serves the Mac, in which case no proxy's name is looked up until
-    /// then. Returns what `endProxyLookupStart` takes, nil when there is nothing to end.
-    func beginProxyLookupStart(_ start: RuntimeLifecycleEffect) -> UInt64? {
-        let intent = workflow.dnsIntent
-        let startsDNS = start.active.contains(.dns) || (start.actions.dns == .conditionalActivation && intent.configured && !intent.fenced)
-        guard startsDNS, dnsServing != .entry, platformConfig.manageSystemDNS, heldRuntimeConfig.dnsForwarderEnabled else { return nil }
-        proxyLookupClosed = false
-        orchestrator.setLooksUpProxyAddresses(false)
-        proxyLookupStart = (proxyLookupStart.serial &+ 1, networkReadsLanded.withLockedValue { $0 })
-        orchestrator.expectProxyAddresses()
-        return proxyLookupStart.serial
-    }
-
-    /// The start is over, however it ended. DNS that does not serve leaves the proxies' names to macOS, as without **Manage system DNS**.
-    /// A DNS operation still in flight, this start's own teardown or another Start that got to DNS first, decides before that.
-    func endProxyLookupStart(_ serial: UInt64?) {
-        guard let serial else { return }
-        Task { [weak self] in
-            while let self, serial == proxyLookupStart.serial, dnsServing != .entry, !lanes.dns.isIdle {
-                do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
-            }
-            guard let self, serial == proxyLookupStart.serial, dnsServing != .entry, !proxyLookupClosed,
-                  orchestrator.proxyAddresses.isStarting else { return }
-            orchestrator.setLooksUpProxyAddresses(false)
-        }
-    }
-
-    /// Before a Stop of DNS and the proxy, which takes DNS down first. Returns what `endProxyLookupStop` takes.
-    func beginProxyLookupStop() -> UInt64 {
-        proxyLookupStart.serial &+= 1
-        proxyLookupOpening?.cancel()
-        proxyLookupOpening = nil
-        proxyLookupClosed = true
-        orchestrator.closeProxyAddresses()
-        return proxyLookupStart.serial
-    }
-
-    func endProxyLookupStop(_ serial: UInt64) {
-        guard serial == proxyLookupStart.serial, proxyLookupClosed else { return }
-        proxyLookupClosed = false
-        orchestrator.setLooksUpProxyAddresses(false)
-    }
-
-    /// The first reading brings the servers of a VPN and of a trusted network. A lookup before it would go to DNS over HTTPS, which can
-    /// stay silent on a VPN for as long as the lookup may take.
-    private func openProxyLookupOnceTheNetworkIsRead() {
-        let readsBefore = proxyLookupStart.readsBefore
-        proxyLookupOpening = Task { [weak self] in
-            let deadline = ContinuousClock.now + Self.firstNetworkReading
-            while let self, ContinuousClock.now < deadline {
-                if networkReadsLanded.withLockedValue({ $0 }) > readsBefore {
-                    applyPendingSplitDNSDetection()
-                    if dnsEntryHeldSet == nil { break }
-                }
-                do { try await Task.sleep(for: .milliseconds(20)) } catch { return } // DNS changed again, and says who answers itself.
-            }
-            guard let self, !Task.isCancelled else { return }
-            proxyLookupOpening = nil
-            orchestrator.setLooksUpProxyAddresses(dnsServing == .entry)
-        }
-    }
-
-    private static let firstNetworkReading: Duration = .seconds(1)
 
     /// Asks for a pass in its own delivery, so a caller in a synchronous turn never waits on the helper. `refresh` asks the helper even when
     /// nothing Conduit knows of has changed.

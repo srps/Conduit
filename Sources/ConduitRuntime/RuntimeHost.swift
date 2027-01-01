@@ -241,11 +241,6 @@ package final class RuntimeHost {
     var dnsServing = DNSServing.off {
         didSet { if dnsServing != oldValue { onControlStateChange?() } }
     }
-    /// Opens the lookup of the proxies' addresses after a start, and names that start and the last network reading before it (decision 0085).
-    var proxyLookupOpening: Task<Void, Never>?
-    var proxyLookupStart: (serial: UInt64, readsBefore: UInt64) = (0, 0)
-    /// A Stop of DNS and the proxy keeps the lookup closed until both are down, unless a newer Start takes it over.
-    var proxyLookupClosed = false
     let dnsEntryCheckInterval: Duration
     /// How long the entry may be missing before the user is told (decision 0085).
     let dnsEntryGapNotice: Duration
