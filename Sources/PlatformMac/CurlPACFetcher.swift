@@ -28,7 +28,7 @@ package enum CurlPACFetcher {
         guard url.user == nil, url.password == nil else {
             throw PACResolverError.fetchFailed("PAC URLs must not contain embedded credentials.")
         }
-        guard let proxyAddresses, proxyAddresses.isActive else {
+        guard let proxyAddresses, try await proxyAddresses.answers() else {
             return try await run(["--location", "--max-time", "15"], url, atMost: maxOutputBytes)
         }
         let deadline = ContinuousClock.now + timeLimit

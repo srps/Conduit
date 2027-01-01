@@ -7,7 +7,7 @@ import NIOPosix
 import PlatformMac
 import ProxyKernel
 
-/// `pm-sim dns-proxy-address-hostile-network`, `-office` and `-over-doh`: the actual host looks up its proxy's name by
+/// `pm-sim dns-proxy-address-hostile-network`, `-office`, `-at-start` and `-over-doh`: the actual host looks up its proxy's name by
 /// itself (decision 0085). The proxy's stand-in listens on loopback and counts every request that reaches it.
 enum ProxyAddressScenarios {
     private static let proxyName = "proxy.corp.example"
@@ -123,6 +123,53 @@ enum ProxyAddressScenarios {
         } verify: { events, check in
             let through = events.filter { $0.event == "dns.proxy_host_via_trusted_network" }.compactMap(\.detail)
             check("the lookups are reported as the trusted network's", through.contains { $0.contains("outcome=answered") })
+        }
+    }
+
+    /// The proxy listens before Conduit's DNS runs. A request in that gap waits, and then goes to the address the trusted network gave.
+    /// With Conduit's DNS port taken, the proxy still starts and the names are left to macOS.
+    @RuntimeActor
+    static func atStart() async throws -> ScenarioResult {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let standIn = try await openStandIn(group)
+        let doh = try await HangingListener.open(group: group)
+        ScenarioCleanup.register { await doh.close() }
+        return try await DNSEntryScenarios.run(
+            name: "dns-proxy-address-at-start",
+            proxy: UpstreamProxy(name: "Corp", host: proxyName, port: standIn.port, priority: 0),
+            dohPort: doh.port, serverAnswers: "127.0.0.1"
+        ) { stage, check in
+            try await stage.configure {
+                $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: [networkServer], domains: ["corp.example"])]
+            }
+            await stage.host.stopRuntime()
+            stage.pushed.primedReading = PushedResolverReading(network: NetworkResolver(
+                serviceID: "wifi", interface: "en0", servers: [networkServer], domains: ["corp.example"]
+            ))
+            let start = Task { try await stage.host.startRuntime() }
+            check("the proxy listens", try await stage.until { stage.host.status().bindings.proxyPort != nil })
+            let began = ContinuousClock.now
+            check("a request at once goes through the proxy", try await request(stage) == 200)
+            check("without waiting for DNS over HTTPS", ContinuousClock.now - began < .seconds(3))
+            check("the trusted network's server gave the address", stage.corp.count(proxyName) > 0)
+            try await start.value
+            check("the proxy saw the request", standIn.requests.contains { $0.contains(ProxiedRequest.host) })
+
+            await stage.host.stopRuntime()
+            let taken = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+            defer { taken.close(promise: nil) }
+            let port = taken.localAddress?.port ?? 0
+            try await stage.configure { $0.dnsForwarderPort = port }
+            try await stage.host.startRuntime()
+            check("with its port taken, DNS fails", stage.host.snapshot()?.dnsRunState == .failed)
+            check("the proxy runs", stage.host.status().bindings.proxyPort != nil)
+            check("the Mac keeps the network's DNS", stage.ownKey == nil)
+        } verify: { events, check in
+            let resumed = events.filter { $0.event == "connectivity.startup_resumed" }.compactMap(\.detail)
+            check("each start says who looks up the proxies", resumed == ["lookup=conduit", "lookup=conduit", "lookup=macos"])
+            let starts = events.map(\.event).filter { ["connectivity.startup_deferred", "connectivity.startup_resumed"].contains($0) }
+            check("each start first puts its checks off", starts == Array(repeating: ["connectivity.startup_deferred", "connectivity.startup_resumed"], count: 3).flatMap(\.self))
+            check("no lookup failed", !events.contains { $0.event == "dns.proxy_host_lookup_failed" })
         }
     }
 

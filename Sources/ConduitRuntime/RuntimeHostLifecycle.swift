@@ -454,6 +454,8 @@ extension RuntimeHost {
     /// `continueStart`, and every manager step checks its module's token under the manager's lock (`LifecycleLane`). The members settle
     /// together once all completed; then a requested companion runs on its own DNS lane with its own closed result.
     private func runStartEffect(_ start: RuntimeLifecycleEffect) async throws -> RuntimeModuleStartOutcome {
+        var proxyLookup: UInt64?
+        defer { endProxyLookupStart(proxyLookup) }
         if start.scope.contains(.proxy) {
             if start.restartsProxy, runtimeState().proxyIsUp {
                 // A restart stops the running listener and its surfaces first, under its own proxy token. The proxy it brings back up is
@@ -462,6 +464,7 @@ extension RuntimeHost {
                 await tearDown([.proxy], under: start, terminal: false)
                 try continueStart(start)
             }
+            proxyLookup = beginProxyLookupStart(start)
             do {
                 try await startProxyListener()
                 // None reads no saved password, so it neither warms the cache nor raises a Keychain prompt.

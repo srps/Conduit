@@ -1325,10 +1325,30 @@ package final class ProxyOrchestrator {
     )
     private let systemNames: any SystemNameRules
 
-    /// On while **Manage system DNS** is on and Conduit runs its DNS.
+    /// On while **Manage system DNS** is on and Conduit runs its DNS. Ends what `expectProxyAddresses` began, and then does what a proxy
+    /// start put off meanwhile.
     package func setLooksUpProxyAddresses(_ on: Bool) {
         proxyAddresses.use(on ? dnsForwarder : nil)
+        guard startAwaitsProxyAddresses else { return }
+        startAwaitsProxyAddresses = false
+        guard isProxyLive else { return }
+        emitEvent(.health, "connectivity.startup_resumed", detail: "lookup=\(on ? "conduit" : "macos")")
+        let lifecycle = lifecycleEpoch
+        Task {
+            async let pacRefreshed: Void = self.refreshPACRouting(force: true)
+            await self.probeAndResumeMonitoring(lifecycle: lifecycle)
+            await pacRefreshed
+        }
     }
+
+    /// Conduit's DNS starts right after the proxy, so no proxy's name is asked of macOS until it has started or failed to (decision 0085).
+    package func expectProxyAddresses() {
+        proxyAddresses.expectForwarder()
+    }
+
+    /// A proxy start left its PAC fetch and its probe to `setLooksUpProxyAddresses`: waiting for them would hold up the DNS start they
+    /// wait for.
+    private var startAwaitsProxyAddresses = false
 
     lazy var localProxyServer = LocalProxyServer(
         logger: logStore,
@@ -1649,6 +1669,7 @@ package final class ProxyOrchestrator {
     /// The rest of the proxy start admitted at `epoch`, its PAC and probe work, bind and publication, run as `proxyLifecycle`'s joinable
     /// completion.
     private func runProxyStart(epoch: Int) async throws {
+        startAwaitsProxyAddresses = false
         do {
             // A VPN report during startup supersedes the probe; the listener
             // is not up yet, so that report reacts to nothing and this probe
@@ -1657,7 +1678,7 @@ package final class ProxyOrchestrator {
             try ensureStartCurrent(epoch)
             var decidedUnder = routingGeneration
             applyDeferredDisconnectRouting()
-            await refreshPACRouting(force: true)
+            if !startAwaitsProxyAddresses { await refreshPACRouting(force: true) }
             try ensureStartCurrent(epoch)
 
             // The listeners bind as one effect, after any effect still running. Each part checks the epoch before it acts, so a stop admitted in
@@ -1695,7 +1716,7 @@ package final class ProxyOrchestrator {
                 try ensureStartCurrent(epoch)
                 decidedUnder = routingGeneration
                 applyDeferredDisconnectRouting()
-                await refreshPACRouting(force: true)
+                if !startAwaitsProxyAddresses { await refreshPACRouting(force: true) }
                 try ensureStartCurrent(epoch)
             }
 
@@ -1717,10 +1738,11 @@ package final class ProxyOrchestrator {
             }
             followProxyListenerInDNS(source: "proxy_started")
 
-            reconcileConnectivityMonitors(for: directCause)
+            // Put off as well: a health check without the probe's verdict would call proxies that are merely out of reach a failure.
+            if !startAwaitsProxyAddresses { reconcileConnectivityMonitors(for: directCause) }
             if pacRefetchAfterStart {
                 pacRefetchAfterStart = false
-                await refreshPACRouting(force: true)
+                if !startAwaitsProxyAddresses { await refreshPACRouting(force: true) }
             }
         } catch {
             // A superseded start owns nothing: the newer operation that superseded it owns the listeners, and its own teardown or start closes
@@ -2311,8 +2333,12 @@ package final class ProxyOrchestrator {
         // the upstream rotated DNS while we were asleep). Tier B will catch
         // any utun changes independently; this probe covers the upstream side.
         await refreshPACRouting(force: true)
-        // nil: a VPN report during the probe owns routing now.
-        guard let summary = await refreshConnectivityMode(), isProxyActive else { return }
+        await probeAndResumeMonitoring()
+    }
+
+    private func probeAndResumeMonitoring(lifecycle: Int? = nil) async {
+        // nil: a VPN report, or a stop or start, during the probe owns routing now.
+        guard let summary = await refreshConnectivityMode(lifecycle: lifecycle), isProxyActive else { return }
         let cause = snapshot.directModeCause
         if cause.isDirect {
             // A reachable upstream says nothing about the tunnel: a flap ends only with the reading the host asked the VPN
@@ -3263,6 +3289,13 @@ package final class ProxyOrchestrator {
     /// committed as the probe-less conservative cause, which the health
     /// loop or retry timer corrects once the reports settle.
     private func refreshConnectivityModeForStart() async -> UpstreamProbeSummary {
+        if proxyAddresses.isStarting {
+            if !startAwaitsProxyAddresses { emitEvent(.health, "connectivity.startup_deferred", detail: "reason=dns_starting") }
+            startAwaitsProxyAddresses = true
+            setDirectMode(deriveDirectModeCause(probeSummary: nil))
+            refreshUpstreamStatuses()
+            return UpstreamProbeSummary(results: [])
+        }
         for _ in 0..<Self.startupProbeAttempts {
             if let summary = await refreshConnectivityMode() { return summary }
         }

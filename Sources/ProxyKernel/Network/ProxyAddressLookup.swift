@@ -12,7 +12,8 @@ import NIOCore
 /// network's DNS gave macOS ever receives a sign-in.
 ///
 /// The hosts file answers first, then the longest matching rule, then the forwarder, asked in-process. Without an answer the lookup
-/// fails; it never asks macOS instead. Without a forwarder in `use` it is off, and callers ask macOS.
+/// fails; it never asks macOS instead. Without a forwarder in `use` it is off, and callers ask macOS. Between `expectForwarder` and
+/// `use` nobody is asked: callers wait in `answers()` for which of the two it becomes.
 package final class ProxyAddressLookup: Sendable {
     package enum Failure: String, Error, Hashable, Sendable {
         /// Every server asked said that the name does not exist.
@@ -36,6 +37,7 @@ package final class ProxyAddressLookup: Sendable {
     private static let ruleServerTimeout: TimeAmount = .milliseconds(2000)
     /// A DNS section edit restarts the forwarder; a lookup waits this many steps of 100 ms for it.
     private static let forwarderRestartSteps = 20
+    private static let startingStep: TimeAmount = .milliseconds(20)
 
     private struct Key: Hashable {
         let name: String
@@ -56,6 +58,8 @@ package final class ProxyAddressLookup: Sendable {
     private struct State {
         /// Nil while the lookup is off.
         var forwarder: LocalDNSForwarder?
+        /// Conduit's DNS is about to start, so neither it nor macOS is asked yet.
+        var starting = false
         var context: Context?
         /// Names the context; a lookup started under an older one is not joined and stores nothing.
         var generation: UInt64 = 0
@@ -86,12 +90,33 @@ package final class ProxyAddressLookup: Sendable {
         self.limit = limit
     }
 
-    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil } }
+    /// Whether macOS may not be asked now.
+    package var isActive: Bool { state.withLockedValue { $0.forwarder != nil || $0.starting } }
+
+    package var isStarting: Bool { state.withLockedValue { $0.starting } }
+
+    /// Holds every lookup until `use` says who answers. The caller must call `use` on every way out.
+    package func expectForwarder() {
+        state.withLockedValue { state in
+            if state.forwarder == nil { state.starting = true }
+        }
+    }
+
+    /// Whether this lookup answers rather than macOS, once Conduit's DNS has started or failed to. One that does neither within the
+    /// budget still answers, with a failure, so macOS is never asked by default.
+    package func answers() async throws -> Bool {
+        let deadline = NIODeadline.now() + limit
+        while isStarting, NIODeadline.now() < deadline {
+            try await Task.sleep(for: .nanoseconds(Self.startingStep.nanoseconds))
+        }
+        return isActive
+    }
 
     /// Given the forwarder while **Manage system DNS** is on and Conduit runs its DNS, and nil otherwise.
     package func use(_ forwarder: LocalDNSForwarder?) {
         state.withLockedValue { state in
             state.forwarder = forwarder
+            state.starting = false
             state.context = nil
             state.generation &+= 1
             state.kept = [:]

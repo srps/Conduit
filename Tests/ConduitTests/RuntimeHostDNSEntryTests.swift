@@ -88,6 +88,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
     /// comes up with `report`. `replaced` is an install from before decision 0082, `prepare` runs before the host opens.
     @RuntimeActor private func start(
         vpn: Bool = false, replaced: Bool = false, manages: Bool = true, dnsOnly: Bool = false, rebind: RebindGate? = nil,
+        companion: Bool = false, dnsState: ModuleRunState = .running,
         prepare: (InteractiveHostHarness, FakeNetworkLocationStore) throws -> Void = { _, _ in }
     ) async throws -> Running {
         let corp = try await FakeSplitDNSServer.start(domain: "corp.example", ip: corpIP)
@@ -127,11 +128,14 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         }
         if dnsOnly {
             _ = try await host.startDNS()
+        } else if companion {
+            let outcome = try await host.startProxy(conditionalDNS: true)
+            XCTAssertEqual(outcome.conditionalDNS, .started)
         } else {
             try await host.startRuntime()
         }
         await host.deliveries.drain()
-        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
+        XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, dnsState)
         return Running(host: host, harness: harness, locations: locations)
     }
 
@@ -224,6 +228,76 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         running.harness.pushedResolvers.reportEntry(false)
         let second = try await running.eventually { told() == 2 }
         XCTAssertTrue(second, "a new gap is told")
+    }
+
+    // MARK: - A start
+
+    /// A host with a PAC file, which the proxy's start would otherwise fetch before DNS runs.
+    @RuntimeActor private func withPAC(_ edit: @escaping (inout ProxyConfig) -> Void = { _ in }) -> (InteractiveHostHarness, FakeNetworkLocationStore) throws -> Void {
+        { harness, _ in
+            var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+            config.pacRoutingEnabled = true
+            config.pacURL = "http://pac.corp.example/proxy.pac"
+            edit(&config)
+            try ProxyConfigPersistence.save(config, in: harness.environment)
+            let pac = HeldPACFetch()
+            pac.release()
+            harness.pacEvaluator = pac
+        }
+    }
+
+    @RuntimeActor private func assertStartWaitedForDNS(_ running: Running, lookup: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let fetched = try await running.eventually { running.index("pac.refreshed") != nil }
+        XCTAssertTrue(fetched, "the PAC file is fetched once DNS has settled", file: file, line: line)
+        let resumed = try XCTUnwrap(running.index("connectivity.startup_resumed lookup=\(lookup)"), "\(running.lines)", file: file, line: line)
+        XCTAssertLessThan(try XCTUnwrap(running.index("connectivity.startup_deferred reason=dns_starting")), resumed, file: file, line: line)
+        XCTAssertLessThan(resumed, try XCTUnwrap(running.index("pac.refreshed")), file: file, line: line)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isStarting, file: file, line: line)
+    }
+
+    @RuntimeActor func testAStartAsksMacOSForNoProxyBeforeItsDNSRuns() async throws {
+        let running = try await start(prepare: withPAC())
+        try await assertStartWaitedForDNS(running, lookup: "conduit")
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        let direct = try await running.eventually { running.host.orchestrator.snapshot.directModeCause.isDirect }
+        XCTAssertTrue(direct, "the check put off finds no proxy and goes direct")
+        XCTAssertEqual(running.host.orchestrator.snapshot.runtimeStatus.state, .running)
+        XCTAssertNil(running.index("proxy_recovery."), "a proxy out of reach at a start is no failure to recover from")
+    }
+
+    /// The app's proxy Start, whose DNS is the companion of decision 0036.
+    @RuntimeActor func testAProxyStartWithItsDNSCompanionWaitsTheSameWay() async throws {
+        let running = try await start(companion: true, prepare: withPAC())
+        try await assertStartWaitedForDNS(running, lookup: "conduit")
+    }
+
+    /// Conduit's port is taken: the proxies' names go to macOS as without **Manage system DNS**, so the proxies are not lost with it.
+    @RuntimeActor func testADNSThatCannotStartLeavesTheProxiesNamesToMacOS() async throws {
+        let occupied = try HeldUDPPort()
+        let running = try await start(dnsState: .failed, prepare: withPAC { $0.dnsForwarderPort = occupied.port })
+        try await assertStartWaitedForDNS(running, lookup: "macos")
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
+        XCTAssertNotNil(running.host.status().bindings.proxyPort, "the proxy runs")
+        XCTAssertNotNil(running.host.snapshot()?.dnsError, "and the DNS error is shown")
+        XCTAssertNil(running.machine.dnsEntryStore.ownKey, "the Mac keeps the network's DNS")
+    }
+
+    @RuntimeActor func testAStartWithoutManageSystemDNSWaitsForNothing() async throws {
+        let running = try await start(manages: false, prepare: withPAC())
+        XCTAssertNil(running.index("connectivity.startup_deferred"))
+        XCTAssertNotNil(running.index("pac.refreshed"), "the PAC file is fetched before the listener binds")
+    }
+
+    @RuntimeActor func testAProxyThatCannotBindEndsTheWait() async throws {
+        let occupied = try HeldTCPListener()
+        let running = try await start(prepare: withPAC())
+        await running.host.stopRuntime()
+        await (try reload(running) { $0.localPort = occupied.port }).value
+        do {
+            try await running.host.startRuntime()
+            XCTFail("the proxy cannot bind its port")
+        } catch {}
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
     }
 
     /// An ask that fails while the entry is still in the store is no gap: macOS still asks Conduit.
@@ -554,6 +628,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertFalse(running.machine.dnsRelayRunning)
         XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertNil(running.host.snapshot()?.dnsError)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive, "the way back to macOS's answer for a proxy")
 
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: true), in: running.harness.environment)
         _ = await running.host.reloadConfiguration()

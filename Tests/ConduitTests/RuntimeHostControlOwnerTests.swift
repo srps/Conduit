@@ -258,6 +258,11 @@ final class RuntimeHostControlOwnerTests: XCTestCase {
         try await composed.host.startRuntime()
         XCTAssertEqual(composed.composition.service.incarnation, composed.host.incarnation)
 
+        // A start leaves its first check of the proxies until DNS runs (decision 0085), and the check changes the snapshot.
+        func checked() -> Bool { composed.host.orchestrator.eventLog.events.contains { $0.event == "connectivity.reprobe_scheduled" } }
+        for _ in 0..<2_000 where !checked() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(checked(), "the first check of the proxies ends")
+        await composed.host.deliveries.drain()
         let snapshot = try await composed.client.readSnapshot(deadline: deadline())
         XCTAssertEqual(snapshot.stamp.incarnation, composed.host.incarnation)
         XCTAssertEqual(snapshot.stamp.lifecycleRevision.rawValue, composed.host.workflow.generation)

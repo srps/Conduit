@@ -143,6 +143,9 @@ package final class AddressFamilyAwareResolver: Resolver, Sendable {
         }
         if let proxyAddresses, proxyAddresses.isActive {
             return eventLoop.makeFutureWithTask {
+                guard try await proxyAddresses.answers() else {
+                    return try await resolve(host: host, port: port, family: family, on: eventLoop, lookupQueue: lookupQueue).get()
+                }
                 do {
                     return try await proxyAddresses.addresses(of: host, family: family).map {
                         try SocketAddress(ipAddress: $0, port: port)
