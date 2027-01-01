@@ -1131,9 +1131,14 @@ final class DNSResolutionCore: @unchecked Sendable {
     func resolve(query queryBytes: [UInt8], ticket: QueryTicket, purpose: Purpose = .client) async -> [UInt8]? {
         guard queryBytes.count >= 12 else { return nil }
         let began = NIODeadline.now()
-        let first = await startAttempt(query: queryBytes, began: began, purpose: purpose, ticket: ticket, generation: ticket.generation).value
+        let first = await outcome(of: startAttempt(query: queryBytes, began: began, purpose: purpose, ticket: ticket, generation: ticket.generation))
         guard case .cancelled = first else {
             if case .finished(let reply) = first { return reply }
+            return nil
+        }
+
+        guard !Task.isCancelled else { // The caller gave up, so there is nobody to ask again for.
+            recordQuery(doh: false, cacheHit: false)
             return nil
         }
 
@@ -1154,7 +1159,7 @@ final class DNSResolutionCore: @unchecked Sendable {
             windowElapsed.withLockedValue { $0 = true }
             rerun.cancel()
         }
-        let outcome = await rerun.value
+        let outcome = await outcome(of: rerun)
         deadline.cancel()
         switch outcome {
         case .finished(let reply):
@@ -1166,6 +1171,11 @@ final class DNSResolutionCore: @unchecked Sendable {
             reportResetLookup(name: domain, outcome: "dropped", cause: cause, remaining: nil)
             return nil
         }
+    }
+
+    /// Waits for an attempt, and ends it when the caller is cancelled.
+    private func outcome(of attempt: Task<AttemptOutcome, Never>) async -> AttemptOutcome {
+        await withTaskCancellationHandler { await attempt.value } onCancel: { attempt.cancel() }
     }
 
     /// Runs one attempt in its own task, so a reset cancels the attempt and not the lookup that may re-run it.

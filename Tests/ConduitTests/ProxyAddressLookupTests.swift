@@ -254,6 +254,24 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(1500), "three servers would take 6 s")
     }
 
+    /// The forwarder's own attempts end with the lookup's limit too, whichever step they are at.
+    func testASilentForwarderHoldsALookupNoLongerThanItsLimit() async throws {
+        let quiet = try await silentServer()
+        for asksInternally in [true, false] {
+            if asksInternally { useTable([Self.server], manual: true) } else { table.withLockedValue { $0 = .empty } }
+            let lookup = try await start(
+                doh: try await dohProvider(silent: true), endpoints: [Self.server: quiet], patience: .seconds(5)
+            )
+            let began = ContinuousClock.now
+            do {
+                _ = try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(300))
+                XCTFail("a silent server answered")
+            } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .noAnswer) }
+            XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(2000), "one attempt would take 5 s")
+            await forwarder?.stop()
+        }
+    }
+
     func testAVPNsSearchDomainsComeBeforeTheDomainsItClaims() async throws {
         let corp = try await dns("de.corp.example", Self.proxyIP)
         table.withLockedValue { $0 = SplitDNSTable(manual: [], detected: [
@@ -327,7 +345,7 @@ final class ProxyAddressLookupTests: XCTestCase {
 
     private func start(
         doh: AnsweringDoHProvider? = nil, endpoints: [String: Int] = [:], active: Bool = true,
-        localProxyPort: @escaping @Sendable () -> Int? = { nil }
+        localProxyPort: @escaping @Sendable () -> Int? = { nil }, patience: TimeAmount? = nil
     ) async throws -> ProxyAddressLookup {
         var config = ProxyConfig.testFixture()
         config.upstreams = [UpstreamProxy(name: "Corp", host: Self.proxy, port: 8080, priority: 0)]
@@ -338,6 +356,11 @@ final class ProxyAddressLookupTests: XCTestCase {
         tuning.internalDomainTimeout = .milliseconds(300)
         tuning.internalAttemptTimeout = .milliseconds(300)
         tuning.dohRequestTimeout = 0.5
+        if let patience {
+            tuning.internalDomainTimeout = patience
+            tuning.internalAttemptTimeout = patience
+            tuning.dohRequestTimeout = Double(patience.nanoseconds) / 1e9
+        }
         let events = events, table = table, trust = trust, clock = clock
         let forwarder = LocalDNSForwarder(
             group: MultiThreadedEventLoopGroup.singleton, logger: RecordingLogSink(minLevel: .debug), configProvider: { frozen },
