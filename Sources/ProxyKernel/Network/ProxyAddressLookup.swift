@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
@@ -25,6 +26,8 @@ package final class ProxyAddressLookup: Sendable {
         /// The network or the rules changed under each attempt.
         case rulesChanging = "rules_changing"
         case overLimit = "over_limit"
+        /// Longer than DNS allows, in all or in one label.
+        case invalidName = "invalid_name"
     }
 
     /// Names kept and lookups in flight, each. A kept answer past it replaces the oldest; a new lookup past it fails.
@@ -103,11 +106,17 @@ package final class ProxyAddressLookup: Sendable {
     package func addresses(of host: String, family: Int32, within budget: TimeAmount = ProxyAddressLookup.budget) async throws -> [String] {
         let key = Key(name: ProxyHostNames.normalize(host), family: family)
         do {
+            guard Self.fitsDNS(key.name) else { throw Failure.invalidName }
             return try await shared(key, deadline: .now() + budget)
         } catch let failure as Failure {
-            report(failure, name: key.name)
+            report(failure, name: String(key.name.prefix(DomainNameSyntax.maxLength)))
             throw failure
         }
+    }
+
+    /// Only the lengths: a name in use may hold an underscore, which `DomainNameSyntax` refuses.
+    private static func fitsDNS(_ name: String) -> Bool {
+        name.utf8.count <= DomainNameSyntax.maxLength && name.utf8.split(separator: UInt8(ascii: ".")).allSatisfy { $0.count <= DomainNameSyntax.maxLabelLength }
     }
 
     private func shared(_ key: Key, deadline: NIODeadline) async throws -> [String] {

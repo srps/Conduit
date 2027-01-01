@@ -37,6 +37,18 @@ final class PinnedPACFetchTests: XCTestCase {
         XCTAssertEqual(script, Self.script)
     }
 
+    /// A name that does not fit in a DNS query must not end the process.
+    func testAHostNameTooLongForDNSFailsTheFetch() async throws {
+        let (lookup, port) = try await start()
+        for label in [64, 256] {
+            await assertFails(try url("http://\(String(repeating: "a", count: label)).example:\(port)/proxy.pac"), lookup, "invalid_name")
+        }
+        let long = Array(repeating: String(repeating: "a", count: 63), count: 4).joined(separator: ".")
+        await assertFails(try url("http://\(long):\(port)/proxy.pac"), lookup, "invalid_name")
+        system.set(hosts: ["pac.corp.example": ["127.0.0.1"]])
+        await assertFails(try url("http://pac.corp.example:\(port)/too-long"), lookup, "invalid_name")
+    }
+
     func testWithoutAnAddressAndOnAnEndlessRedirectTheFetchFails() async throws {
         let (lookup, port) = try await start()
         await assertFails(try url("http://pac.corp.example:\(port)/proxy.pac"), lookup, "address")
@@ -163,6 +175,7 @@ final class PinnedPACFetchTests: XCTestCase {
             let head = String(buffer: unwrapInboundIn(data))
             let port = context.channel.localAddress?.port ?? 0
             let target = head.hasPrefix("GET /moved ") ? "http://files.corp.example:\(port)/proxy.pac"
+                : head.hasPrefix("GET /too-long ") ? "http://\(String(repeating: "a", count: 256)).example:\(port)/proxy.pac"
                 : head.hasPrefix("GET /loop ") ? "http://pac.corp.example:\(port)/loop" : nil
             let script = head.hasPrefix("GET /longer ") ? script + "x" : script
             let reply = target.map { "HTTP/1.1 302 Found\r\nLocation: \($0)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
