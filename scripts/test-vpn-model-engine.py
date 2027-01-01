@@ -465,7 +465,7 @@ class EvidenceTests(unittest.TestCase):
         required = ci.expected(check.SPECS, True)
         self.assertCountEqual(actual, required.keys(), "Repair the release matrix so each engine runs its "
                               "checks, mutants and controls exactly once (decision 0071).")
-        self.assertEqual(len(actual), 139, "Account for 60 tlx results, 59 direct TLC results, six progress "
+        self.assertEqual(len(actual), 151, "Account for 66 tlx results, 65 direct TLC results, six progress "
                          "proofs and 14 proof controls. Update this count with the verification log (0071).")
         self.assertEqual([s.name for s in required.values() if s.final_liveness and "tlc" not in s.engines],
                          ["liveness-restart-helper-store-outage"])

@@ -7,7 +7,7 @@
 /// `NWPathMonitor` reports updates in which nothing the proxy depends on has
 /// moved (#101: a pair every ~75 s for hours, with the VPN off). Only the
 /// `Field`s decide whether the orchestrator resets DNS transports and
-/// refetches PAC; the hosts' system DNS reconcile runs for every settled
+/// refetches PAC; the host asks for the DNS entry again on every settled
 /// report (`NetworkPathReports`). `isExpensive` and `isConstrained` are carried for the log
 /// line but are not material: they are cost hints (hotspot, Low Data Mode)
 /// that change no route, resolver or gateway, and a switch to a hotspot that

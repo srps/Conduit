@@ -217,11 +217,6 @@ package final class AppleScriptPrivilegeClient: PrivilegeClient, @unchecked Send
         case .disableAutoproxy:
             guard let service = values.first else { throw PrivilegeClientError.executionFailed("disableAutoproxy requires service") }
             return "/usr/sbin/networksetup -setautoproxystate \(service.shellQuoted) off"
-        case .setDNSServers:
-            guard values.count >= 2 else { throw PrivilegeClientError.executionFailed("setDNSServers requires service and servers") }
-            let s = values[0].shellQuoted
-            let servers = values.dropFirst().map { $0.shellQuoted }.joined(separator: " ")
-            return "/usr/sbin/networksetup -setdnsservers \(s) \(servers)"
         case .startDNSRelay, .stopDNSRelay, .startTCPRelay, .stopTCPRelay:
             throw PrivilegeClientError.executionFailed("Relay commands require the privileged helper")
         case .ping:
@@ -500,44 +495,28 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
         return nil
     }
 
-    /// No AppleScript fallback; an older helper that fails these but answers a ping reads `.unsupported`.
-    package func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply {
-        guard FileManager.default.fileExists(atPath: binaryPath) else { return .unsupported }
-        let (command, values) = request.wire
-        try validate(command: command, values: values)
-        let response = try sendRequest(HelperRequest(command: command, values: values))
+    /// No AppleScript fallback: only the helper can hold the entry. An older helper, which fails the command but answers a ping, reads
+    /// `.helperOutdated`.
+    package func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        guard FileManager.default.fileExists(atPath: binaryPath) else { return .helperMissing }
+        let command = HelperCommand.serveDNS
+        guard let request = HelperDNSEntryRequest(port: port, tunnel: tunnel) else {
+            throw PrivilegeClientError.executionFailed("invalid DNS entry request")
+        }
+        let response = try sendRequest(HelperRequest(command: command, values: request.values))
         if let refusal = response.refusal {
             throw refused(refusal, command: command, message: response.errorMessage)
         }
-        guard response.protocolVersion == HelperProtocolVersion.current else { return .unsupported }
+        guard response.protocolVersion == HelperProtocolVersion.current else { return .helperOutdated }
         if response.success {
-            switch request {
-            case .arm: return .armed
-            case .disarm: return .disarmed
-            case .status: return .status(try Self.overrideState(response.vpnDNSOverride))
+            guard let entry = response.dnsEntry else {
+                throw PrivilegeClientError.communicationFailed("The helper answered \(command.rawValue) without the entry's state")
             }
+            return entry.published ? .published : .withheld(entry.reason.flatMap(DNSEntryReason.init(rawValue:)))
         }
         let ping = try sendRequest(HelperRequest(command: .ping, values: []))
-        if ping.success, !(ping.features ?? []).contains(.vpnDNSOverride) {
-            return .unsupported
-        }
-        throw PrivilegeClientError.executionFailed(response.errorMessage ?? "VPN DNS override failed")
-    }
-
-    private static func overrideState(_ wire: HelperVPNDNSOverrideStatus?) throws -> VPNDNSOverrideState? {
-        guard let wire else { return nil }
-        guard VPNDNSOverrideValidation.isServiceID(wire.serviceID),
-              (1...VPNDNSOverrideValidation.maximumServers).contains(wire.servers.count),
-              wire.servers.allSatisfy(VPNDNSOverrideValidation.isTunnelServer) else {
-            throw PrivilegeClientError.communicationFailed("Unreadable VPN DNS override status from the helper")
-        }
-        return VPNDNSOverrideState(
-            serviceID: wire.serviceID, servers: wire.servers, published: wire.published,
-            reason: wire.reason.flatMap(VPNDNSOverrideReason.init(rawValue:))?.rawValue
-                ?? wire.reason.map { _ in "unknown" },
-            owned: wire.owned,
-            port: wire.port.flatMap { (1...65_535).contains($0) ? $0 : nil }
-        )
+        if ping.success, !(ping.features ?? []).contains(.dnsEntry) { return .helperOutdated }
+        throw PrivilegeClientError.executionFailed(response.errorMessage ?? "\(command.rawValue) failed")
     }
 
     private func failedStatusReason() -> String {
@@ -565,12 +544,11 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
         case .compareNetworkSettings:
             guard values.count == 1 else { throw NetworkSettingsError.invalidRequest }
             _ = try NetworkSettingsRequest.decode(values[0])
-        case .ping, .dnsRelayStatus, .stopDNSRelay, .stopTCPRelay, .vpnDNSOverrideDisarm, .vpnDNSOverrideStatus:
+        case .ping, .dnsRelayStatus, .stopDNSRelay, .stopTCPRelay:
             return
-        case .vpnDNSOverrideArm:
-            guard (2...17).contains(values.count), VPNDNSOverrideValidation.isServiceID(values[0]),
-                  values.dropFirst().allSatisfy(VPNDNSOverrideValidation.isTunnelServer) else {
-                throw PrivilegeClientError.executionFailed("invalid VPN DNS override")
+        case .serveDNS:
+            guard HelperDNSEntryRequest(values: values) != nil else {
+                throw PrivilegeClientError.executionFailed("invalid DNS entry request")
             }
         case .startDNSRelay:
             guard values.count == 1, HelperInputValidator.validatePort(values[0]) else {
@@ -643,19 +621,6 @@ package final class HelperToolPrivilegeClient: PrivilegeClient, @unchecked Senda
                   HelperInputValidator.validateServiceName(values[0]),
                   HelperInputValidator.validateAutoproxyURL(values[1]) else {
                 throw PrivilegeClientError.executionFailed("invalid autoproxy service or URL")
-            }
-        case .setDNSServers:
-            guard values.count >= 2, HelperInputValidator.validateServiceName(values[0]) else {
-                throw PrivilegeClientError.executionFailed("invalid DNS service or servers")
-            }
-            let servers = Array(values.dropFirst())
-            let clears = servers.contains { $0.lowercased() == "empty" }
-            if clears {
-                guard servers.count == 1 else {
-                    throw PrivilegeClientError.executionFailed("'empty' must be the only DNS server value")
-                }
-            } else if !servers.allSatisfy(HelperInputValidator.validateIPAddress) {
-                throw PrivilegeClientError.executionFailed("invalid DNS server")
             }
         }
     }
@@ -848,8 +813,6 @@ extension HelperCommand {
             self = .setWebProxyEndpoint
         case .setAutoproxy:
             self = .setAutoproxy
-        case .setDNSServers:
-            self = .setDNSServers
         case .startDNSRelay:
             self = .startDNSRelay
         case .stopDNSRelay:
@@ -915,16 +878,6 @@ extension PrivilegeRefusal {
         switch wire {
         case .unauthorized: self = .unauthorized
         case .noConsoleUser: self = .noConsoleUser
-        }
-    }
-}
-
-extension VPNDNSOverrideRequest {
-    var wire: (HelperCommand, [String]) {
-        switch self {
-        case .arm(let service, let servers): return (.vpnDNSOverrideArm, [service] + servers)
-        case .disarm: return (.vpnDNSOverrideDisarm, [])
-        case .status: return (.vpnDNSOverrideStatus, [])
         }
     }
 }

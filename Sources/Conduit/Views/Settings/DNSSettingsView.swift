@@ -89,12 +89,12 @@ struct DNSSettingsView: View {
                         .accessibilityLabel("DNS forwarder port")
                 }
                 if appState.platformConfig.manageSystemDNS {
-                    SettingsNote("Port 53 relay runs in the privileged helper. The forwarder listens on the port above.")
+                    SettingsNote("The helper receives lookups on port 53 and passes them to the forwarder on the port above.")
                 }
             } header: {
                 Text("DNS Forwarder")
             } footer: {
-                SettingsNote("The forwarder resolves external domains via DNS-over-HTTPS when internal DNS returns NXDOMAIN. Managing system DNS points macOS at the local forwarder (port 53) so all apps use DoH for external domains; the original settings are restored on stop or crash recovery.")
+                SettingsNote("The forwarder resolves external domains via DNS-over-HTTPS when internal DNS returns NXDOMAIN. Manage system DNS makes Conduit the DNS server every app asks first. Your network settings are not changed, and the network's own DNS servers answer again as soon as Conduit stops.")
             }
 
             Section {

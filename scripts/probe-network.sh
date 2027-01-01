@@ -209,9 +209,9 @@ fi
 select_system() { # <server> <port>
     system_dns="$1" system_port="$2" system_shown="$(shown "$1" "$2")" system_local=false uses_conduit=false
     [[ "$system_dns" == 127.* || "$system_dns" == ::1 ]] && system_local=true
-    # Conduit listens on 127.0.0.1 with its relay on 53, its forwarder, and the VPN override port. Another program can
-    # listen there too, so the resolver is Conduit's only while Conduit is set to manage system DNS.
-    [[ "$system_dns" == 127.0.0.1 && ( "$system_port" == 53 || "$system_port" == "$forwarder_port" || "$system_port" == 15353 ) ]] &&
+    # Conduit listens on 127.0.0.1 with its relay on 53 and its forwarder. Another program can listen there too, so the
+    # resolver is Conduit's only while Conduit is set to manage system DNS.
+    [[ "$system_dns" == 127.0.0.1 && ( "$system_port" == 53 || "$system_port" == "$forwarder_port" ) ]] &&
         $manages_dns && uses_conduit=true
 }
 select_system "${system_servers[1]:-}" "${system_servers[2]:-53}"

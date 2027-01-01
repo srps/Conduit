@@ -30,6 +30,26 @@ Name checks and mutants as `check.py` does, so a reader can run
 holds the reasoning behind a choice; an entry here links to it rather than
 repeating it.
 
+## 2026-12-31: the DNS entry with and without a VPN (0082)
+
+- Intent: check that one temporary entry can carry all of the Mac's DNS ([decision 0082](../docs/decisions/0082-one-temporary-dns-entry.md)). It must never outlive Conduit or the helper, never name a relay that is gone, and never let a server other than Conduit answer outside a full tunnel.
+- Change: `VPNDNSOverride.tla` starts with or without a full tunnel, and follows the request that names a tunnel, the helper's reply to it and a set held until the helper lets go. New properties `KeyHasRelay`, `OffVPNOnlyConduit`, `LingeringKeyServed`, `StopEndsEntry` and `LatestSetWins`. `AsksOnlyWhileDNSOn`, `NamesOnlyWhileFollowing` and `AsksKeepUp` replace `ArmsOnlyWhileDNSOn`, `ArmsOnlyWhileFollowing` and `RestartLeavesPass`. New mutants `ov-servers-kept-off-vpn`, `ov-unusable-vpn-list-matches`, `ov-servers-come-late`, `ov-stop-drops-set-first`, `ov-held-set-outlives-newer`, `ov-failed-request-counts` and `ov-lingering-key-unserved`. Three are renamed with the code: `ov-named-before-live-set`, `ov-set-dropped-before-release` and `ov-kept-stop-asks`. `ov-unconfirmed-arm-kept` went with the arm request.
+- Bounds: unchanged for every check, at both tiers. Two starting states double most searches. TLC could not finish them on hosted runners at first ([run 52910383894](https://github.com/srps/Conduit/actions/runs/52910383894), stopped after 4 hours). The size was not the cause. Under `ENABLED`, TLC works an operator's argument out again at every use, and a step of this model is a chain of such operators. `Once` now binds each link to one value. A small safety search went from over 100 s to 7 s with the same states. The platform jobs compare both engines on slower runners, so their limit is now 90 minutes instead of 45. The macOS job had passed every check and its last mutant when the old limit cancelled it ([run 52965179986](https://github.com/srps/Conduit/actions/runs/52965179986)).
+- Coverage: the model found five faults in the first version of the code. Each is fixed, with a test and a mutant: `ov-unusable-vpn-list-matches`, `ov-servers-come-late`, `ov-stop-drops-set-first`, `ov-held-set-outlives-newer` and `ov-failed-request-counts`. A review found a sixth that the model had written down as intended: without a full tunnel, a key the store would not remove kept asking a Conduit that was gone. `LingeringKeyServed` and `ov-lingering-key-unserved` cover it. All 30 mutants are caught by the property they should break. Distinct states and depth:
+
+| Check | Default | Full |
+| --- | --- | --- |
+| `override-safety-client` | 2,483,143 at 25 | 12,027,342 at 29 |
+| `override-safety-process` | 1,295,755 at 28 | 10,747,333 at 31 |
+| `override-safety-relay` | 14,734,232 at 28 | 105,565,233 at 33 |
+| `override-liveness` | 4,995,062 at 31 | 42,919,947 at 34 |
+| `override-helper-faults` | 3,486,370 at 31 | 43,983,360 at 37 |
+| `override-dns-edit` | 1,499,870 at 26 | 80,355,463 at 32 |
+
+- Jobs: both full tiers together now expect 151 results instead of 139: 66 from tlx, 65 from TLC, and 20 progress proofs and controls.
+- Evidence: local runs with tlx 0.2.1 of the default tier with `--mutants` and of the full tier's checks.
+- Limits: the network's own servers are one value that always answers. The model has no saved DNS settings, so putting an older version's servers back is covered by tests alone. It knows nothing of how macOS orders its resolvers.
+
 ## 2026-12-30: silence counts only against an upstream that answers nobody (#579)
 
 - Intent: a site that a proxy blocks by not replying must not move other requests off that proxy, and a proxy that hangs must still step back.

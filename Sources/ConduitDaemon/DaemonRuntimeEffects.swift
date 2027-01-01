@@ -29,7 +29,7 @@ extension RuntimeHostEffects {
             portHolderProbe: PortHolderProbe(),
             loopbackPortProbe: { LoopbackPortProbe.liveness(port: $0) },
             commandRunner: CommandRunner.host,
-            dnsProbe: { SystemDNSManager.dnsLiveness(onPort: $0) },
+            dnsProbe: { DNSLiveness.ask(port: $0) },
             relayRecheckPause: { Thread.sleep(forTimeInterval: $0) },
             networkPath: NetworkMonitor(),
             networkLocation: NetworkLocationMonitor(),

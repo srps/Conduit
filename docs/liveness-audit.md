@@ -23,6 +23,8 @@ Each window gets one question and one verdict.
 
 **Totals:** 65 rows in sections A–G (a row sometimes groups windows of one mechanism): 35 bound, 10 backstop, 2 hysteresis, 9 inconclusive, 5 event-driven, 4 fence. Section H lists the remaining per-operation bounds and report rate limits, all bound.
 
+[0082](decisions/0082-one-temporary-dns-entry.md) removed the timers of rows G5 and G6 and E3's DNS half. The helper's own probe of Conduit (10 s ticks, 30 s bound) decides now, and Conduit asks for its entry again every 30 s as a backstop. E1 stays for DNS servers an older version replaced, in `DNSLiveness.swift`. The rows keep the audited wording.
+
 The totals are as audited. Since then B1 (#207), C9 (#209), F1 (#210), A3 (#198), E1 and E2 (#201) were fixed in place, so C9, F1, E1 and E2 are now backstops and A3 is bound, and rows F8 (#211) and G10 (#212) were added as backstops.
 
 ## Findings

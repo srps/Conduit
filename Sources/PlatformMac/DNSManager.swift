@@ -75,7 +75,7 @@ private struct ResolverFileOwners {
 }
 
 package final class DNSManager: @unchecked Sendable {
-    /// One operation at a time, as `SystemDNSManager` has had since #72. The
+    /// One operation at a time, as `ReplacedDNSSettings` has. The
     /// writers record a domain in the journal and then write its file; the
     /// removers remove and then forget, and release the surface once nothing
     /// is recorded. `RuntimeHost` runs every resolver write on its serial
@@ -996,7 +996,7 @@ package final class DNSManager: @unchecked Sendable {
     /// have no equivalent retry.
     ///
     /// This is also what `TunnelResolverManager.removeAll` and
-    /// `SystemDNSManager.clear` already do; `DNSManager` was the outlier.
+    /// `LocationSettingsRecovery.clear` already do; `DNSManager` was the outlier.
     ///
     /// Validation belongs *inside* the loop for the same reason. Checked in a
     /// pass ahead of it, one unusable name aborted the whole batch — the exact

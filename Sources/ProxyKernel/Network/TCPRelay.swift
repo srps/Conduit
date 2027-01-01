@@ -44,7 +44,7 @@ private final class TCPRelaySessionFDTracker: @unchecked Sendable {
 package final class TCPRelay: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var acceptThread: Thread?
-    /// See `UDPRelay.generation`.
+    /// As `DNSFailoverUDPRelay`'s: a thread that outlives its start sees it changed.
     private var generation: UInt64 = 0
     private let lock = NSLock()
     /// One tracker per start. A session evicted by `stop()` still exits on
@@ -201,7 +201,7 @@ package final class TCPRelay: @unchecked Sendable {
             var readiness = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             // The timeout only bounds how long an evicted loop lingers after
             // stop. Nothing waits for it, and it revalidates under the lock
-            // before accepting. One idle wakeup a second, as in `UDPRelay`.
+            // before accepting. One idle wakeup a second, as in `DNSFailoverUDPRelay`.
             let ready = poll(&readiness, 1, 1000)
             if ready == 0 { continue }
             if ready < 0 {

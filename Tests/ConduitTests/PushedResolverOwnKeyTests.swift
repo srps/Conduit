@@ -16,9 +16,8 @@ final class PushedResolverOwnKeyTests: XCTestCase {
     ] }
 
     private var ownKey: [String: Any] { [
-        "State:/Network/Service/\(HelperConstants.vpnDNSOverrideServiceID)/DNS": [
+        "State:/Network/Service/\(HelperConstants.dnsEntryServiceID)/DNS": [
             "ServerAddresses": ["127.0.0.1"],
-            "ServerPort": HelperConstants.vpnDNSOverrideRelayPort,
             "SupplementalMatchDomains": [""],
             "SupplementalMatchOrders": [0],
         ] as [String: Any],
@@ -29,7 +28,7 @@ final class PushedResolverOwnKeyTests: XCTestCase {
         let with = PushedResolverReading.parse(store: store(servers: ["192.0.2.53"]).merging(ownKey) { $1 })
         XCTAssertEqual(with, without)
         XCTAssertEqual(with.resolvers.map(\.servers), [["192.0.2.53"]])
-        XCTAssertFalse(with.rejections.contains { $0.serviceID == HelperConstants.vpnDNSOverrideServiceID })
+        XCTAssertFalse(with.rejections.contains { $0.serviceID == HelperConstants.dnsEntryServiceID })
     }
 
     func testTheOwnKeyAloneReadsAsNoResolver() {

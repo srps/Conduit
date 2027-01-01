@@ -289,6 +289,29 @@ final class RuntimeReconcilerTests: XCTestCase {
         XCTAssertFalse(reconciler.hasPassInFlight, "nothing left to retry")
     }
 
+    /// The host goes on asking for what a failed **Manage system DNS** action asked, so turning the switch back must reach it.
+    @RuntimeActor func testTurningSystemDNSBackAfterAFailedActionActsAgain() async {
+        let (on, off) = (PlatformIntegrationConfig(manageSystemDNS: true), PlatformIntegrationConfig())
+        for (from, to, failed, undone) in [
+            (off, on, PlatformIntegrationReconciler.Action.applySystemDNS, PlatformIntegrationReconciler.Action.clearSystemDNS),
+            (on, off, .clearSystemDNS, .applySystemDNS),
+        ] {
+            let host = RecordingHost()
+            host.runtime.dnsIsUp = true
+            host.failing = [failed]
+            let reconciler = RuntimeReconciler(config: baseConfig, platformConfig: from, host: host)
+            reconciler.reconcile(config: baseConfig, platformConfig: to)
+            await reconciler.drain()
+            XCTAssertTrue(reconciler.requestLags)
+            reconciler.reconcile(config: baseConfig, platformConfig: from)
+            await reconciler.drain()
+            XCTAssertEqual(host.performed, [failed, undone])
+            XCTAssertFalse(reconciler.requestLags)
+            reconciler.reconcile(config: baseConfig, platformConfig: from)
+            XCTAssertFalse(reconciler.hasPassInFlight, "settled once")
+        }
+    }
+
     /// A's clear fails after B has moved the flag back on. The machine still has the system proxy on, which is what B asks for, so B has
     /// nothing to apply, and A's failed clear is not retried against the save that now owns the flag.
     @RuntimeActor func testAFailedActionIsNotRewoundWhenALaterSaveMovedTheFlag() async {

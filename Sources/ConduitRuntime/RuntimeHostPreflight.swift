@@ -83,9 +83,12 @@ extension RuntimeHost {
         guard generation == preflight.generation, !workflow.isTerminal else { return .failed(.staleRevision) }
         helperRefusalHold.observe(reading)
         let verdict = held.updated(by: reading)
+        let replaced = preflight.verdictStale && reading != .busy
         let becameAvailable = verdict.serves && !preflight.heldHelperStatus.serves
         preflight.heldHelperStatus = verdict
         if reading != .busy { preflight.verdictStale = false }
+        // After the hold, which this reading may have released. A replaced helper took the DNS entry with it, or never knew one.
+        if replaced || becameAvailable { requestDNSEntry(refresh: true) }
         if becameAvailable {
             deliveries.deliver { [weak self] in await self?.reconcileSystemProxyIfRunning() }
         }

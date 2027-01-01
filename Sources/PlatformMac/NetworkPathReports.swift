@@ -8,17 +8,15 @@ import ProxyKernel
 ///
 /// The fingerprint (`ProxyOrchestrator.admitNetworkPath`) gates only the
 /// PAC refetch: it costs a fetch, and ran every ~75 s for hours with nothing
-/// changed (#101). The system DNS reconcile runs for every settled report,
-/// material or not. A VPN
-/// client (Cisco Secure Client) rewrites service DNS with no change to status,
-/// interfaces, gateways or IP-family support, and the reconcile is what
-/// re-pins 127.0.0.1. When nothing drifted it only reads the services' DNS
-/// and logs nothing.
+/// changed (#101). The DNS entry (decision 0082) is asked for again on every
+/// settled report, material or not: a VPN client can take or give back the
+/// Mac's DNS with no change to status, interfaces, gateways or IP-family
+/// support. Asking for what the helper already does changes nothing.
 @RuntimeActor
 package enum NetworkPathReports {
     /// Proxy reconciliation is requested before a material change can suspend
-    /// in `act`; DNS reconciliation follows it. Both run for every report.
-    /// Each host guards reconciliation with managed settings and readiness.
+    /// in `act`; the DNS entry is asked for after it. Both run for every report.
+    /// Each host guards them with managed settings and readiness.
     ///
     /// `ProxyOrchestrator.settleNetworkPath` runs the leading edge again first.
     /// It does nothing for a path the updates already carried, and it keeps a
@@ -31,7 +29,7 @@ package enum NetworkPathReports {
         _ path: NetworkPathState,
         orchestrator: ProxyOrchestrator,
         act: @RuntimeActor (NetworkPathChange) async -> Void,
-        reconcileSystemDNS: @RuntimeActor () async -> Void,
+        refreshDNSEntry: @RuntimeActor () async -> Void,
         reconcileSystemProxy: @RuntimeActor () async -> Void = {}
     ) async {
         // Repair a failed application or a VPN rewrite before a PAC refetch
@@ -40,6 +38,6 @@ package enum NetworkPathReports {
         if let change = orchestrator.settleNetworkPath(path) {
             await act(change)
         }
-        await reconcileSystemDNS()
+        await refreshDNSEntry()
     }
 }

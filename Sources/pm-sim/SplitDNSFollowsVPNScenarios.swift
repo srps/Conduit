@@ -66,6 +66,33 @@ enum SplitDNSFollowsVPNScenarios {
         }
     }
 
+    /// The VPN shows as connected a moment before its DNS servers are in use, so the proxy's name is asked publicly and
+    /// is unknown there. macOS keeps that answer for the time it carries, whatever the VPN does next: a client that
+    /// does the same must find the proxy soon after the servers are in use.
+    @RuntimeActor
+    static func nameMissedBeforeServers() async throws -> ScenarioResult {
+        let proxy = "proxy.corp.example"
+        return try await run(name: "dns-name-missed-before-vpn-servers", proxyHost: proxy, unknownPublicly: true) { stage, check in
+            try await stage.report(.connected, live: ["utun6"])
+            let missed = try await stage.reply(proxy) ?? []
+            check("before the VPN's servers are in use the proxy's name is unknown", DNSWireFormat.extractRCode(from: missed) == 3)
+            let kept = NXDOMAINDoHProvider.soaTTL(in: missed)
+            check("a client may keep that answer for at most 5 s", kept.map { $0 <= 5 } == true)
+
+            stage.pushed.emit(PushedResolverReading(resolvers: [PushedResolver(
+                serviceID: "com.cisco.anyconnect", searchOrder: 1, interface: "utun6", domains: ["de.corp.example"],
+                servers: ["192.0.2.53"], overridesPrimary: true
+            )]))
+            check("the pushed set shows as in use", try await stage.settles { $0.state == .inUse })
+            try await Task.sleep(for: .seconds(Int(min(kept ?? 0, 5))))
+            check("once the kept answer expires, the tunnel's server gives the proxy's address", try await stage.resolve(proxy) == corpIP)
+        } verify: { events, _, check in
+            check("the proxy's name was asked of the tunnel", events.contains {
+                $0.event == "dns.proxy_host_via_tunnel" && $0.detail == "name=\(proxy) servers=1 outcome=answered suppressed=0"
+            })
+        }
+    }
+
     /// A flap changes nothing a client can see: with the tunnel reasserting and its DNS key withdrawn, the held
     /// set keeps answering. The grace window ending in a disconnect stops it, and a reconnect resumes it.
     @RuntimeActor
@@ -277,13 +304,13 @@ enum SplitDNSFollowsVPNScenarios {
 
         /// The first A record the host's forwarder answers for `name`.
         func resolve(_ name: String) async throws -> String? {
-            guard let port = host.status().bindings.dnsPort else { return nil }
-            return try await Self.ask(name, port: port)
+            try await reply(name).flatMap(DNSWireFormat.firstIPv4Answer)?.ip
         }
 
-        private nonisolated static func ask(_ name: String, port: Int) async throws -> String? {
-            let reply = try await DNSProbe.overUDP(query: DNSWireFormat.buildQuery(domain: name, txID: 0x5D44), port: port, timeout: 12)
-            return reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip
+        /// The forwarder's whole reply for `name`.
+        func reply(_ name: String) async throws -> [UInt8]? {
+            guard let port = host.status().bindings.dnsPort else { return nil }
+            return try await DNSProbe.overUDP(query: DNSWireFormat.buildQuery(domain: name, txID: 0x5D44), port: port, timeout: 12)
         }
     }
 
@@ -291,6 +318,8 @@ enum SplitDNSFollowsVPNScenarios {
     private static func run(
         name: String,
         observer: PushedResolverMonitor? = nil,
+        proxyHost: String? = nil,
+        unknownPublicly: Bool = false,
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void,
         verify: ([RuntimeEvent], ProxyConfig, (String, Bool) -> Void) -> Void
     ) async throws -> ScenarioResult {
@@ -306,6 +335,11 @@ enum SplitDNSFollowsVPNScenarios {
         let doh = FakeAnsweringDoHProvider(group: group, ip: publicIP)
         try await doh.start()
         ScenarioCleanup.register { await doh.stop() }
+        let unknowing = try await NXDOMAINDoHProvider.start(group: group, soaTTL: 14_400)
+        ScenarioCleanup.register {
+            do { try await unknowing.close() } catch { fputs("NXDOMAIN DoH provider close failed: \(error)\n", stderr) }
+        }
+        let dohPort = unknownPublicly ? unknowing.localAddress?.port ?? 0 : doh.port
 
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pm-\(name)-\(UUID().uuidString)", isDirectory: true)
         let home = scratch.appendingPathComponent("home", isDirectory: true)
@@ -326,11 +360,11 @@ enum SplitDNSFollowsVPNScenarios {
         config.localPort = 0
         config.localPACEnabled = false
         config.pacRoutingEnabled = false
-        config.upstreams = [upstream.proxy]
+        config.upstreams = [proxyHost.map { UpstreamProxy(name: "Tunnel proxy", host: $0, port: upstream.port, priority: 0) } ?? upstream.proxy]
         config.dnsForwarderEnabled = true
         config.dnsForwarderPort = 0
         config.dnsEntries = []
-        config.dohProviders = ["http://127.0.0.1:\(doh.port)/dns-query"]
+        config.dohProviders = ["http://127.0.0.1:\(dohPort)/dns-query"]
         try ProxyConfigPersistence.save(config, in: environment)
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
 
@@ -530,5 +564,72 @@ final class CountingDNSServer: @unchecked Sendable {
             context.writeAndFlush(wrapOutboundOut(AddressedEnvelope(remoteAddress: envelope.remoteAddress, data: out)), promise: nil)
         }
 
+    }
+}
+
+/// A cleartext loopback DoH provider that knows no name. Its wire-format answer is NXDOMAIN with the zone's SOA, whose
+/// TTL says how long a client may keep it. The JSON fetch gets a 404: that format carries no SOA into the reply.
+private final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    /// Root owner, TYPE SOA, CLASS IN; the TTL follows, then RDLENGTH and the record.
+    private static let soaHead: [UInt8] = [0x00, 0x00, 0x06, 0x00, 0x01]
+    private static let soaData: [UInt8] = [0x00, 0x00] + [UInt8](repeating: 0, count: 16) + [0x00, 0x01, 0x51, 0x80]
+
+    /// A DNS query is at most 512 bytes here and its HTTP head a few hundred; a longer request is not one of ours.
+    private static let maximumRequestBytes = 8_192
+
+    private let soaTTL: UInt32
+    private var received: [UInt8] = []
+    private var responded = false
+
+    private init(soaTTL: UInt32) { self.soaTTL = soaTTL }
+
+    static func start(group: EventLoopGroup, soaTTL: UInt32) async throws -> Channel {
+        try await ServerBootstrap(group: group)
+            .childChannelInitializer { $0.pipeline.addHandler(NXDOMAINDoHProvider(soaTTL: soaTTL)) }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+    }
+
+    /// The TTL of the SOA this provider put at the end of `reply`, or nil when it is not there.
+    static func soaTTL(in reply: [UInt8]) -> UInt32? {
+        let record = Array(reply.suffix(soaHead.count + 6 + soaData.count))
+        guard record.starts(with: soaHead), record.count == soaHead.count + 6 + soaData.count else { return nil }
+        return record[soaHead.count..<soaHead.count + 4].reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !responded else { return }
+        let bytes = unwrapInboundIn(data).readableBytesView
+        guard received.count + bytes.count <= Self.maximumRequestBytes else {
+            responded = true
+            context.close(promise: nil)
+            return
+        }
+        received += Array(bytes)
+        guard let headEnd = received.firstRange(of: Array("\r\n\r\n".utf8)) else { return }
+        let head = String(decoding: received[..<headEnd.lowerBound], as: UTF8.self).lowercased()
+        let length = head.split(separator: "\r\n").first { $0.hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        let query = Array(received[headEnd.upperBound...])
+        guard query.count >= length else { return }
+        responded = true
+
+        var body: [UInt8] = []
+        if head.hasPrefix("post"), query.count >= 12 {
+            body = query
+            body[2] = 0x81
+            body[3] = 0x83
+            body[9] = 1 // NSCOUNT
+            body += Self.soaHead + withUnsafeBytes(of: soaTTL.bigEndian, Array.init) + [0x00, UInt8(Self.soaData.count)] + Self.soaData
+        }
+        let status = body.isEmpty ? "404 Not Found" : "200 OK"
+        let channel = context.channel
+        var buffer = channel.allocator.buffer(capacity: 256)
+        buffer.writeString("HTTP/1.1 \(status)\r\nContent-Type: application/dns-message\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n")
+        buffer.writeBytes(body)
+        context.writeAndFlush(wrapOutboundOut(buffer)).whenComplete { _ in channel.close(promise: nil) }
     }
 }

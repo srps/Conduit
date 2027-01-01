@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-public enum VPNDNSOverrideValidation {
+public enum DNSEntryValidation {
     public static let maximumServers = 16
 
     /// No `/`, so a service ID cannot address another key.

@@ -132,7 +132,7 @@ package var transparentProxyPort: Int       // internal high port, e.g. 10443
 
 1. App calls `http2.connect('https://api2.cursor.sh')`
 2. Node.js internally calls `getaddrinfo('api2.cursor.sh')`
-3. System DNS → `127.0.0.1:53` (Conduit's DNS relay)
+3. macOS asks Conduit's DNS relay on `127.0.0.1:53` first (decision 0082)
 4. DNS relay → `127.0.0.1:5053` (LocalDNSForwarder)
 5. ForwarderHandler matches `*.cursor.sh` intercept rule → returns `127.44.3.0`
 6. Node.js receives `127.44.3.0`, calls `net.Socket.connect('127.44.3.0', 443)`

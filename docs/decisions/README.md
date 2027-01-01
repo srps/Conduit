@@ -105,6 +105,6 @@ Each record carries three statuses, because merged does not mean it works:
 | [0079](0079-quit-with-the-daemon.md) | Quit leaves the proxy running, and the menu says so | accepted | planned | none |
 | [0080](0080-stop-and-start-everything.md) | `pmctl stop` stops everything for now, and `start` brings it back | accepted | implemented | none |
 | [0081](0081-the-daemon-keeps-running-what-should-run.md) | The daemon keeps running what should run | accepted | implemented | none |
-| [0082](0082-one-temporary-dns-entry.md) | One temporary DNS entry instead of changed network settings | accepted | planned | none |
+| [0082](0082-one-temporary-dns-entry.md) | One temporary DNS entry instead of changed network settings | accepted | implemented | none |
 | [0083](0083-retire-kerberos-workers.md) | Retire Kerberos workers to reclaim Heimdal allocations | proposed | implemented | pending |
 | [0084](0084-restore-kerberos-key-exchange.md) | Restore Kerberos key exchange and keep proxy proof checks | proposed | implemented | pending |

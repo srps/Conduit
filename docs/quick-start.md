@@ -65,7 +65,7 @@ If your apps already use `127.0.0.1:3128`, Conduit can serve that address withou
 The helper is a small system service for these network settings.
 
 - **Manage macOS proxy settings** (**Point macOS at Conduit** in the setup).
-- **Manage system DNS**, including the port 53 relay and taking over the VPN's DNS.
+- **Manage system DNS**, with or without a VPN.
 - **Manage /etc/resolver split DNS**.
 - **DNS Intercept + Transparent Proxy**, and names for tunnels.
 

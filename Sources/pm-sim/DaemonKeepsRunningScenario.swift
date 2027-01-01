@@ -210,12 +210,15 @@ enum DaemonKeepsRunningScenario {
         _ = await host.reloadConfiguration()
         check("DNS turned on again in the settings runs", try await waitUntil { mac.hasConduitDNS && running(host) == all })
 
-        // DNS turned off in the settings while the Mac refuses to take its own servers back.
+        // DNS turned off in the settings on a Mac that a version before 0082 left on 127.0.0.1, and that refuses to take its servers back.
+        await host.shutdown()
+        try mac.replaceDNSAsBefore0082()
         mac.locations.refuseWrites(true)
+        try await relaunch()
         try mac.edit { $0.dnsForwarderEnabled = false }
         _ = await host.reloadConfiguration()
         let kept = try await waitUntil { await events().contains("module=dns command=stop") }
-        check("DNS that the Mac still uses goes on answering", kept && mac.hasConduitDNS && running(host) == all)
+        check("DNS that the Mac still uses goes on answering", kept && mac.machine.dnsRelayRunning && running(host) == all)
         check("the settings still say off", try !ProxyConfigPersistence.load(in: mac.environment, allowMissing: false).dnsForwarderEnabled)
         mac.locations.refuseWrites(false)
         check("DNS stops once the Mac has its own servers back", try await waitUntil { mac.hasOwnDNS && running(host) == [.proxy, .tunnels] })

@@ -63,7 +63,7 @@ package struct TrustedNetwork: Codable, Hashable, Identifiable, Sendable {
         }
         for (index, server) in dnsServers.enumerated() {
             guard IPAddressSyntax.isLiteral(server) else { return "DNS server \(index + 1) is not an IP address" }
-            if VPNDNSOverrideValidation.isLoopback(server) {
+            if DNSEntryValidation.isLoopback(server) {
                 return "DNS server \(index + 1) is a loopback address, which is Conduit's own relay"
             }
             if dnsServers[..<index].contains(server) { return "DNS server \(index + 1) is listed twice" }

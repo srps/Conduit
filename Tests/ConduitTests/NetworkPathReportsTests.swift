@@ -36,7 +36,7 @@ final class NetworkPathReportsTests: XCTestCase {
             await NetworkPathReports.receive(
                 Self.wifi(), orchestrator: orchestrator,
                 act: { _ in acted += 1 },
-                reconcileSystemDNS: { reconciles += 1 },
+                refreshDNSEntry: { reconciles += 1 },
                 reconcileSystemProxy: { proxyReconciles += 1 }
             )
         }
@@ -54,7 +54,7 @@ final class NetworkPathReportsTests: XCTestCase {
             await NetworkPathReports.receive(
                 Self.wifi(gateway: gateway), orchestrator: orchestrator,
                 act: { changes.append($0) },
-                reconcileSystemDNS: { reconciles += 1 }
+                refreshDNSEntry: { reconciles += 1 }
             )
         }
 

@@ -21,6 +21,9 @@ enum DaemonControlScenario {
 
         let mac = try await DaemonMac()
         let environment = mac.environment, machine = mac.machine, locations = mac.locations
+        // A version before 0082 left this Mac on 127.0.0.1, and its settings cannot be written for now.
+        try mac.replaceDNSAsBefore0082()
+        locations.refuseWrites(true)
         let host = try await mac.launch()
         func savedDNS() -> Bool? { (try? ProxyConfigPersistence.load(in: environment, allowMissing: false))?.dnsForwarderEnabled }
         func files() throws -> [Data] { [try Data(contentsOf: environment.configFile), try Data(contentsOf: environment.platformConfigFile)] }
@@ -97,6 +100,14 @@ enum DaemonControlScenario {
             }
             let everything = ControlModule.allCases.map { ControlModuleReceipt(module: $0, result: .started) }
 
+            // A Stop that cannot give the Mac its servers back must say so, and must not leave it pointing at nothing.
+            check("a Stop that cannot restore system DNS fails",
+                  try await settle(try await submit(.stopRuntime)) == .failed(.cleanupIncomplete))
+            check("and DNS goes on answering", try await status().dnsRunState == .running && machine.dnsRelayRunning)
+            locations.refuseWrites(false)
+            check("the next Stop finishes it", stopped(try await settle(try await submit(.stopRuntime))) && ownDNS())
+            check("and a Start brings everything back", try await start() == everything && conduitDNS())
+
             let before = try files()
             let beforeStop = try await status().stamp.lifecycleRevision
             check("a Stop of everything completes", stopped(try await settle(try await submit(.stopRuntime))))
@@ -134,16 +145,6 @@ enum DaemonControlScenario {
             var ended = 0
             for admission in both { if stopped(try await settle(admission)) { ended += 1 } }
             check("two Stops at once both end with everything down", try await allDown() && ended >= 1)
-
-            // A Stop that cannot give the Mac its servers back must say so, and must not leave it pointing at nothing.
-            _ = try await start()
-            locations.refuseWrites(true)
-            check("a Stop that cannot restore system DNS fails",
-                  try await settle(try await submit(.stopRuntime)) == .failed(.cleanupIncomplete))
-            check("and DNS goes on answering", try await status().dnsRunState == .running && conduitDNS())
-            locations.refuseWrites(false)
-            check("the next Stop finishes it", stopped(try await settle(try await submit(.stopRuntime))) && ownDNS())
-            check("and DNS is still saved as on", savedDNS() == true)
 
             // Turning DNS off is a different command. It is a setting, and a Start of everything keeps to it.
             _ = try await start()

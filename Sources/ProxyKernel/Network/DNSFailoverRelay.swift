@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-/// Where the fail-safe relay sends a new query (decision 0049).
+/// Where the relay sends a new query (decision 0049). Without a VPN's servers it is always `conduit` (decision 0082).
 package enum DNSFailoverMode: String, Equatable, Sendable {
     case conduit
     case vpn
@@ -100,13 +100,14 @@ package struct DNSFailoverProgress: Equatable, Sendable {
     }
 }
 
-/// The mode and the VPN's servers that both halves of the fail-safe relay follow (decision 0049).
+/// The mode and the VPN's servers that both halves of the relay follow (decision 0049). With no servers the relay knows only Conduit,
+/// however slow or silent Conduit is, so the mode stays `conduit` (decision 0082).
 package final class DNSFailoverRoute: @unchecked Sendable {
     private let lock = NSLock()
     private var _mode: DNSFailoverMode = .conduit
     private var _servers: [String] = []
     private var _socketEpoch: UInt64 = 0
-    private var observers: [@Sendable () -> Void] = []
+    private var observers: [@Sendable (Change) -> Void] = []
     private var _progress: [DNSFailoverTransport: DNSFailoverProgress] = [:]
     private var _lastUnanswered: [DNSFailoverTransport: [UInt8]] = [:]
 
@@ -147,23 +148,39 @@ package final class DNSFailoverRoute: @unchecked Sendable {
         lock.withLock { _socketEpoch &+= 1 }
     }
 
+    /// `vpn` while there are no servers to turn to changes nothing.
     package func setMode(_ mode: DNSFailoverMode) {
-        let notify = lock.withLock { () -> [@Sendable () -> Void] in
+        let notify = lock.withLock { () -> [@Sendable (Change) -> Void] in
+            guard mode == .conduit || !_servers.isEmpty else { return [] }
             let switched = _mode == .conduit && mode == .vpn
             _mode = mode
             return switched ? observers : []
         }
-        for observer in notify { observer() }
+        for observer in notify { observer(.toVPN) }
     }
 
     /// Loopback and unspecified addresses never become a failover target.
     package func setServers(_ servers: [String]) {
         let usable = DNSFailoverServers.usable(servers)
-        lock.withLock { _servers = usable }
+        let notify = lock.withLock { () -> [@Sendable (Change) -> Void] in
+            let dropped = !Set(_servers).isSubset(of: usable)
+            _servers = usable
+            if usable.isEmpty { _mode = .conduit }
+            return dropped ? observers : []
+        }
+        for observer in notify { observer(.servers(usable)) }
     }
 
-    /// Called, outside the lock, each time the mode turns from Conduit to the VPN's servers.
-    package func onSwitchToVPN(_ observer: @escaping @Sendable () -> Void) {
+    /// What ends sessions that already have a target.
+    package enum Change: Sendable {
+        /// The mode turned from Conduit to the servers.
+        case toVPN
+        /// A server left the list, which is now this.
+        case servers([String])
+    }
+
+    /// Called, outside the lock, after each `Change`.
+    package func onChange(_ observer: @escaping @Sendable (Change) -> Void) {
         lock.withLock { observers.append(observer) }
     }
 }
@@ -186,7 +203,7 @@ package struct DNSFailoverTiming: Sendable {
     /// so a slow one is as slow at every recheck, and a margin.
     package var recheckBound: Duration = .nanoseconds(DNSForwarderTuning.standardInternalDomainTimeout.nanoseconds) + .milliseconds(500)
     package var serverSpacing: Duration = .seconds(1)
-    package var entryLifetime: Duration = .seconds(UDPRelay.staleTimeoutSeconds)
+    package var entryLifetime: Duration = .seconds(DNSFailoverRelay.queryLifetimeSeconds)
     package var connectTimeout: Duration = .seconds(1)
     /// How long a TCP session may take to send its first query, which picks the session's target.
     package var firstQueryTimeout: Duration = .seconds(2)
@@ -217,9 +234,12 @@ private enum FailoverSocket {
             }
             return (storage, socklen_t(MemoryLayout<sockaddr_in>.size))
         }
+        // A network can name its server by a link-local address, `fe80::1%en0`.
+        let scoped = endpoint.host.split(separator: "%", maxSplits: 1)
         var v6 = in6_addr()
-        if inet_pton(AF_INET6, endpoint.host, &v6) == 1 {
+        if let literal = scoped.first, inet_pton(AF_INET6, String(literal), &v6) == 1 {
             var address = sockaddr_in6()
+            if scoped.count == 2 { address.sin6_scope_id = if_nametoindex(String(scoped[1])) }
             address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
             address.sin6_family = sa_family_t(AF_INET6)
             address.sin6_port = UInt16(endpoint.port).bigEndian
@@ -280,7 +300,7 @@ private enum FailoverSocket {
 
     static func listening(port: Int, type: Int32) throws -> Int32 {
         let fd = socket(AF_INET, type, 0)
-        guard fd >= 0 else { throw UDPRelayError.socketCreationFailed(String(cString: strerror(errno))) }
+        guard fd >= 0 else { throw DNSRelayError.socketCreationFailed(String(cString: strerror(errno))) }
         var reuse: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()
@@ -294,7 +314,7 @@ private enum FailoverSocket {
         guard bound == 0, type != SOCK_STREAM || listen(fd, 128) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
             let message = String(cString: strerror(errno))
             close(fd)
-            throw UDPRelayError.bindFailed(port, message)
+            throw DNSRelayError.bindFailed(port, message)
         }
         return fd
     }
@@ -388,13 +408,13 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
     }
 
     package func start(listenPort: Int, targetPort: Int) throws {
-        guard (0...65535).contains(listenPort) else { throw UDPRelayError.bindFailed(listenPort, "Port out of valid range (0-65535)") }
-        guard (1...65535).contains(targetPort) else { throw UDPRelayError.bindFailed(targetPort, "Port out of valid range (1-65535)") }
+        guard (0...65535).contains(listenPort) else { throw DNSRelayError.bindFailed(listenPort, "Port out of valid range (0-65535)") }
+        guard (1...65535).contains(targetPort) else { throw DNSRelayError.bindFailed(targetPort, "Port out of valid range (1-65535)") }
         stop()
         let lfd = try FailoverSocket.listening(port: listenPort, type: SOCK_DGRAM)
         guard let cfd = FailoverSocket.connected(DNSFailoverEndpoint(host: "127.0.0.1", port: targetPort), type: SOCK_DGRAM) else {
             close(lfd)
-            throw UDPRelayError.connectFailed(targetPort, String(cString: strerror(errno)))
+            throw DNSRelayError.connectFailed(targetPort, String(cString: strerror(errno)))
         }
         let generation = lock.withLock { () -> UInt64 in
             self.generation &+= 1
@@ -732,7 +752,7 @@ package final class DNSFailoverUDPRelay: @unchecked Sendable {
             failOverConduitEntries(&loop, now: now, refused: false, lfd: lfd)
         }
         let silence = FailoverSocket.nanoseconds(timing.silenceBeforeProbe)
-        if loop.probe == nil, loop.pending.values.contains(where: { entry in
+        if loop.probe == nil, !loop.servers.isEmpty, loop.pending.values.contains(where: { entry in
             guard let sent = entry.conduitSentAt, !entry.isProbe else { return false }
             return now - sent >= silence && loop.lastConduitReply < sent
         }) {
@@ -772,7 +792,14 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
     private final class Sessions: @unchecked Sendable {
         struct Session {
             var target: Int32 = -1
-            var toConduit = false
+            var server: String?
+
+            func ends(after change: DNSFailoverRoute.Change) -> Bool {
+                switch change {
+                case .toVPN: server == nil
+                case .servers(let left): server.map { !left.contains($0) } ?? false
+                }
+            }
         }
 
         private let lock = NSLock()
@@ -787,10 +814,11 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             }
         }
 
-        func attach(_ client: Int32, target: Int32, toConduit: Bool) -> Bool {
+        /// `server` is nil for a session to Conduit.
+        func attach(_ client: Int32, target: Int32, server: String?) -> Bool {
             lock.withLock {
                 guard !retired, sessions[client] != nil else { return false }
-                sessions[client] = Session(target: target, toConduit: toConduit)
+                sessions[client] = Session(target: target, server: server)
                 return true
             }
         }
@@ -810,9 +838,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             }
         }
 
-        func closeConduitSessions() {
+        /// The resolver's retry then takes the relay's mode and servers.
+        func close(after change: DNSFailoverRoute.Change) {
             lock.withLock {
-                for (client, session) in sessions where session.toConduit {
+                for (client, session) in sessions where session.target >= 0 && session.ends(after: change) {
                     shutdown(client, SHUT_RDWR)
                     shutdown(session.target, SHUT_RDWR)
                 }
@@ -846,8 +875,8 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         self.maximumSessions = maximumSessions
         self.serverEndpoint = serverEndpoint
         self.refusedAtCapacity = refusedAtCapacity
-        route.onSwitchToVPN { [weak self] in
-            self?.lock.withLock { self?.sessions }?.closeConduitSessions()
+        route.onChange { [weak self] change in
+            self?.lock.withLock { self?.sessions }?.close(after: change)
         }
     }
 
@@ -955,11 +984,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
         }
         let isProbe = DNSWireFormat.isForwarderProbe(first)
         var target: Int32?
-        var toConduit = false
+        var server: String?
         if route.mode == .conduit || isProbe,
            let fd = FailoverSocket.stream(DNSFailoverEndpoint(host: "127.0.0.1", port: targetPort), timeoutMilliseconds: timeout) {
             target = fd
-            toConduit = true
         }
         if target == nil, isProbe {
             if let refused = DNSWireFormat.emptyRefusedResponse(originalQuery: first) { _ = FailoverSocket.writeFramed(client, refused) }
@@ -968,9 +996,10 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             return
         }
         if target == nil {
-            for server in route.servers.prefix(DNSFailoverUDPRelay.maximumServersPerQuery) {
-                if let fd = FailoverSocket.stream(serverEndpoint(server), timeoutMilliseconds: timeout) {
+            for candidate in route.servers.prefix(DNSFailoverUDPRelay.maximumServersPerQuery) {
+                if let fd = FailoverSocket.stream(serverEndpoint(candidate), timeoutMilliseconds: timeout) {
                     target = fd
+                    server = candidate
                     break
                 }
             }
@@ -981,7 +1010,9 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             return
         }
         defer { close(target) }
-        guard sessions.attach(client, target: target, toConduit: toConduit), isProbe || !(toConduit && route.mode == .vpn) else {
+        // Read after the attach: a change before it found no session to close.
+        guard sessions.attach(client, target: target, server: server),
+              isProbe || server.map(route.servers.contains) ?? (route.mode == .conduit) else {
             sessions.leave(client)
             return
         }
@@ -991,7 +1022,7 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
             sessions.leave(client)
             return
         }
-        if toConduit, !isProbe {
+        if server == nil, !isProbe {
             relayCounted(first, client: client, target: target)
         } else {
             TCPRelay.relayBidirectional(fd1: client, fd2: target)
@@ -1050,9 +1081,31 @@ package final class DNSFailoverTCPRelay: @unchecked Sendable {
     }
 }
 
+package enum DNSRelayError: Error, LocalizedError {
+    case socketCreationFailed(String)
+    case bindFailed(Int, String)
+    case connectFailed(Int, String)
+    case probeFailed(Int, String)
+
+    package var errorDescription: String? {
+        switch self {
+        case .socketCreationFailed(let msg):
+            return "Failed to create UDP socket: \(msg)"
+        case .bindFailed(let port, let msg):
+            return "Failed to bind port \(port): \(msg)"
+        case .connectFailed(let port, let msg):
+            return "Failed to connect to relay target port \(port): \(msg)"
+        case .probeFailed(let port, let msg):
+            return "Failed to probe relay target port \(port): \(msg)"
+        }
+    }
+}
+
 /// Both halves on one port, and the probe of Conduit's forwarder (decision 0049).
 package final class DNSFailoverRelay: @unchecked Sendable {
     package static let probeBoundMilliseconds = 500
+    /// How long a query waits for its answer before the relay forgets it; an answer after that is dropped.
+    package static let queryLifetimeSeconds: TimeInterval = 10
 
     package let route: DNSFailoverRoute
     private let listenPort: Int
@@ -1092,14 +1145,45 @@ package final class DNSFailoverRelay: @unchecked Sendable {
         return port
     }
 
+    /// How long `status` waits for the target to reply. A refusal arrives well before it, and a reply that does not is reported
+    /// `silent`, never live or dead.
+    package static let statusBoundMilliseconds = 100
+
+    /// Asks the UDP half's target, on a fresh socket, whether anything still serves it. Throws only for a failure of this process's own
+    /// socket calls, which says nothing about the target.
+    package func status(boundMilliseconds: Int = DNSFailoverRelay.statusBoundMilliseconds) throws -> DNSRelayStatus {
+        guard let port = udp.target else { return .notRunning }
+        let query = DNSWireFormat.buildQuery(domain: DNSWireFormat.livenessProbeDomain, txID: 0)
+        switch Self.ask(query, port: port, boundMilliseconds: boundMilliseconds) {
+        case .answered: return .relaying(targetPort: port, target: .answered)
+        case .refused: return .relaying(targetPort: port, target: .refused)
+        case .silent, .notRunning: return .relaying(targetPort: port, target: .silent)
+        case .failed(let why): throw DNSRelayError.probeFailed(port, why)
+        }
+    }
+
+    package var isListening: (udp: Bool, tcp: Bool) { (udp.isRunning, tcp.isRunning) }
     package var mode: DNSFailoverMode { route.mode }
     package func setMode(_ mode: DNSFailoverMode) { route.setMode(mode) }
     package func setFailoverServers(_ servers: [String]) { route.setServers(servers) }
     package func renewServerSockets() { route.renewSockets() }
 
+    /// How many numbers a relay on any port (listen port 0) tries, because one that is free for UDP can be taken for TCP.
+    private static let anyPortAttempts = 8
+
     /// Starts each half that is not already running for `targetPort`; returns what failed, one line per half.
     package func start(targetPort: Int) -> [String] {
         lock.withLock { wantedTarget = targetPort }
+        let picksPort = listenPort == 0 && !udp.isRunning && !tcp.isRunning
+        var failures = startHalves(targetPort: targetPort)
+        for _ in 1..<Self.anyPortAttempts where picksPort && udp.isRunning && !tcp.isRunning {
+            udp.stop()
+            failures = startHalves(targetPort: targetPort)
+        }
+        return failures
+    }
+
+    private func startHalves(targetPort: Int) -> [String] {
         var failures: [String] = []
         if !(udp.isRunning && udp.target == targetPort) {
             do {
