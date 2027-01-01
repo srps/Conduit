@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import ConduitShared
 import Foundation
+import NIOCore
 import ProxyKernel
 
 /// Fetches a PAC file served over plain `http://`, for `CFPACEvaluator.init(insecureFetcher:)`. App Transport Security refuses such
@@ -17,6 +18,8 @@ package enum CurlPACFetcher {
     /// Room for the marker and the redirect's URL beside a document of `maxOutputBytes`.
     private static let redirectBytes = 8 * 1024
     private static let timeLimit: Duration = .seconds(15)
+    /// How long a found IPv4 address waits for an IPv6 one. A name without one can keep that lookup waiting for DNS over HTTPS.
+    private static let ipv6Grace: TimeAmount = .milliseconds(250)
 
     /// Fetches through curl, never through Conduit's own proxy. While `proxyAddresses` is active, each plaintext host is reached at
     /// the address it gives, a redirect's included, and a host without one ends the fetch (decision 0085).
@@ -57,10 +60,11 @@ package enum CurlPACFetcher {
         guard let host = url.host, !host.isEmpty else { throw PACResolverError.invalidURL }
         if IPAddressSyntax.isLiteral(host) { return [] }
         let budget = min(.nanoseconds(Int64(limit / .nanoseconds(1))), ProxyAddressLookup.budget)
-        async let v4 = result { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
-        async let v6 = result { try await proxyAddresses.addresses(of: host, family: AF_INET6, within: budget) }
-        let (first, second) = await (v4, v6)
-        let addresses = ((try? first.get()) ?? []) + ((try? second.get()) ?? []).map { "[\($0)]" }
+        let v6 = Task { try await proxyAddresses.addresses(of: host, family: AF_INET6, within: budget) }
+        let first = await result { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
+        let found = (try? first.get()) ?? []
+        let second = found.isEmpty ? await v6.result : await ProxyAddressLookup.result(of: v6, by: .now() + ipv6Grace)
+        let addresses = found + ((try? second?.get()) ?? []).map { "[\($0)]" }
         guard !addresses.isEmpty else {
             let reason: String = if case .failure(let error) = first { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
             throw PACResolverError.fetchFailed("No trusted DNS server gave the PAC server's address (\(reason)).")

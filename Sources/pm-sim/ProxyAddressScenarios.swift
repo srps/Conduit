@@ -7,7 +7,7 @@ import NIOPosix
 import PlatformMac
 import ProxyKernel
 
-/// `pm-sim dns-proxy-address-hostile-network` and `pm-sim dns-proxy-address-over-doh`: the actual host looks up its proxy's name by
+/// `pm-sim dns-proxy-address-hostile-network`, `-office` and `-over-doh`: the actual host looks up its proxy's name by
 /// itself (decision 0085). The proxy's stand-in listens on loopback and counts every request that reaches it.
 enum ProxyAddressScenarios {
     private static let proxyName = "proxy.corp.example"
@@ -60,6 +60,69 @@ enum ProxyAddressScenarios {
             let skipped = events.filter { $0.event == "dns.proxy_host_rule_skipped" }.compactMap(\.detail)
             check("the skipped rule is reported", skipped.first == "domain=corp.example reason=untrusted_network suppressed=0")
             check("neither event names an address", !(failed + skipped).contains { $0.contains("127.0.0.1") || $0.contains("192.0.2.") })
+        }
+    }
+
+    /// An office without the VPN: only the network's DNS knows the proxy, and DNS over HTTPS never answers. Once the network is trusted,
+    /// requests go through the proxy at once, also after a wake and while the DNS entry is gone.
+    @RuntimeActor
+    static func office() async throws -> ScenarioResult {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let standIn = try await openStandIn(group)
+        let doh = try await HangingListener.open(group: group)
+        ScenarioCleanup.register { await doh.close() }
+        let wake = FakeSystemWakeObserver()
+        return try await DNSEntryScenarios.run(
+            name: "dns-proxy-address-office",
+            proxy: UpstreamProxy(name: "Corp", host: proxyName, port: standIn.port, priority: 0),
+            dohPort: doh.port, serverAnswers: "127.0.0.1", wake: wake
+        ) { stage, check in
+            func joinOffice() {
+                stage.pushed.emit(PushedResolverReading(network: NetworkResolver(
+                    serviceID: "wifi", interface: "en0", servers: [networkServer], domains: ["corp.example"]
+                )))
+            }
+            func passes() async throws -> (proxied: Bool, prompt: Bool, askedTheOffice: Bool) {
+                let asked = stage.corp.count(proxyName)
+                let began = ContinuousClock.now
+                let proxied = try await request(stage) == 200
+                return (proxied, ContinuousClock.now - began < .seconds(2), stage.corp.count(proxyName) > asked)
+            }
+            try await stage.report(.disconnected(reason: .userInitiated), live: [])
+            joinOffice()
+            try await stage.pass()
+            check("untrusted, the request fails", try await request(stage) == 502)
+            check("and nothing reached the proxy", standIn.requestHeadCount == 0)
+
+            try await stage.configure {
+                $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: [networkServer], domains: ["corp.example"])]
+            }
+            let trusted = try await stage.until { stage.events.contains { $0.event == "dns.trusted_network_changed" } }
+            check("the network becomes trusted", trusted)
+            let first = try await passes()
+            check("trusted, the request goes through the proxy", first.proxied)
+            check("trusted, it does not wait for DNS over HTTPS", first.prompt)
+            check("trusted, the office's server gave the address", first.askedTheOffice)
+
+            wake.emitWake()
+            let woken = try await stage.until { stage.events.contains { $0.event == "dns.network_trust_withheld" && ($0.detail ?? "").contains("system_wake") } }
+            check("the wake holds the trust until a fresh reading", woken)
+            joinOffice()
+            let second = try await passes()
+            check("after a wake, the request goes through the proxy", second.proxied)
+            check("after a wake, it does not wait for DNS over HTTPS", second.prompt)
+            check("after a wake, the office's server gave the address", second.askedTheOffice)
+
+            stage.machine.fakeRelay?.verdict = .refused
+            stage.machine.tickHelper()
+            stage.machine.tickHelper()
+            stage.pushed.reportEntry(false)
+            try await stage.pass()
+            check("the entry is gone", stage.ownKey == nil)
+            check("the request still goes through the proxy", try await request(stage) == 200)
+        } verify: { events, check in
+            let through = events.filter { $0.event == "dns.proxy_host_via_trusted_network" }.compactMap(\.detail)
+            check("the lookups are reported as the trusted network's", through.contains { $0.contains("outcome=answered") })
         }
     }
 

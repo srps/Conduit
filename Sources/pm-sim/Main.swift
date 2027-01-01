@@ -130,6 +130,7 @@ enum PMSim {
               dns-split-follows-vpn   DNS: the actual host asks the server a connected VPN pushed, and stops on disconnect, with no forwarder restart (0044)
               dns-name-missed-before-vpn-servers DNS: a proxy's name asked just before a connecting VPN's servers are in use resolves within seconds
               dns-proxy-address-hostile-network DNS: a false address for the proxy from an untrusted network, or from a rule left behind, receives nothing (0085)
+              dns-proxy-address-office DNS: in an office without the VPN, the trusted network's server gives the proxy's address, also after a wake (0085)
               dns-proxy-address-over-doh DNS: a proxy's own name is looked up over DoH without going through that proxy (0085)
               dns-split-flap-holds    DNS: a VPN flap with the DNS key withdrawn keeps the pushed server answering; a disconnect stops it (0044)
               dns-split-detection-failed DNS: a pushed-resolver store that cannot be read drops the detected set; the next reading restores it (0044)
@@ -408,6 +409,7 @@ enum PMSim {
         "dns-split-follows-vpn",
         "dns-name-missed-before-vpn-servers",
         "dns-proxy-address-hostile-network",
+        "dns-proxy-address-office",
         "dns-proxy-address-over-doh",
         "dns-split-flap-holds",
         "dns-split-detection-failed",
@@ -716,6 +718,8 @@ enum PMSim {
             return [try await SplitDNSFollowsVPNScenarios.nameMissedBeforeServers()]
         case "dns-proxy-address-hostile-network":
             return [try await ProxyAddressScenarios.hostileNetwork()]
+        case "dns-proxy-address-office":
+            return [try await ProxyAddressScenarios.office()]
         case "dns-proxy-address-over-doh":
             return [try await ProxyAddressScenarios.overDoH()]
         case "dns-split-flap-holds":

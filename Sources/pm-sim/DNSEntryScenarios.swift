@@ -703,6 +703,7 @@ enum DNSEntryScenarios {
         dohPort: Int? = nil,
         serverAnswers: String = corpIP,
         systemNames: any SystemNameRules = NoSystemNameRules(),
+        wake: FakeSystemWakeObserver = FakeSystemWakeObserver(),
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void,
         verify: ([RuntimeEvent], (String, Bool) -> Void) -> Void
     ) async throws -> ScenarioResult {
@@ -780,7 +781,7 @@ enum DNSEntryScenarios {
                 managedPreferences: FakeManagedPreferences(),
                 trustProbe: FakeTrustedNetworkProbe(), systemNames: systemNames,
                 ciscoProfiles: FakeCiscoProfileDirectory(),
-                wake: FakeSystemWakeObserver(),
+                wake: wake,
                 homeDirectory: home,
                 resolverDirectory: machine.resolverDirectory.path,
                 stateFiles: StateFileAccess.operatingSystem()

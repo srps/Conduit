@@ -149,7 +149,7 @@ package final class ProxyAddressLookup: Sendable {
     }
 
     /// Nil when `deadline` comes first; the task then goes on for its other callers.
-    private static func result(
+    package static func result(
         of task: Task<[String], any Error>, by deadline: NIODeadline
     ) async -> Result<[String], any Error>? {
         await withCheckedContinuation { continuation in
