@@ -46,8 +46,8 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
 - If Conduit's DNS stops answering, macOS goes back to your own DNS servers
   within about 30 seconds, and to Conduit once it answers again.
 - After a VPN connects, Conduit no longer stays in direct mode because macOS
-  remembers that your proxies' names do not exist. A "no such name" answer
-  from public DNS is now kept for 5 seconds, not for hours.
+  remembers that your proxies' names do not exist. macOS now keeps a "no such
+  name" answer from public DNS for about a minute, not for hours.
 - Programs that send their lookups through one chosen network interface now
   use that network's DNS servers instead of Conduit.
 - Pending DNS lookups wait for the applicable trust decision, cancellation

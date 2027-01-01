@@ -784,6 +784,9 @@ private final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Senda
     private static let soaHead: [UInt8] = [0x00, 0x00, 0x06, 0x00, 0x01]
     private static let soaData: [UInt8] = [0x00, 0x00] + [UInt8](repeating: 0, count: 16) + [0x00, 0x01, 0x51, 0x80]
 
+    /// A DNS query is at most 512 bytes here and its HTTP head a few hundred; a longer request is not one of ours.
+    private static let maximumRequestBytes = 8_192
+
     private let soaTTL: UInt32
     private var received: [UInt8] = []
     private var responded = false
@@ -806,7 +809,13 @@ private final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Senda
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !responded else { return }
-        received += Array(unwrapInboundIn(data).readableBytesView)
+        let bytes = unwrapInboundIn(data).readableBytesView
+        guard received.count + bytes.count <= Self.maximumRequestBytes else {
+            responded = true
+            context.close(promise: nil)
+            return
+        }
+        received += Array(bytes)
         guard let headEnd = received.firstRange(of: Array("\r\n\r\n".utf8)) else { return }
         let head = String(decoding: received[..<headEnd.lowerBound], as: UTF8.self).lowercased()
         let length = head.split(separator: "\r\n").first { $0.hasPrefix("content-length:") }

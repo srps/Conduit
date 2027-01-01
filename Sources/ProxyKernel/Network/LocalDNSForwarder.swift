@@ -700,6 +700,7 @@ final class DNSResolutionCore: @unchecked Sendable {
     static let splitDNSFallbackTTL: UInt32 = 5
     /// A public "no such name" can be about an internal name asked just before a VPN's servers are in use. macOS keeps
     /// it for the zone's own time, often hours, and a VPN that connects does not clear it, so its TTLs are cut to this.
+    /// macOS then uses its own minimum for a negative answer, about 77 s (0082's evidence), not this value.
     static let publicNXDOMAINTTL: UInt32 = 5
     private let lock = NSLock()
     private var queryCount = 0
