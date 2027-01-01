@@ -145,6 +145,8 @@ Each atomic step and why it is one:
 
 - Terminal process Quit (#465). The model's whole Stop is restartable and keeps the host alive to retry a failed clear under the fairness assumption on `Retry`. The Quit latch retires helper observations and queued retries, records the terminal clear in `recordSplitDNS` and leaves any residue for recovery by the next owner. The gate, queue order and retry decision for a live host are unchanged. `DaemonRuntimeHostTests` covers the latch before delivery, before the physical lock and after a failed clear with the host retained.
 
+Decision 0085 added one call to `RuntimeHostLifecycle.tearDown` and changed no modelled step. Before it waits for the effects in flight, a Stop of DNS cancels the timer behind `dns.entry_missing`. The timer only emits an event: it reads no VPN state, and nothing in the detection chain waits for it or reads it. The model still holds.
+
 ## What it leaves out
 
 - Resolver inspection after a configuration edit or during legacy adoption (#445). The model has one configured entry and no journal or directory permissions. An inaccessible file for a deleted entry now keeps the Swift repair pending through the existing residue guard. The ordering in `PlatformRun`, `RecordKeeps` and `Retry` is unchanged. `SplitDNSEntryFileRepairTests`, `DNSManagerOwnershipTests` and `pm-sim split-dns-helper-retry` cover denied access and retry.
