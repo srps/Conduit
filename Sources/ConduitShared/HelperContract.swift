@@ -104,10 +104,15 @@ public enum HelperProtocolVersion {
     /// client reads as "no witness" and nothing else; both fields are
     /// optional, so a client that predates them ignores the keys.
     ///
-    /// *Added* within v5 in the same way: `vpn-dns-override-arm`, `-disarm`
-    /// and `-status`, `HelperResponse.vpnDNSOverride` and the feature
-    /// `vpn-dns-override-key` (decision 0049). A helper without the feature is
-    /// never sent them.
+    /// *Replaced* within v5: `serve-dns`, `HelperResponse.dnsEntry` and the
+    /// feature `dns-entry` (decision 0082) take the place of the three
+    /// `vpn-dns-override` commands of decision 0049, which are gone, and of
+    /// `set-dns-servers`, which scoped writes had already replaced.
+    /// An app from before 0082 on a newer helper still has its
+    /// relay on port 53 and its writes. It loses only 0049's entry: its arm
+    /// is answered "Invalid request", the ping lacks the feature, and it
+    /// reads the helper as unsupported. An app with 0082 on an older helper
+    /// reads the missing feature the same way, and asks for the update.
     public static let minimumSupported = 3
 
     public static func isSupported(_ version: Int) -> Bool {
@@ -139,7 +144,7 @@ public enum HelperCommand: String, Codable, Sendable, CaseIterable {
     /// Values: `service, kind ("web" | "secure"), host, port, state ("on" | "off")`.
     ///
     /// The host argument carries three instructions, on the pattern
-    /// `setProxyBypass` and `setDNSServers` already use: empty (with an empty
+    /// `setProxyBypass` already uses: empty (with an empty
     /// port) writes only the state, the `Empty` sentinel clears the address,
     /// and a host/port pair writes that address.
     ///
@@ -162,7 +167,6 @@ public enum HelperCommand: String, Codable, Sendable, CaseIterable {
     /// last or restoring a configured-but-disabled URL silently switches the
     /// user's automatic proxy configuration on.
     case setAutoproxy = "set-autoproxy"
-    case setDNSServers = "set-dns-servers"
     case startDNSRelay = "start-dns-relay"
     case stopDNSRelay = "stop-dns-relay"
     case startTCPRelay = "start-tcp-relay"
@@ -172,10 +176,10 @@ public enum HelperCommand: String, Codable, Sendable, CaseIterable {
     /// Reports what the DNS relay is doing and what a fresh query to its
     /// target found, in `HelperResponse.dnsRelay`. No values; changes nothing.
     case dnsRelayStatus = "dns-relay-status"
-    /// Values: `service, server...`. Records intent; the helper publishes its own key while it holds (decision 0049).
-    case vpnDNSOverrideArm = "vpn-dns-override-arm"
-    case vpnDNSOverrideDisarm = "vpn-dns-override-disarm"
-    case vpnDNSOverrideStatus = "vpn-dns-override-status"
+    /// The relay on `127.0.0.1:53` and the DNS entry that names it, for as long as the caller runs and answers (decision 0082). Values:
+    /// `port`, or `port, service, server...` when the caller can answer for the full-tunnel VPN `service`. Repeating it changes nothing
+    /// and returns the state, in `HelperResponse.dnsEntry`. `start-dns-relay` is the relay without the entry, `stop-dns-relay` ends both.
+    case serveDNS = "serve-dns"
     case ping = "ping"
 }
 
@@ -184,29 +188,46 @@ public enum HelperCommand: String, Codable, Sendable, CaseIterable {
 /// that is busy by its absence here, without sending a command that fails.
 public enum HelperFeature: String, Codable, Sendable, CaseIterable {
     case dnsRelayStatus = "dns-relay-status"
-    /// Not `vpn-dns-override`: a helper that advertised that name rewrote the VPN's key and knows none of these commands.
-    case vpnDNSOverride = "vpn-dns-override-key"
+    case dnsEntry = "dns-entry"
 }
 
-/// The reply to `vpn-dns-override-status` while an arm is held.
-public struct HelperVPNDNSOverrideStatus: Codable, Sendable, Equatable {
-    public var serviceID: String
-    public var servers: [String]
-    public var published: Bool
-    /// Why the key is not published, while it is not.
-    public var reason: String?
-    /// Whether the caller asking is the one that armed it.
-    public var owned: Bool
-    /// The relay's port the key names, while it is published.
-    public var port: Int?
+/// The values of `serve-dns`, read and written by both sides of the socket.
+package struct HelperDNSEntryRequest: Sendable, Equatable {
+    /// The forwarder's port.
+    package var port: Int
+    package var tunnel: DNSEntryTunnel?
 
-    public init(serviceID: String, servers: [String], published: Bool, reason: String? = nil, owned: Bool, port: Int? = nil) {
-        self.serviceID = serviceID
-        self.servers = servers
+    /// Nil for a port outside the range, the relay's own included.
+    package init?(port: Int, tunnel: DNSEntryTunnel? = nil) {
+        guard HelperInputValidator.validatePort(port), port != HelperConstants.dnsRelayPort else { return nil }
+        self.port = port
+        self.tunnel = tunnel
+    }
+
+    package init?(values: [String]) {
+        guard let first = values.first, let port = Int(first) else { return nil }
+        guard values.count > 1 else {
+            self.init(port: port)
+            return
+        }
+        guard let tunnel = DNSEntryTunnel(service: values[1], servers: Array(values.dropFirst(2))) else { return nil }
+        self.init(port: port, tunnel: tunnel)
+    }
+
+    package var values: [String] {
+        [String(port)] + (tunnel.map { [$0.service] + $0.servers } ?? [])
+    }
+}
+
+/// The reply to `serve-dns`.
+public struct HelperDNSEntryStatus: Codable, Sendable, Equatable {
+    public var published: Bool
+    /// Why the entry is not published, while it is not: a `DNSEntryReason`.
+    public var reason: String?
+
+    public init(published: Bool, reason: String? = nil) {
         self.published = published
         self.reason = reason
-        self.owned = owned
-        self.port = port
     }
 }
 
@@ -275,8 +296,8 @@ public enum HelperInputValidator {
     /// for the same reason `validateDomain` delegates to `DomainNameSyntax`.
     /// The regex this replaced, `^[0-9a-fA-F:]+$`, answered "is this spelled
     /// out of IPv6 characters" — it accepted `::::::`, `ffff` and `:` — which
-    /// is not a question any caller here was asking of a value that becomes
-    /// argv to a root-privileged `networksetup -setdnsservers`. Recorded as a
+    /// is not a question any caller here was asking of a value a root
+    /// process acts on. Recorded as a
     /// tightening on `HelperProtocolVersion.minimumSupported`.
     public static func validateIPAddress(_ address: String) -> Bool {
         IPAddressSyntax.isLiteral(address)
@@ -435,7 +456,8 @@ public struct HelperResponse: Codable, Sendable, Equatable {
     /// Set only on a ping reply, by a helper that has any. Unknown names are
     /// dropped on decode.
     public var features: [HelperFeature]?
-    public var vpnDNSOverride: HelperVPNDNSOverrideStatus?
+    /// Set only on a `serve-dns` reply.
+    public var dnsEntry: HelperDNSEntryStatus?
 
     public static func ok() -> HelperResponse {
         HelperResponse(protocolVersion: HelperProtocolVersion.current, success: true)
@@ -463,7 +485,7 @@ public struct HelperResponse: Codable, Sendable, Equatable {
         refusal: HelperRefusal? = nil,
         dnsRelay: HelperDNSRelayStatus? = nil,
         features: [HelperFeature]? = nil,
-        vpnDNSOverride: HelperVPNDNSOverrideStatus? = nil
+        dnsEntry: HelperDNSEntryStatus? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.success = success
@@ -474,7 +496,7 @@ public struct HelperResponse: Codable, Sendable, Equatable {
         self.refusal = refusal
         self.dnsRelay = dnsRelay
         self.features = features
-        self.vpnDNSOverride = vpnDNSOverride
+        self.dnsEntry = dnsEntry
     }
 
     enum CodingKeys: String, CodingKey {
@@ -487,7 +509,7 @@ public struct HelperResponse: Codable, Sendable, Equatable {
         case refusal
         case dnsRelay
         case features
-        case vpnDNSOverride
+        case dnsEntry
     }
 
     public init(from decoder: Decoder) throws {
@@ -503,7 +525,7 @@ public struct HelperResponse: Codable, Sendable, Equatable {
         refusal = try? container.decodeIfPresent(HelperRefusal.self, forKey: .refusal)
         dnsRelay = try? container.decodeIfPresent(HelperDNSRelayStatus.self, forKey: .dnsRelay)
         features = try container.decodeIfPresent([String].self, forKey: .features)?.compactMap(HelperFeature.init(rawValue:))
-        vpnDNSOverride = try? container.decodeIfPresent(HelperVPNDNSOverrideStatus.self, forKey: .vpnDNSOverride)
+        dnsEntry = try? container.decodeIfPresent(HelperDNSEntryStatus.self, forKey: .dnsEntry)
     }
 }
 
@@ -529,7 +551,7 @@ public enum HelperConstants {
     /// Where a helper that rewrote the VPN's key kept its originals; read once at start, then deleted.
     package static let legacyVPNDNSOverrideRecordPath = "/var/run/io.github.srps.Conduit.Helper/vpn-dns-override.json"
     /// Not a UUID, so no VPN client's service shares it.
-    package static let vpnDNSOverrideServiceID = "io.github.srps.Conduit.dns-relay"
-    /// The fail-safe relay the helper's own key names; the relay on `:53` serves the physical services.
-    package static let vpnDNSOverrideRelayPort = 15353
+    package static let dnsEntryServiceID = "io.github.srps.Conduit.dns-relay"
+    /// The one DNS relay. Programs that read `/etc/resolv.conf` can ask no other port.
+    package static let dnsRelayPort = 53
 }

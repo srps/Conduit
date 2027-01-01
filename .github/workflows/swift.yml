@@ -300,7 +300,7 @@ jobs:
         echo "Every detection shard passed"
 
   vpn-model-override:
-    # The TLA+ model of the 0049 resolver override (skill
+    # The TLA+ model of Conduit's DNS entry (skill
     # vpn-dns-override-model), in one job with tlx; same tiers as detection.
     # It runs even when the plan failed, to fail rather than show as skipped.
     needs: vpn-model-plan
@@ -423,7 +423,10 @@ jobs:
         os: [macos-26, ubuntu-24.04-arm]
     name: vpn-model platform (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Every check and mutant runs on both engines, one after another. With
+    # the 0082 model that took 34 minutes on arm64 Linux and 45 on the
+    # macOS runner (run 52965179986), so allow twice the slower one.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

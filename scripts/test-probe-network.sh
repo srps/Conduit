@@ -402,8 +402,8 @@ run_case "a relay answering SERVFAIL is not called silent when the forwarder is"
     "$conduit_dns" FAKE_DIG="$all_answer 127.0.0.1:53=SERVFAIL" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1)"
 run_case "Conduit's relay answering NXDOMAIN is reported as its answer, whatever the forwarder does" 2 "The system resolver 127.0.0.1 answered with NXDOMAIN" \
     "$conduit_dns" FAKE_DIG="$all_answer 127.0.0.1:53=NXDOMAIN" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1)"
-run_case "Conduit's DNS through the VPN override port passes" 0 "Names resolve" \
-    "$conduit_dns" FAKE_DIG="$all_answer 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353)"
+run_case "Conduit's DNS through its relay passes" 0 "Names resolve" \
+    "$conduit_dns" FAKE_DIG="$all_answer 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1)"
 shows="resolver 127.0.0.1:5300 (local)"
 run_case "a local resolver on another port is not Conduit's" 2 "is a local resolver, and it does not answer" \
     "$conduit_dns" FAKE_DIG="$all_answer" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 5300)"
@@ -418,9 +418,9 @@ run_case "a silent DHCP server is not blamed for another resolver's silence" 2 "
 shows="OK    system resolver resolves the name  @10.1.1.2 NOERROR"
 run_case "a silent first default nameserver does not hide a live second one" 0 "$healthy" \
     FAKE_DIG="10.1.1.2:53=NOERROR 1.1.1.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config "10.1.1.1 10.1.1.2")"
-shows="system   resolver 127.0.0.1:15353,127.0.0.2:15353"
+shows="system   resolver 127.0.0.1:5053,127.0.0.2:5053"
 run_case "every default nameserver is asked on the resolver's port" 0 "$healthy" \
-    FAKE_DIG="$all_answer 127.0.0.2:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config "127.0.0.1 127.0.0.2" 15353)"
+    FAKE_DIG="$all_answer 127.0.0.2:5053=NOERROR" FAKE_DNS_CONFIG="$(dns_config "127.0.0.1 127.0.0.2" 5053)"
 shows="FAIL  system resolver resolves the name  @10.1.1.1, @10.1.1.2, @10.1.1.3 timeout"
 run_case "only the first 3 default nameservers are tried" 2 "The system resolver 10.1.1.1, 10.1.1.2, 10.1.1.3 does not answer." \
     FAKE_DIG="10.1.1.4:53=NOERROR 1.1.1.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config "10.1.1.1 10.1.1.2 10.1.1.3 10.1.1.4")"
@@ -432,27 +432,27 @@ run_case "the answer of a second nameserver is not blamed on a silent local firs
 run_case "a resolver #1 without a server is no default resolver, whatever later blocks hold" 2 "No default resolver is configured" \
     FAKE_IFACES="en0 utun6" FAKE_DIG="$all_answer 10.53.53.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config "" "" utun6 10.53.53.53)"
 
-vpn_dns_timeout="The VPN's DNS servers do not answer (none of the 1 tried), and the system resolver 127.0.0.1:15353 does not answer."
+vpn_dns_timeout="The VPN's DNS servers do not answer (none of the 1 tried), and the system resolver 127.0.0.1 does not answer."
 absent="may not be carrying"
 run_case "silent VPN DNS on a full tunnel is a DNS timeout, with the tunnel unverified" 2 "$vpn_dns_timeout Whether the tunnel carries traffic is unverified" \
-    "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 absent="may not be carrying"
 run_case "a proxy name that silent VPN DNS cannot resolve leaves the tunnel unverified" 2 "$vpn_dns_timeout Whether the tunnel carries traffic is unverified" \
     "$https_health" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=unresolved" FAKE_DIG= \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "a silent proxy beside silent VPN DNS says the tunnel may not carry traffic" 2 "$vpn_dns_timeout No corporate endpoint answers through the tunnel either" \
-    "$https_health" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$https_health" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "a silent internal DNS server beside silent VPN DNS says the tunnel may not carry traffic" 2 "$vpn_dns_timeout No corporate endpoint answers through the tunnel either" \
-    "$split_only" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$split_only" "${vpn_up[@]}" FAKE_DIG= FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 absent="not carrying traffic" shows="SKIP  internal DNS resolves a proxy name @10.0.0.53 for corp.example NOERROR: the server answers, but no proxy in corp.example is configured to ask it for"
 run_case "internal DNS answering through the tunnel is not a dead tunnel" 2 "Verdict: The system resolver 10.53.53.53 does not answer." \
     "$split_only" "${vpn_up[@]}" FAKE_DIG="10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 10.53.53.53 "" utun6 10.53.53.53)"
 run_case "a full tunnel with no proxy to test through leaves web traffic unverified" 1 "Location: VPN Verdict: $unverified_tunnel" \
-    "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "the tunnel that carries the default route is the VPN" 1 "Location: VPN Verdict: Names resolve" \
-    FAKE_IFACES="en0 utun3 utun6" FAKE_DEFAULT_IF=utun6 FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_IFACES="en0 utun3 utun6" FAKE_DEFAULT_IF=utun6 FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "a tunnel with no resolver and no default route is not a VPN" 0 "Location: unknown (no corporate" \
     FAKE_IFACES="en0 utun3" FAKE_DIG="$all_answer" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
 run_case "a split-tunnel VPN with its own resolver is the VPN" 0 "Location: VPN (split tunnel on utun6) Verdict: Names resolve and" \
@@ -461,22 +461,22 @@ run_case "a split-tunnel VPN whose DNS is silent says so" 2 "Names resolve, but 
     FAKE_IFACES="en0 utun6" FAKE_DIG="$all_answer" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1 "" utun6 10.53.53.53)"
 shows="OK    VPN's DNS answers                  @10.9.0.2 NOERROR"
 run_case "a silent first VPN DNS server does not hide a live second one" 1 "$unverified_tunnel" \
-    "${vpn_up[@]}" FAKE_DIG="10.9.0.2:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 "10.53.53.53 10.9.0.2")"
+    "${vpn_up[@]}" FAKE_DIG="10.9.0.2:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 "10.53.53.53 10.9.0.2")"
 shows="OK    VPN's DNS answers                  @10.9.9.9 NOERROR"
 run_case "the VPN's DNS servers are tried in resolver order, not sorted" 1 "$unverified_tunnel" \
-    "${vpn_up[@]}" FAKE_DIG="10.9.9.9:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 "10.9.9.9 10.1.0.1 10.1.0.2 10.1.0.3")"
+    "${vpn_up[@]}" FAKE_DIG="10.9.9.9:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 "10.9.9.9 10.1.0.1 10.1.0.2 10.1.0.3")"
 shows="OK    VPN's DNS answers                  @10.53.53.53:5353 NOERROR"
 run_case "a VPN's DNS server is asked on its own port" 1 "$unverified_tunnel" \
-    "${vpn_up[@]}" FAKE_DIG="10.53.53.53:5353=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53 5353)"
+    "${vpn_up[@]}" FAKE_DIG="10.53.53.53:5353=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53 5353)"
 run_case "a corporate proxy answering through the tunnel means the tunnel carries traffic" 2 "Verdict: The system resolver 10.53.53.53 does not answer." \
     "$https_health" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/407/0" FAKE_DNS_CONFIG="$(dns_config 10.53.53.53 "" utun6 10.53.53.53)"
 run_case "a tunnel where no VPN DNS server or proxy answers needs reconnecting" 2 "neither the VPN's DNS servers nor a corporate proxy answer through the tunnel (none of the 1 tried)" \
-    "$corp" "${vpn_up[@]}" FAKE_DIG="127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$corp" "${vpn_up[@]}" FAKE_DIG="127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "internal DNS answering through the tunnel keeps it from being called dead" 2 "Names resolve, but no corporate proxy answers through the VPN (none of the 1 tried)" \
-    "$corp" "${vpn_up[@]}" FAKE_DIG="127.0.0.1:15353=NOERROR 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$corp" "${vpn_up[@]}" FAKE_DIG="127.0.0.1:53=NOERROR 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="Mac has a network address          en0 has IPv6 only, and this probe diagnoses IPv4" absent="No network connection"
 run_case "a network with only IPv6 is not called no network" 1 "Verdict: IPv4 diagnostics unavailable" \
     FAKE_IP= FAKE_IPV6=en0 FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
@@ -518,34 +518,34 @@ logged="query 10.0.0.53:53 [corp.example]"
 run_case "a proxy outside the split-DNS domain is not asked of its server" 0 "Location: outside the corporate network (experimental" \
     "$offzone" FAKE_PROXY="proxy.other.example:8080=unresolved" FAKE_DIG="$all_answer 10.0.0.53:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 192.168.1.1)"
 run_case "on the VPN a silent corporate proxy says so" 2 "no corporate proxy answers through the VPN" \
-    "$corp" "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$corp" "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="tried the first 3 by priority of 5"
 run_case "only the first 3 of 5 proxies are tried, and the verdict says so" 2 "no corporate proxy answers through the VPN (none of the 3 tried)" \
-    "$five_proxies" "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$five_proxies" "${vpn_up[@]}" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="OK    corporate proxy answers            p4.corp.example:8080 HTTP 200"
 run_case "proxies are tried in Conduit's priority order, not file order" 0 "$healthy" \
-    "$by_priority" "${vpn_up[@]}" FAKE_PROXY="p4.corp.example:8080=000/200/0" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" \
-    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    "$by_priority" "${vpn_up[@]}" FAKE_PROXY="p4.corp.example:8080=000/200/0" FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" \
+    FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="OK    corporate proxy answers            p2.corp.example:8080 HTTP 200, a request through it completed"
 run_case "a proxy's 407 does not stop a later proxy from completing a request" 0 "Location: VPN Verdict: $healthy" \
     "$challenge_first" "${vpn_up[@]}" FAKE_PROXY="p1.corp.example:8080=000/407/0 p2.corp.example:8080=000/200/0" \
-    FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="OK    corporate proxy answers            p1.corp.example:8080 HTTP 407, no request through it completed"
 run_case "proxies that only answer, around a silent one, still count as answered" 1 "Location: VPN Verdict: $reaches_proxy" \
     "$challenge_first" "${vpn_up[@]}" FAKE_PROXY="p1.corp.example:8080=000/407/0 p3.corp.example:8080=000/502/0" \
-    FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DIG="10.53.53.53:53=NOERROR 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "a full tunnel whose proxy only challenges leaves web traffic unverified" 1 "Location: VPN Verdict: $reaches_proxy" \
     "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/407/0" \
-    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 shows="OK    internal DNS resolves a proxy name @10.0.0.53 for proxy.corp.example NOERROR, A records: 1"
 run_case "a healthy VPN with a request through its proxy and internal DNS passes" 0 "Location: VPN Verdict: $healthy" \
     "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/200/0" \
-    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NOERROR 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 run_case "on the VPN an internal DNS server that cannot resolve the proxy name says so" 2 "Location: VPN Verdict: Names resolve, but the internal DNS server does not resolve proxy.corp.example" \
     "$corp" "${vpn_up[@]}" FAKE_PROXY="proxy.corp.example:8080=000/200/0" \
-    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NXDOMAIN 127.0.0.1:15353=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 15353 utun6 10.53.53.53)"
+    FAKE_DIG="10.53.53.53:53=NOERROR 10.0.0.53:53=NXDOMAIN 127.0.0.1:53=NOERROR" FAKE_DNS_CONFIG="$(dns_config 127.0.0.1 "" utun6 10.53.53.53)"
 
 logged="transfer http://health.example/{a,b}"
 run_case "a health URL with {a,b} is one transfer, not a glob" 0 "Location: corporate network (experimental" \

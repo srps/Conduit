@@ -180,7 +180,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
 
     /// Following off (decision 0059): the observer still reads the network, so a trusted network matches and DoH's
     /// silence falls back to the network's server, while the tunnel in the same reading adds no rule, is not reported
-    /// and leaves the VPN DNS override nothing to arm, even with the VPN connected.
+    /// and leaves the DNS entry no tunnel to name, even with the VPN connected.
     @RuntimeActor func testWithFollowingOffTheNetworkIsStillReadAndNoTunnelIsFollowed() async throws {
         let office = NetworkResolver(serviceID: "wifi", interface: "en0", servers: ["192.0.2.1"], domains: ["corp.example"])
         let odd = PushedResolverRejection(serviceID: "odd", interface: "utun6", value: "bad domain", reason: .invalidDomain)
@@ -198,7 +198,7 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.events("dns.trusted_network_changed"), ["network=Office source=user servers=1 domains=1"])
         XCTAssertEqual(running.host.orchestrator.detectedSplitDNSRules, [])
         XCTAssertEqual(running.host.orchestrator.snapshot.detectedSplitDNS, .none)
-        XCTAssertEqual(running.host.vpnDNSOverrideInputs().reading, PushedResolverReading(), "0049 sees no tunnel")
+        XCTAssertEqual(running.host.dnsEntryInputs().reading, PushedResolverReading(), "the DNS entry names no tunnel")
 
         let answer = try await SplitDNSProbe.resolve("host.corp.example", port: running.port)
 
@@ -326,29 +326,29 @@ final class RuntimeHostSplitDNSTests: XCTestCase {
         XCTAssertEqual(running.network.totalQueries, 0)
     }
 
-    /// When the 0049 pass holds the ending reading's set, the hold stays until that pass applies the set, so a released
+    /// When the DNS entry's pass holds the ending reading's set, the hold stays until that pass applies the set, so a released
     /// lookup never routes on the table from before the reading.
-    @RuntimeActor func testAHoldEndedByAReadingWhoseSetThe0049PassHoldsOpensOnlyOnceThatSetIsApplied() async throws {
+    @RuntimeActor func testAHoldEndedByAReadingWhoseSetTheDNSEntryPassHoldsOpensOnlyOnceThatSetIsApplied() async throws {
         let running = try await startTrustedOfficeAfterWake {
             $0.upstreams[0].host = "proxy.corp.example"
         }
         await running.report(.connected, live: ["utun6"])
-        running.host.vpnDNSOverrideRunning = true
+        running.host.dnsEntryRunning = true
         let port = running.port
         async let lookup = SplitDNSProbe.resolve("proxy.corp.example", port: port)
         try await waitForAWaitingLookup(running)
 
         running.harness.pushedResolvers.completeHeldRead(PushedResolverReading(resolvers: [corp()], network: office))
         await running.host.deliveries.drain()
-        XCTAssertNotNil(running.host.vpnDNSOverrideHeldSet, "precondition: the pass holds the reading's set")
+        XCTAssertNotNil(running.host.dnsEntryHeldSet, "precondition: the pass holds the reading's set")
         XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .waiting, "the hold waits for the held set")
         XCTAssertEqual(running.host.orchestrator.networkTrustHold.waiterCount, 1)
 
-        running.host.vpnDNSOverrideRunning = false
-        await running.host.runVPNDNSOverride(pollStatus: false)
+        running.host.dnsEntryRunning = false
+        await running.host.runDNSEntry(refresh: false)
         let answer = try await lookup
 
-        XCTAssertNil(running.host.vpnDNSOverrideHeldSet)
+        XCTAssertNil(running.host.dnsEntryHeldSet)
         XCTAssertEqual(running.host.orchestrator.networkTrustHold.current, .open)
         XCTAssertEqual(answer, corpIP, "the released lookup went to the servers the held set brought")
         XCTAssertEqual(running.network.totalQueries, 0)

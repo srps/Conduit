@@ -71,9 +71,9 @@ checks in [Owner and release checks](#owner-and-release-checks).
   combine explicit requests into one follow-up and discard work from a
   previous run after restart ([#181](https://github.com/srps/Conduit/issues/181)).
 - **DNS after a failure.** Distinguish a failed launch repair ([#281](https://github.com/srps/Conduit/issues/281)),
-  a dead runtime with a live helper ([#274](https://github.com/srps/Conduit/issues/274)) and a hung helper ([#335](https://github.com/srps/Conduit/issues/335)). Extend
-  the DNS override model for the hung case. Coordinate restoration authority
-  with the daemon design below so two processes cannot overwrite a later edit.
+  a dead runtime with a live helper ([#274](https://github.com/srps/Conduit/issues/274)) and a hung helper ([#335](https://github.com/srps/Conduit/issues/335)).
+  [0082](docs/decisions/0082-one-temporary-dns-entry.md) settles the dead runtime: Conduit's DNS entry goes with it, and no DNS
+  setting is changed. Check it on an installed build, then extend the DNS entry model for the hung helper.
 
 ### Engineering follow-ups [Eff, Obs, Sim]
 
@@ -116,11 +116,14 @@ Keep these checks separate from the next patch’s scope.
   with a stalled helper ([#47](https://github.com/srps/Conduit/issues/47)), Kerberos recovery on a real recurrence ([#99](https://github.com/srps/Conduit/issues/99))
   and updater failure paths, platform coverage and signing key backups ([#111](https://github.com/srps/Conduit/issues/111)).
   Exercise first launch with real proxies ([0060](docs/decisions/0060-first-run-setup.md))
-  and measure memory growth over a day of Kerberos use on an installed
-  build ([0066](docs/decisions/0066-verify-the-proxys-kerberos-proof.md)).
+  and check corporate SSO, Kerberos key exchange and proxy proofs across worker rotation. Measure
+  the installed app and its workers together over a day of Kerberos use
+  ([0083](docs/decisions/0083-retire-kerberos-workers.md),
+  [0084](docs/decisions/0084-restore-kerberos-key-exchange.md)).
 - **Real networks.** Check split-tunnel socket sweeps (0011), internal DNS
   and VPN-provided resolvers (0043, 0044), authentication prompts and DoH
-  reachability (0045, 0052), full-tunnel sleep, wake and process death (0049)
+  reachability (0045, 0052), full-tunnel sleep, wake and process death (0049),
+  the DNS entry on an installed build and an upgrade from 0.8.1 (0082)
   and office DNS fallback (0050). Repeat trust checks on moves both onto and
   away from a trusted network (0058, 0061). Follow the [validation procedure](docs/decisions/0058-trust-a-named-network-for-the-proxies-names.md#invariants-and-verification)
   with the VPN off and connection auditing enabled. Record any inconclusive

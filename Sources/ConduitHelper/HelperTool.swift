@@ -24,8 +24,7 @@ enum HelperTool {
         deadline: UInt64 = HelperLineIO.deadline(afterMilliseconds: HelperSubprocess.operationMilliseconds)
     ) throws {
         switch arguments.command {
-        case .ping, .dnsRelayStatus, .startDNSRelay, .stopDNSRelay, .startTCPRelay, .stopTCPRelay,
-             .vpnDNSOverrideArm, .vpnDNSOverrideDisarm, .vpnDNSOverrideStatus:
+        case .ping, .dnsRelayStatus, .startDNSRelay, .stopDNSRelay, .startTCPRelay, .stopTCPRelay, .serveDNS:
             return
 
         case .compareNetworkSettings:
@@ -203,27 +202,6 @@ enum HelperTool {
             guard let service = arguments.values.first else { return }
             try validateService(service)
             try run("/usr/sbin/networksetup", ["-setautoproxystate", service, "off"], deadline: deadline)
-
-        case .setDNSServers:
-            guard arguments.values.count >= 2 else {
-                throw HelperToolError.invalidInput("setDNSServers requires service and at least one server or 'empty'")
-            }
-            let service = arguments.values[0]
-            try validateService(service)
-            let servers = Array(arguments.values.dropFirst())
-            let hasEmpty = servers.contains { $0.lowercased() == "empty" }
-            if hasEmpty {
-                guard servers.count == 1 else {
-                    throw HelperToolError.invalidInput("'empty' must be the only value when clearing DNS servers")
-                }
-            } else {
-                for server in servers {
-                    guard HelperInputValidator.validateIPAddress(server) else {
-                        throw HelperToolError.invalidInput("invalid DNS server: \(server)")
-                    }
-                }
-            }
-            try run("/usr/sbin/networksetup", ["-setdnsservers", service] + servers, deadline: deadline)
         }
     }
 

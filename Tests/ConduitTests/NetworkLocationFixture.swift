@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import PlatformMac
+import ProxyKernel
 import ConduitShared
 
 enum NetworkLocationFixture {
@@ -14,5 +15,12 @@ enum NetworkLocationFixture {
                   proxies: ["HTTPProxy": .text("office.example"), "HTTPPort": .number(8081), "HTTPEnable": .number(1)],
                   dns: ["ServerAddresses": .list(["192.0.2.2"])])
         ]))
+    }
+
+    /// Leaves `locations` as a version before decision 0082 did: the active location's services on 127.0.0.1, their own servers in the
+    /// journal. Call it before the host opens, which reads the journal once.
+    static func replaceDNSAsBefore0082(in locations: FakeNetworkLocationStore, environment: RuntimeEnvironment) throws {
+        try LocationSettingsRecovery(store: locations, journal: PlatformStateJournal(fileURL: environment.platformStateFile), emit: { _ in })
+            .apply(kind: .dns, desired: ["ServerAddresses": .list(["127.0.0.1"])], config: ProxyConfig())
     }
 }

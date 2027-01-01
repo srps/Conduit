@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitShared
 import ProxyKernel
 
 package final class AuditingPrivilegeClient: PrivilegeClient, @unchecked Sendable {
@@ -17,8 +18,8 @@ package final class AuditingPrivilegeClient: PrivilegeClient, @unchecked Sendabl
         try base.dnsRelayStatus()
     }
 
-    package func vpnDNSOverride(_ request: VPNDNSOverrideRequest) throws -> VPNDNSOverrideReply {
-        try base.vpnDNSOverride(request)
+    package func serveDNS(port: Int, tunnel: DNSEntryTunnel?) throws -> DNSEntryReply {
+        try base.serveDNS(port: port, tunnel: tunnel)
     }
 
     package func execute(_ operation: PrivilegedOperation, values: [String]) throws {

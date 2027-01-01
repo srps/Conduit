@@ -124,11 +124,6 @@ final class AppState: ObservableObject {
     /// An install waits on a password dialog for as long as the user takes, so it has its own queue.
     private let helperLifecycleWork = PlatformWork(label: "io.github.srps.Conduit.app.helper-lifecycle")
     private var helperChangeInFlight = false
-    /// Up from an Uninstall Helper click until its removal ends: nothing sent meanwhile may point a service at the relay.
-    private var helperUninstallFence = false
-    /// Commands sent through `dispatch` and not yet ended, and the one uninstall waiting for them to end.
-    private var dispatchesInFlight = 0
-    private var dispatchDrainWaiters: [CheckedContinuation<Void, Never>] = []
     /// The DNS module's last observed error while it ran, for the degraded notification's transition.
     private var lastDNSError: String?
     private var lastSnapshotDeclinedSystemDNSRecovery = false
@@ -578,12 +573,6 @@ final class AppState: ObservableObject {
 
     private func submitConfiguration() {
         guard phase == .ready || phase == .opening, let editor, editor.ledger.isDirty(.configuration) else { return }
-        if helperUninstallFence {
-            recordHelperEvent(RuntimeEvent(kind: .lifecycle, event: "helper.uninstall_fenced",
-                                           detail: "command=apply reason=settings_save outcome=refused"), level: .notice)
-            lastErrorMessage = Self.helperUninstallSaveRefusedMessage
-            return
-        }
         editor.save(.configuration)
         refreshConfigurationProblem()
     }
@@ -762,7 +751,6 @@ final class AppState: ObservableObject {
             lastErrorMessage = "A reload from disk is already running."
             return
         }
-        if let reason = dnsWriterFenceRefusal(.reload) { return refuseWhileUninstallingHelper(.reload, reason: reason) }
         let configurationVersion = editor.ledger.configurationVersion
         let preferencesVersion = editor.ledger.preferencesVersion
         reloading = true
@@ -1187,7 +1175,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// A running DNS whose relay start failed keeps the decline until its health timer restarts the relay; a Start then has nothing to do.
+    /// A running DNS whose entry failed keeps the decline until a later check publishes it; a Start then has nothing to do.
     var mayStartDNSAfterDeclinedRecovery: Bool {
         MenuBarPresentation.moduleToggleAction(for: runtime.dnsRunState) == .start
     }
@@ -1222,10 +1210,6 @@ final class AppState: ObservableObject {
     /// a later Stop replaces is never settled. A command dropped at the quit's fence or the ordinary cap settles with no outcome at once.
     private func send(_ command: ControlRuntimeCommand, settled: @escaping @MainActor (ControlOperationOutcome?) -> Void) {
         guard !quitFence else { return settled(nil) }
-        if let reason = dnsWriterFenceRefusal(command) {
-            refuseWhileUninstallingHelper(command, reason: reason)
-            return settled(nil)
-        }
         if case .stop(let module) = command {
             guard stopLanes[module] == nil else {
                 stopLanes[module]?.wanted = settled
@@ -1254,13 +1238,9 @@ final class AppState: ObservableObject {
         let requestID = ControlRequestID(rawValue: UUID())
         // Known to the editor from this turn, before the send, so a save submitted while it is out can wait for its write.
         editor?.ownCommandSent(command, requestID: requestID)
-        dispatchesInFlight += 1
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer {
-                ended()
-                self.dispatchEnded()
-            }
+            defer { ended() }
             let end = await self.settle(command, requestID: requestID)
             switch end {
             case .settled(let outcome): self.editor?.ownCommandEnded(outcome: outcome, requestID: requestID)
@@ -1272,14 +1252,6 @@ final class AppState: ObservableObject {
             settled(end.outcome)
             self.refreshPreflight()
         }
-    }
-
-    private func dispatchEnded() {
-        dispatchesInFlight -= 1
-        guard dispatchesInFlight == 0 else { return }
-        let waiters = dispatchDrainWaiters
-        dispatchDrainWaiters = []
-        for waiter in waiters { waiter.resume() }
     }
 
     /// How a command ended, as far as the app can know.
@@ -1558,17 +1530,14 @@ final class AppState: ObservableObject {
         )
     }
 
-    /// The helper's relay serves every service still on Conduit's loopback resolver, so the helper is removed only once system DNS is
-    /// released: what is left is restored through the Restore DNS Settings path, a DNS Stop, and a fresh check must then find nothing.
-    /// From the click until the removal ends, nothing this app sends may point a service back at the relay (`dnsWriterFenceRefusal`):
-    /// the work already out is drained first, so the last check runs under the fence right before the removal.
+    /// The DNS entry goes with the helper (decision 0082). A service an older version left on 127.0.0.1 still needs the helper's relay, so
+    /// the helper is removed only once none is left: what is left is put back through the Restore DNS Settings path, a DNS Stop, and a fresh
+    /// check must then find nothing. Nothing points a service there again.
     func uninstallHelper() {
         guard !helperChangeInFlight, !quitFence else { return }
         helperChangeInFlight = true
-        helperUninstallFence = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.drainDNSWriters()
             let released = await self.releaseSystemDNSForHelperRemoval()
             self.helperChangeInFlight = false
             if released {
@@ -1582,54 +1551,13 @@ final class AppState: ObservableObject {
                     }
                 )?.value
             }
-            self.helperUninstallFence = false
         }
     }
 
-    /// Why a command or a Settings save is held while Uninstall Helper runs, nil when it may go: one that could point a service at the
-    /// relay, which the helper about to be removed serves. A Start with DNS or its companion, a Restart with its companion, and a reload
-    /// that may adopt a file which turns Manage system DNS on are refused, and so is a Settings save, whose draft stays in the editor.
-    private func dnsWriterFenceRefusal(_ command: ControlRuntimeCommand) -> String? {
-        guard helperUninstallFence else { return nil }
-        switch command {
-        case .start(.dns, _, _), .restart(.dns, _, _), .startRuntime:
-            return "dns_start"
-        case .start(_, _, .some), .restart(_, _, .some):
-            return "dns_companion"
-        case .reload:
-            return "reload"
-        case .start, .restart, .stop, .stopRuntime, .testDNS, .testUpstream, .refreshPreflight, .setLaunchAtLogin, .credentialsChanged,
-             .checkSystemDNSRelease, .quit:
-            return nil
-        }
-    }
-
-    /// Records and shows a command the uninstall fence refused. Event first.
-    private func refuseWhileUninstallingHelper(_ command: ControlRuntimeCommand, reason: String) {
-        recordHelperEvent(RuntimeEvent(kind: .lifecycle, event: "helper.uninstall_fenced",
-                                       detail: "command=\(command.kind.rawValue) reason=\(reason) outcome=refused"), level: .notice)
-        lastErrorMessage = Self.helperUninstallFencedMessage
-    }
-
-    /// Waits for the Settings save, a reload and the commands already out, so none of them lands after the last check.
-    private func drainDNSWriters() async {
-        while true {
-            await editor?.settle()
-            if let reloadTask {
-                await reloadTask.value
-                continue
-            }
-            guard dispatchesInFlight > 0 else { return }
-            await withCheckedContinuation { dispatchDrainWaiters.append($0) }
-        }
-    }
-
-    /// While the host applies system DNS, a network or location notification can point a newly eligible service at the relay at any
-    /// time, the password prompt included, so the uninstall stops DNS even when the first check finds nothing. The last check must find
-    /// the host no longer applying it: a Stop that never ran, or ran and was undone, refuses the removal.
+    /// Whether the helper may go. A service still on 127.0.0.1 is put back first, by the one Stop that does it.
     private func releaseSystemDNSForHelperRemoval() async -> Bool {
         guard var release = await readableSystemDNSRelease() else { return false }
-        if !release.isReleased || release.appliesSystemDNS, !quitFence {
+        if !release.isReleased, !quitFence {
             recordHelperEvent(RuntimeEvent(kind: .lifecycle, event: "helper.uninstall_restoring_dns",
                                            detail: Self.releaseDetail(release)), level: .notice)
             _ = await stopDNSForHelperRemoval()
@@ -1639,10 +1567,6 @@ final class AppState: ObservableObject {
         guard release.isReleased else {
             refuseHelperUninstall(detail: "reason=system_dns_not_released " + Self.releaseDetail(release),
                                   message: Self.helperUninstallRefusedMessage(release))
-            return false
-        }
-        guard !release.appliesSystemDNS else {
-            refuseHelperUninstall(detail: "reason=dns_still_applied", message: Self.helperUninstallStillAppliedMessage)
             return false
         }
         return true
@@ -1692,15 +1616,6 @@ final class AppState: ObservableObject {
 
     static let helperUninstallUncheckedMessage = "The helper was not uninstalled: Conduit could not confirm that your network services "
         + "no longer use its DNS resolver. Turn off Manage system DNS, then try again."
-
-    static let helperUninstallStillAppliedMessage = "The helper was not uninstalled: Conduit could not confirm that DNS stopped, so it "
-        + "could still point a network service at the helper's resolver. Stop DNS, then try again."
-
-    static let helperUninstallFencedMessage = "Uninstall Helper is checking your DNS settings, so nothing that could point them back at "
-        + "Conduit starts or reloads until it finishes. Try again then."
-
-    static let helperUninstallSaveRefusedMessage = "Your Settings changes were not saved while Uninstall Helper runs. They are still here: "
-        + "save them again once Uninstall Helper ends."
 
     static func helperUninstallRefusedMessage(_ release: ControlSystemDNSRelease) -> String {
         let services = release.loopbackServices.rawValue

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model-check the VPN detection chain (VPNDetection.tla) and the 0049 resolver override
+"""Model-check the VPN detection chain (VPNDetection.tla) and the DNS entry of 0049 and 0082
 (VPNDNSOverride.tla) with tlx, and with TLC as the independent reference (decision 0057).
 
     python3 formal/vpn-detection/check.py            # the checks CI runs
@@ -118,9 +118,9 @@ SAFETY = ["TypeOK", "NoEntryFilesOffVPN", "GateFollowsLastPublished", "NothingPu
           "OrchestratorOnlyFromReadings", "SweepsNotHeldWhenDefinite", "OrchestratorAfterEntryFiles",
           "OrchestratorFollowsLastPublished", "ApplyOnlyFromCurrentSession", "PromptRead"]
 LIVENESS = ["NoStuckUnknown", "FilesFollowVPN", "VPNReconnects"]
-OVERRIDE_SAFETY = ["TypeOK", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
-                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "ArmsOnlyWhileDNSOn",
-                   "ArmsOnlyWhileFollowing", "RestartLeavesPass"]
+OVERRIDE_SAFETY = ["TypeOK", "KeyHasRelay", "KeyAnswered", "VPNKeyUntouched", "NoLoopbackTarget", "KeyWithdrawn",
+                   "InternalNamesServed", "NoSelfReference", "BoundHeld", "OffVPNOnlyConduit", "LingeringKeyServed", "AsksOnlyWhileDNSOn",
+                   "StopEndsEntry", "NamesOnlyWhileFollowing", "AsksKeepUp", "LatestSetWins"]
 OVERRIDE_LIVENESS = ["EventuallyWithdrawn", "KeyReturns"]
 TEMPORAL = set(LIVENESS) | set(OVERRIDE_LIVENESS)
 
@@ -428,17 +428,19 @@ OVERRIDE_MUTANT = dict(OVERRIDE_NONE, MaxVersions=2, MaxDisconnects=1, MaxGateFl
                        MaxOwnerExits=1, MaxHelperCrashes=1, MaxDNSStops=1, MaxForwarderFaults=1)
 OVERRIDE_FORWARDER_ONLY = dict(OVERRIDE_NONE, MaxVersions=2, MaxForwarderFaults=1)
 OVERRIDE_LOOPBACK = dict(OVERRIDE_NONE, MaxVersions=2, MaxLoopbackLists=1, MaxForwarderFaults=1)
+# A key the store will not let go of, so the relay turns to whatever servers it was given.
+OVERRIDE_LOOPBACK_REFUSED = dict(OVERRIDE_NONE, MaxVersions=1, MaxLoopbackLists=1, MaxRemovalRefusals=1)
 OVERRIDE_CONFIGD = dict(OVERRIDE_NONE, MaxVersions=2, MaxConfigdRestarts=1)
 OVERRIDE_LOST_REPLY = dict(OVERRIDE_NONE, MaxVersions=2, MaxGateFlaps=1, MaxLostReplies=1)
-# Two refusals: the app's disarm before the stop, and the stop's own try.
-OVERRIDE_REFUSED_STOP = dict(OVERRIDE_NONE, MaxVersions=1, MaxDNSStops=1, MaxRemovalRefusals=2)
+OVERRIDE_REFUSED_STOP = dict(OVERRIDE_NONE, MaxVersions=1, MaxDNSStops=1, MaxRemovalRefusals=1)
 OVERRIDE_REFUSED_EXIT = dict(OVERRIDE_NONE, MaxVersions=1, MaxOwnerExits=1, MaxRemovalRefusals=1)
 OVERRIDE_SOCKET_FAILS = dict(OVERRIDE_NONE, MaxVersions=1, MaxForwarderFaults=1, MaxProbeSocketFailures=1)
 OVERRIDE_BUSY = dict(OVERRIDE_NONE, MaxVersions=1, MaxBusyCommands=1)
 OVERRIDE_BUSY_REFUSED = dict(OVERRIDE_BUSY, MaxRemovalRefusals=1)
 OVERRIDE_RESTART = dict(OVERRIDE_NONE, MaxVersions=1, MaxDNSEdits=1)
+OVERRIDE_DISCONNECT = dict(OVERRIDE_NONE, MaxVersions=1, MaxDisconnects=1)
 
-# The combined design (0049 as revised in #330): each `swift` text names the change in the code that breaks it.
+# The DNS entry (0082, with 0049's rules under a full tunnel): each `swift` text names the change in the code that breaks it.
 MUTANTS += [
     override_mutant(
         "ov-no-per-query-failover",
@@ -449,151 +451,184 @@ MUTANTS += [
         "KeyAnswered", bounds=OVERRIDE_FORWARDER_ONLY),
     override_mutant(
         "ov-key-points-at-conduit",
-        "VPNDNSOverridePublisher.sync: publish `ownKey(port:)` with the forwarder's port instead of "
-        "`relay.listeningPort`, so a forwarder that is gone or silent leaves every lookup unanswered",
+        "DNSEntryPublisher.ownKey: name the forwarder's port instead of the relay's, so a forwarder that is gone or "
+        "silent leaves every lookup unanswered",
         [("KeyTargetsRelay == TRUE", "KeyTargetsRelay == FALSE")],
         "KeyAnswered", bounds=OVERRIDE_FORWARDER_ONLY),
     override_mutant(
         "ov-failover-to-loopback",
-        "DNSFailoverRoute.setServers: keep the loopback servers that `DNSFailoverServers.usable` "
-        "drops, so a failed-over lookup is sent to a loopback address",
+        "DNSFailoverRoute.setServers and DNSEntryValidation.failoverServers: keep the loopback servers, so a "
+        "failed-over lookup is sent to a loopback address",
         [("FiltersLoopback == TRUE", "FiltersLoopback == FALSE")],
-        "NoLoopbackTarget", bounds=OVERRIDE_LOOPBACK),
+        "NoLoopbackTarget", bounds=OVERRIDE_LOOPBACK_REFUSED),
+    override_mutant(
+        "ov-servers-kept-off-vpn",
+        "DNSEntryPublisher.updateRoute: delete `relay.setFailoverServers([])` for a primary service that is no full "
+        "tunnel, so after a disconnect a slow Conduit's lookups go to the VPN's old servers",
+        [("ForgetsServersOffVPN == TRUE", "ForgetsServersOffVPN == FALSE")],
+        "OffVPNOnlyConduit", bounds=OVERRIDE_DISCONNECT),
+    override_mutant(
+        "ov-unusable-vpn-list-matches",
+        "DNSEntryPublisher.updateRoute: drop `tunnel != nil`, so a full tunnel whose DNS key lists no usable server "
+        "matches a request that names no tunnel, and the entry comes before that VPN's own DNS",
+        [("WithholdsUnnamed == TRUE", "WithholdsUnnamed == FALSE")],
+        "KeyWithdrawn", bounds=OVERRIDE_LOOPBACK),
+    override_mutant(
+        "ov-servers-come-late",
+        "DNSEntryPublisher.updateRoute: drop the `setMode(.vpn)` for servers that come after Conduit lost lookups, so "
+        "the entry is published with the relay still sending them to Conduit until the next tick",
+        [("TurnsWhenServersCome == TRUE", "TurnsWhenServersCome == FALSE")],
+        "KeyAnswered", bounds=OVERRIDE_LOOPBACK),
     override_mutant(
         "ov-key-kept-after-owner-exit",
-        "VPNDNSOverridePublisher.ownerExited: forget the arm but delete `withdraw(.ownerExited)`, so the key "
-        "stays published",
+        "DNSEntryPublisher.ownerExited: do nothing, so the key stays published",
         [("WithdrawsOnExit == TRUE", "WithdrawsOnExit == FALSE")],
         "KeyWithdrawn"),
     override_mutant(
         "ov-no-note-exit",
-        "HelperDaemon.run: delete `loop.watchOwner(...)`, so the key outlives an owner that exited",
+        "HelperDaemon: delete `watchOwner(...)`, so the key outlives an owner that exited",
         [("WatchOwner == TRUE", "WatchOwner == FALSE")],
         "KeyWithdrawn"),
     override_mutant(
         "ov-no-republish-after-configd-restart",
-        "VPNDNSOverridePublisher.sync: `guard !published || store.ownKeyState() == .absent` becomes `guard !published`, "
+        "DNSEntryPublisher.reconcile: `guard !published || store.ownKeyState() == .absent` becomes `guard !published`, "
         "so after configd restarts and drops the key it stays gone while the helper believes it published",
         [("NoticesOwnKey == TRUE", "NoticesOwnKey == FALSE")],
         "KeyReturns", bounds=OVERRIDE_CONFIGD),
     override_mutant(
         "ov-writes-vpn-key",
-        "VPNDNSOverridePublisher.sync: also write 127.0.0.1 into the VPN's own "
-        "`State:/Network/Service/<id>/DNS`, as the rewrite did",
+        "DNSEntryPublisher.reconcile: also write 127.0.0.1 into the VPN's own `State:/Network/Service/<id>/DNS`",
         [("WritesVPNKey == FALSE", "WritesVPNKey == TRUE")],
         "VPNKeyUntouched"),
     override_mutant(
         "ov-reads-own-key",
-        "PushedResolverReading.parse: delete `where serviceID != HelperConstants.vpnDNSOverrideServiceID`, "
+        "PushedResolverReading.parse: delete `where serviceID != HelperConstants.dnsEntryServiceID`, "
         "so Conduit's own key is read as a pushed resolver and 127.0.0.1 enters the live split-DNS set",
         [("IgnoresOwnKey == TRUE", "IgnoresOwnKey == FALSE")],
         "NoSelfReference"),
     override_mutant(
-        "ov-kept-stop-rearms",
-        "RuntimeHostVPNDNSOverride.vpnDNSOverrideInputs: drop `|| workflow.dnsIntent.fenced` from `dnsStopping`, "
-        "so a Stop that kept the relay serving arms the key again on the rearmed health timer's next pass (8a29485)",
-        [('/\\ a.dns = "on" /\\ a.follow', '/\\ a.dns \\in {"on", "kept"} /\\ a.follow')],
-        "ArmsOnlyWhileDNSOn"),
+        "ov-kept-stop-asks",
+        "RuntimeHostDNSEntry.endSystemDNS: `setDNSServing(.entry)` instead of `.relay` for a Stop that kept the relay "
+        "serving, so Conduit takes the Mac's DNS again behind the Stop (8a29485)",
+        [('app\' = IF app.dns = "on" THEN Sent(app, "serve"', 'app\' = IF TRUE THEN Sent(app, "serve"')],
+        "AsksOnlyWhileDNSOn"),
     override_mutant(
-        "ov-arm-before-live-set",
-        "VPNResolverOverridePolicy.wanted: delete `guard tunnel.servers.allSatisfy(input.serversInUse.contains)`, "
-        "so the key is armed before the live set has the VPN's servers",
+        "ov-named-before-live-set",
+        "DNSEntryPolicy.tunnel: delete `tunnel.servers.allSatisfy(input.serversInUse.contains)`, "
+        "so the tunnel is named before the live set has the VPN's servers",
         [("ServersInUse == TRUE", "ServersInUse == FALSE")],
         "InternalNamesServed"),
     override_mutant(
-        "ov-set-dropped-before-disarm",
+        "ov-set-dropped-before-release",
         "RuntimeHostSplitDNSDetection.applyPendingSplitDNSDetection: apply a new set while "
-        "`vpnDNSOverrideReleases(before:)` holds, before the disarm returns",
-        [("HoldBeforeDisarm == TRUE", "HoldBeforeDisarm == FALSE")],
+        "`dnsEntryReleases(before:)` holds, before the helper let go of the tunnel",
+        [("HoldsForRelease == TRUE", "HoldsForRelease == FALSE")],
         "InternalNamesServed"),
     override_mutant(
-        "ov-unconfirmed-arm-kept",
-        "VPNResolverOverrideController.decide and .mayArm: decide on `armed` alone, so an arm whose reply was "
-        "lost is not disarmed before the set changes",
-        [("ReleasesUnconfirmed == TRUE", "ReleasesUnconfirmed == FALSE")],
+        "ov-stop-drops-set-first",
+        "RuntimeHostDNSEntry.dnsEntryReleases: return false when there is nothing to ask, so a disconnect during a Stop "
+        "drops the VPN's servers while the helper still sends their names to Conduit",
+        [("HoldsWithNothingToAsk == TRUE", "HoldsWithNothingToAsk == FALSE")],
+        "InternalNamesServed"),
+    override_mutant(
+        "ov-held-set-outlives-newer",
+        "RuntimeHostSplitDNSDetection.applyPendingSplitDNSDetection: drop `dnsEntryHeldSet != nil`, so a set that needs "
+        "no release is applied past a held one, and the older held set then replaces it",
+        [("HoldsBehindHeld == TRUE", "HoldsBehindHeld == FALSE")],
+        "LatestSetWins", bounds=OVERRIDE_LOST_REPLY),
+    override_mutant(
+        "ov-failed-request-counts",
+        "DNSEntryController.heldTunnel: take the last request's tunnel for the helper's, so one that never reached the "
+        "helper releases the VPN's servers",
+        [("TracksUnconfirmed == TRUE", "TracksUnconfirmed == FALSE")],
         "InternalNamesServed", bounds=OVERRIDE_LOST_REPLY),
     override_mutant(
         "ov-tick-ignores-refused",
-        "VPNDNSOverridePublisher.tick: a refusal never clears `probeOK`, so the streak of "
+        "DNSEntryPublisher.confirm: a refusal never clears `probeOK`, so the streak of "
         "`refusedTicksToWithdraw` (2) never withdraws the key, with the `unverifiedSecondsToWithdraw` "
-        "backstop removed too, in the tick and in `hold`, since it alone would still withdraw",
-        [("!.probeOK = @ /\\ h.refused + 1 < 2", "!.probeOK = @"), ("ProbeBounded == TRUE", "ProbeBounded == FALSE"),
+        "backstop removed too, in `confirm` and in `hold`, since it alone would still withdraw",
+        [("!.probeOK = @ /\\ hh.refused + 1 < 2", "!.probeOK = @"), ("ProbeBounded == TRUE", "ProbeBounded == FALSE"),
          ("AgeGate == TRUE", "AgeGate == FALSE")],
         "EventuallyWithdrawn", bounds=OVERRIDE_FORWARDER_ONLY),
     override_mutant(
         "ov-tick-ignores-silent",
-        "VPNDNSOverridePublisher.tick: a silence never clears `probeOK`, so the streak of "
+        "DNSEntryPublisher.confirm: a silence never clears `probeOK`, so the streak of "
         "`silentTicksToWithdraw` (3) never withdraws the key, with the `unverifiedSecondsToWithdraw` "
-        "backstop removed too, in the tick and in `hold`, since it alone would still withdraw",
-        [("!.probeOK = @ /\\ h.silent + 1 < 3", "!.probeOK = @"), ("ProbeBounded == TRUE", "ProbeBounded == FALSE"),
+        "backstop removed too, in `confirm` and in `hold`, since it alone would still withdraw",
+        [("!.probeOK = @ /\\ hh.silent + 1 < 3", "!.probeOK = @"), ("ProbeBounded == TRUE", "ProbeBounded == FALSE"),
          ("AgeGate == TRUE", "AgeGate == FALSE")],
         "EventuallyWithdrawn", bounds=OVERRIDE_FORWARDER_ONLY),
     override_mutant(
         "ov-stop-ignores-pending-cleanup",
-        "HelperDaemon.stopDNSRelay: stop the failover relay even while `vpnDNSOverride.cleanupPending`, so a key "
-        "whose removal the store refused names a relay that is gone",
+        "DNSEntryPublisher.endRelay: stop the relay even while `cleanupPending`, so a key whose removal the store "
+        "refused names a relay that is gone",
         [("KeepsRelayWhilePending == TRUE", "KeepsRelayWhilePending == FALSE")],
-        "KeyAnswered", bounds=OVERRIDE_REFUSED_STOP),
+        "KeyHasRelay", bounds=OVERRIDE_REFUSED_STOP),
     override_mutant(
         "ov-pending-cleanup-forgotten",
-        "VPNDNSOverridePublisher.withdraw: after a refused removal and `closeSession`, report the key withdrawn "
+        "DNSEntryPublisher.removeKey: after a refused removal and `closeSession`, report the key withdrawn "
         "without a read showing it gone, so a key the closed session still holds is never removed",
         [("TracksPendingCleanup == TRUE", "TracksPendingCleanup == FALSE")],
-        "KeyWithdrawn", bounds=OVERRIDE_REFUSED_EXIT),
+        "KeyHasRelay", bounds=OVERRIDE_REFUSED_EXIT),
+    override_mutant(
+        "ov-lingering-key-unserved",
+        "DNSEntryPublisher.turnToNetwork: give the relay no server without a full tunnel, so behind a key the store "
+        "will not remove every lookup asks a Conduit that is gone",
+        [("ServesLingeringKey == TRUE", "ServesLingeringKey == FALSE")],
+        "LingeringKeyServed", bounds=OVERRIDE_REFUSED_EXIT),
     override_mutant(
         "ov-failed-probe-keeps-key",
-        "VPNDNSOverridePublisher.tick: a `.failed` probe keeps `probeOK` and nothing bounds the time since the "
-        "last confirmed answer, in the tick or in `hold`, so a helper whose probe socket keeps failing holds the key "
+        "DNSEntryPublisher.confirm: a `.failed` probe keeps `probeOK` and nothing bounds the time since the "
+        "last confirmed answer, in `confirm` or in `hold`, so a helper whose probe socket keeps failing holds the key "
         "for a silent Conduit",
         [("ProbeBounded == TRUE", "ProbeBounded == FALSE"),
          ("AgeGate == TRUE", "AgeGate == FALSE")],
         "EventuallyWithdrawn", bounds=OVERRIDE_SOCKET_FAILS),
     override_mutant(
         "ov-real-query-failure-per-interval",
-        "VPNDNSOverridePublisher.tick: `realQueriesFailing = answered == 0 && unanswered > 0`, judged one interval "
-        "at a time, so once the relay is on the VPN's servers the next answered probe sends the lookups back to a "
-        "forwarder that answers only the probe name, and the key is never withdrawn",
+        "DNSEntryPublisher.consumeProgress: judge the real queries one interval at a time, so once the relay is on the "
+        "VPN's servers the next answered probe sends the lookups back to a forwarder that answers only the probe name, "
+        "and the key is never withdrawn",
         [("SticksRealQueryFailure == TRUE", "SticksRealQueryFailure == FALSE")],
         "EventuallyWithdrawn"),
     override_mutant(
         "ov-relay-stopped-after-publish",
-        "VPNDNSOverridePublisher.stopRelay and .withdraw: the helper stops a relay deferred for a pending cleanup "
-        "after the sync that completed the cleanup, with no hold on publishing and no cancel by a Start, so a key "
-        "published by an arm during the deferred stop names a relay that is then stopped",
+        "DNSEntryPublisher.endRelay and .removeKey: stop a relay deferred for a pending cleanup after the event that "
+        "completed the cleanup, with no hold on publishing and no cancel by a Start, so a key published meanwhile names "
+        "a relay that is then stopped",
         [("StopsBeforePublish == TRUE", "StopsBeforePublish == FALSE")],
-        "KeyAnswered", bounds=OVERRIDE_REFUSED_STOP),
+        "KeyHasRelay", bounds=OVERRIDE_REFUSED_STOP),
     override_mutant(
         "ov-no-expiry-watchdog",
-        "HelperDaemon.run: delete `VPNDNSOverrideWatchdog.start`, so a command that holds the loop keeps a key past "
+        "HelperDaemon.run: delete `DNSEntryWatchdog.start`, so a command that holds the loop keeps a key past "
         "`unverifiedSecondsToWithdraw` with no confirmed answer",
         [("Watchdog == TRUE", "Watchdog == FALSE")],
         "BoundHeld", bounds=OVERRIDE_BUSY),
     override_mutant(
         "ov-no-age-gate",
-        "VPNDNSOverridePublisher.hold: `guard probeOK, confirmedWithinBound` becomes `guard probeOK`, so the sync "
+        "DNSEntryPublisher.hold: `guard probeOK, confirmedWithinBound` becomes `guard probeOK`, so the sync "
         "after a held loop republishes the key the watchdog removed, on an answer older than the bound",
         [("AgeGate == TRUE", "AgeGate == FALSE")],
         "BoundHeld", bounds=OVERRIDE_BUSY),
     override_mutant(
         "ov-recheck-over-udp",
-        "VPNDNSOverridePublisher.screened and DNSFailoverRelay.recheck: one real-query failure for both halves, "
+        "DNSEntryPublisher.screened and DNSFailoverRelay.recheck: one real-query failure for both halves, "
         "rechecked over UDP, so a forwarder that answers UDP lookups and drops TCP ones ends the TCP failure with a "
         "UDP answer, gets the lookups back on the next answered probe, and keeps the key",
         [("RechecksPerTransport == TRUE", "RechecksPerTransport == FALSE")],
         "EventuallyWithdrawn"),
     override_mutant(
         "ov-watchdog-gives-up-after-refusal",
-        "VPNDNSOverrideExpiry.expire: clear the deadline before `remove()`, so a removal the store refuses is not "
+        "DNSEntryExpiry.expire: clear the deadline before `remove()`, so a removal the store refuses is not "
         "tried again while the command still holds the loop",
         [("RetriesExpiry == TRUE", "RetriesExpiry == FALSE")],
         "BoundHeld", bounds=OVERRIDE_BUSY_REFUSED),
     override_mutant(
         "ov-restart-leaves-no-pass",
-        "RuntimeHost.applyConfigChange: delete the `requestVPNDNSOverrideRun` after a DNS section edit, so a pass "
-        "during the restart's rebind disarms for `relay_not_serving` and nothing arms again until the next health "
-        "reading (#403)",
+        "RuntimeHost.applyConfigChange: delete the `requestDNSEntry` after a DNS section edit, so the relay keeps the "
+        "port the forwarder left until the next periodic check (#403, #451)",
         [("PassesAfterRestart == TRUE", "PassesAfterRestart == FALSE")],
-        "RestartLeavesPass", bounds=OVERRIDE_RESTART),
+        "AsksKeepUp", bounds=OVERRIDE_RESTART),
 ]
 
 

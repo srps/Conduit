@@ -204,8 +204,8 @@ final class RuntimeConfigurationWorkflow {
     private let store: ConfigurationStore
     var timing: RuntimeServiceTiming { store.timing }
     private let startupAllowsMissing: Bool
-    /// How long a saved-input Start waits for the store's one slot before it holds as `store_busy` (decision 0065).
-    private let startStoreWait: Duration
+    /// How long a saved-input Start, or a DNS Stop's save, waits for the store's one slot before it holds as `store_busy` (decision 0065).
+    private let storeWait: Duration
     private static let storeSlotPoll: Duration = .milliseconds(20)
     /// The host's one incarnation, the same value its service and observations name. The store's own baseline namespace is separate.
     private let incarnation: ControlHostIncarnation
@@ -242,16 +242,17 @@ final class RuntimeConfigurationWorkflow {
     /// - Parameter incarnation: the host's incarnation, which every store context names.
     /// - Parameter generation: the intent generation before the first admission. The host always starts at 0; a test seeds it near
     ///   `Int.max` to reach the exhausted branches.
-    /// - Parameter startStoreWait: the longest a saved-input Start waits for the store's slot. Zero never waits; the host passes its own.
+    /// - Parameter storeWait: the longest a saved-input Start or a DNS Stop's save waits for the store's slot. Zero never waits; the host
+    ///   passes its own.
     init(
         store: ConfigurationStore, incarnation: ControlHostIncarnation, startupAllowsMissing: Bool, generation: Int = 0,
-        startStoreWait: Duration = .zero
+        storeWait: Duration = .zero
     ) {
         precondition(generation >= 0, "an intent generation is never negative")
         self.store = store
         self.incarnation = incarnation
         self.startupAllowsMissing = startupAllowsMissing
-        self.startStoreWait = startStoreWait
+        self.storeWait = storeWait
         // DNS's configured intent is the store's adopted value, set by `open` before any admission.
         self.intent = NIOLockedValueBox(RuntimeModuleIntents(counter: generation, dnsEnabled: false))
     }
@@ -446,13 +447,15 @@ final class RuntimeConfigurationWorkflow {
     func saveOwedDNSStop(
         for owner: RuntimeDNSStop?, requestID: ControlRequestID? = nil
     ) async -> (save: RuntimeDNSStopSave, events: [ConfigurationWorkflowEvent], write: DNSStopWrite?) {
+        operationsInFlight += 1
+        defer { operationsInFlight -= 1 }
+        let intent = self.intent
+        // Another module's Start may be saving, and nothing else would write this Stop's value: DNS would be back at the next launch.
+        if let owner { _ = await waitForStoreSlot { intent.withLockedValue { $0.pendingDNSStop == owner } } }
         let (current, enabled, owed) = intent.withLockedValue { state in
             (state.pendingDNSStop, state.dnsConfigured, state.owesDNSStopSave)
         }
         guard let owner, owner == current else { return (owed ? .owed : .notOwed, [], nil) }
-        operationsInFlight += 1
-        defer { operationsInFlight -= 1 }
-        let intent = self.intent
         // Read in the same turn the commit takes the store's slot, so it is the baseline the write was conditional on.
         let expected = store.baselineToken(for: .runtime)
         let admission = await store.commitDNSLifecycle(
@@ -461,7 +464,7 @@ final class RuntimeConfigurationWorkflow {
             context: context(generation: owner.revision, requestID: requestID),
             claim: ConfigurationWriteClaim { intent.withLockedValue { $0.owes(owner, enabled: enabled) } }
         )
-        // A busy slot attempts nothing: the disable stays owed, the fence stays, and the typed hold says why.
+        // A slot that stays busy attempts nothing: the disable stays owed, the fence stays, and the typed hold says why.
         guard case .admitted(let result) = admission else { return (.owed, [held(.stop, .runtime, .storeBusy)], nil) }
         let events = [committed(.runtime, result.runtime)]
         let write = DNSStopWrite(prior: expected.map { Self.privateBaseline($0) }, write: result.runtime)
@@ -613,18 +616,18 @@ final class RuntimeConfigurationWorkflow {
         operationsInFlight += 1
         defer { operationsInFlight -= 1 }
         // An editor's frozen request keeps its immediate answer: it names exact baselines, which the operation in the slot may move.
-        let wait = frozen == nil ? await waitForStoreSlot(ticket) : nil
+        let wait = frozen == nil ? await waitForStoreSlot { isCurrent(ticket) } : nil
         var outcome = await prepareInSlot(ticket, frozen: frozen, missedCutoff: wait?.missedCutoff == true)
         outcome.waited = wait?.duration
         return outcome
     }
 
     /// The last poll can resume after the cutoff. Count a slot already released in time, but never let a late release buy extra time.
-    private func waitForStoreSlot(_ ticket: StartTicket) async -> (duration: Duration, missedCutoff: Bool)? {
-        guard store.isBusy, startStoreWait > .zero else { return nil }
+    private func waitForStoreSlot(while stands: () -> Bool) async -> (duration: Duration, missedCutoff: Bool)? {
+        guard store.isBusy, storeWait > .zero else { return nil }
         let began = timing.now()
-        let deadline = began.advanced(by: startStoreWait)
-        while store.isBusy, isCurrent(ticket) {
+        let deadline = began.advanced(by: storeWait)
+        while store.isBusy, stands() {
             let now = timing.now()
             guard now < deadline else { break }
             do {

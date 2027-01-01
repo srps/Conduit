@@ -10,3 +10,11 @@ public enum UpdateHelperPreflightWorker {
         return 9
     }
 }
+
+public enum SystemKerberosWorker {
+    public static func run(arguments: [String], handle: () -> Void) -> Int32? {
+        guard arguments.contains("--conduit-kerberos-handshakes") else { return nil }
+        print("worker handshakes")
+        return 8
+    }
+}

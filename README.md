@@ -57,7 +57,7 @@ See [release installation](docs/release-installation.md) for checksums, helper c
 | --- | --- | --- |
 | Kerberos (Negotiate) and NTLMv2 to the upstream | Upstream health probes, circuit breaker, and automatic recovery | Local DNS forwarder with DNS-over-HTTPS fallback |
 | PAC evaluation through macOS CFNetwork, the engine Safari uses | Automatic retries for eligible `CONNECT` failures | Internal domains go to corporate DNS first |
-| HTTP, HTTPS `CONNECT`, and SOCKS5 clients (IPv6 included) | Direct mode when off VPN and the upstreams are unreachable | Optional system DNS management with recovery on the next launch after a crash |
+| HTTP, HTTPS `CONNECT`, and SOCKS5 clients (IPv6 included) | Direct mode when off VPN and the upstreams are unreachable | Optional system DNS management that ends with Conduit, also after a crash |
 | `NO_PROXY` matching and `forceProxyHosts` overrides | VPN and network-change detection with PAC and DNS cache resets | Split DNS can follow the resolvers your VPN supplies |
 
 | Menu bar and app | System integration | Advanced |
@@ -108,9 +108,10 @@ Conduit reports routing, sign-in, failover, health and configuration decisions a
 - External domains fall back to configurable DoH providers. The defaults are Cloudflare, Quad9, and Google.
 - Conduit tries DoH directly and, when routing permits and the local proxy is running, through its own listener. The listener handles upstream authentication.
 - DNS intercept rules with wildcard patterns, such as `*.cursor.sh`, that return a synthetic loopback IP for transparent proxying
-- Optional **Manage system DNS** points macOS at the helper’s local port 53 relay. The relay forwards queries to Conduit. A periodic health check monitors that path.
-- VPN-aware DNS reconciliation. When interfaces appear or disappear on VPN connect or disconnect, new interfaces are redirected to the forwarder and stale entries are pruned from saved state.
-- Conduit saves the previous DNS settings before changing them. On Stop it attempts to restore them. After a crash it checks for a live owner before recovering settings on the next launch.
+- Optional **Manage system DNS** makes macOS ask Conduit first, on any network and with or without a VPN. Your DNS settings stay as they are.
+- When Conduit stops, quits or crashes, macOS goes back to your own DNS servers by itself. If Conduit's DNS hangs, that takes about 30 seconds.
+- With a full-tunnel VPN, Conduit asks the VPN's DNS servers for internal names. If Conduit fails, those servers answer every lookup.
+- Programs that bind their lookups to one network interface, or bring their own DNS, do not use it.
 - Runs on its own as the `pm-dns` CLI or inside the app
 
 ### System integration

@@ -6,6 +6,9 @@ import ProxyKernel
 @main
 enum PMSim {
     static func main() async {
+        if let status = KerberosWorkerScenarios.worker(arguments: Array(CommandLine.arguments.dropFirst())) {
+            exit(status)
+        }
         EventLoopBudget.apply()
         defer { ConsoleLogSink().flush() }
         let args = CommandLine.arguments
@@ -125,6 +128,7 @@ enum PMSim {
               dns-internal-stage-budget  DNS: six silent servers under one entry still answer inside the relay window; unasked servers see nothing (#290)
               dns-internal-connect-fails  DNS: an internal server whose connect fails falls back at once and counts toward its circuit (#376)
               dns-split-follows-vpn   DNS: the actual host asks the server a connected VPN pushed, and stops on disconnect, with no forwarder restart (0044)
+              dns-name-missed-before-vpn-servers DNS: a proxy's name asked just before a connecting VPN's servers are in use resolves within seconds
               dns-split-flap-holds    DNS: a VPN flap with the DNS key withdrawn keeps the pushed server answering; a disconnect stops it (0044)
               dns-split-detection-failed DNS: a pushed-resolver store that cannot be read drops the detected set; the next reading restores it (0044)
               dns-split-detection-retries DNS: a pushed-resolver store that cannot be created or subscribed to is retried on the read schedule until it reads (0048, #304)
@@ -140,11 +144,19 @@ enum PMSim {
               dns-proxy-names-via-trusted-network-not-following DNS: the same with dnsFollowVPNResolvers off (0059)
               dns-trusted-network-refresh-on-wake DNS: a wake and a settled path change read the network's DNS, so a trusted match a lost notification left stale is dropped (#387)
               dns-trusted-network-withheld-after-wake DNS: after a wake the trusted match waits for the wake's own reading, so no lookup reaches the previous network's server; past the bound it fails closed (0061)
+              dns-entry-without-vpn   DNS: with no VPN Conduit is the Mac's DNS through the helper's entry; a Stop removes it (0082)
+              dns-entry-conduit-gone  DNS: after a crash the entry goes and the network's own server answers within a second (0082)
+              dns-entry-conduit-hung  DNS: a slow Conduit keeps the entry; one that answers nothing loses it in three ticks (0082)
+              dns-entry-removal-refused DNS: an entry the store will not remove after a crash is served by the network's own servers (0082)
+              dns-entry-older-helper  DNS: a helper from before 0082 gets no entry, and the status says to reinstall it (0082)
+              dns-entry-not-possible  DNS: no helper, or another program's key: nothing is taken over and the status says why (0082)
+              dns-entry-puts-servers-back DNS: servers an older version replaced go back in every location, also after a crash on the way (0082)
               dns-vpn-override-publishes DNS: a full tunnel gets the helper's own key once the set is live; the VPN's key is never written (0049)
-              dns-vpn-override-disconnect DNS: a removed VPN key withdraws the own key at once; a disconnect disarms; a reconnect publishes again (0049)
-              dns-vpn-override-stop DNS: Manage system DNS off and a Stop each disarm before the relay stops (0049)
-              dns-vpn-override-split-tunnel DNS: a split tunnel gets no key (0049)
-              dns-vpn-override-flap DNS: each flap withdraws the own key and the VPN's republish brings it back; a changed resolver order is reported (0049)
+              dns-vpn-override-disconnect DNS: the entry stays when the VPN goes and the relay forgets its servers; the gate turning off gives the VPN its place back (0082)
+              dns-vpn-override-stop DNS: Manage system DNS off and a Stop each remove the key before the relay stops (0049)
+              dns-entry-vpn-without-usable-server DNS: a full tunnel that lists no server Conduit can ask keeps its own DNS until it lists one (0082)
+              dns-vpn-override-split-tunnel DNS: a split tunnel leaves the entry as it is without a VPN (0082)
+              dns-vpn-override-flap DNS: through five flaps the entry comes back as soon as the VPN republishes, and internal names resolve (0082)
               dns-vpn-override-tcp-bind-fails DNS: a relay without its TCP half keeps the own key unpublished (0049)
               dns-own-key-conduit-gone DNS: with Conduit gone the relay fails each lookup over to the VPN at once; the owner's exit withdraws the key (0049)
               dns-own-key-conduit-hung DNS: a hung Conduit's lookup is answered by the VPN within the probe budget; three silent ticks withdraw the key (0049)
@@ -167,6 +179,7 @@ enum PMSim {
               kerberos-fallback-flood A fallback on every handshake is one event a minute, with the GSS codes
               kerberos-proxy-identity A proxy with a wrong Kerberos proof is refused; one that stops sending it is reported
               kerberos-kdc-recovery   A process-pinned KDC failure recovers after independent ticket acquisition
+              kerberos-worker-rotation A fresh worker takes new handshakes while the old one checks its last proof
               ntlm-credential-cache   A burst of NTLM fallbacks reads the saved password once, also across a proxy start; a failing store is reported once
               pool-auth-reset-during-exchange  A reauthentication while an exchange is in flight makes the same pooled connection authenticate again, once
               pool-client-loop-pairing  An upstream connection is dialed on its client's event loop; an idle one on that loop is taken first, and one on another loop is reused rather than dialing
@@ -391,6 +404,7 @@ enum PMSim {
         "dns-internal-stage-budget",
         "dns-internal-connect-fails",
         "dns-split-follows-vpn",
+        "dns-name-missed-before-vpn-servers",
         "dns-split-flap-holds",
         "dns-split-detection-failed",
         "dns-split-detection-retries",
@@ -406,9 +420,17 @@ enum PMSim {
         "dns-proxy-names-via-trusted-network-not-following",
         "dns-trusted-network-refresh-on-wake",
         "dns-trusted-network-withheld-after-wake",
+        "dns-entry-without-vpn",
+        "dns-entry-conduit-gone",
+        "dns-entry-conduit-hung",
+        "dns-entry-removal-refused",
+        "dns-entry-older-helper",
+        "dns-entry-not-possible",
+        "dns-entry-puts-servers-back",
         "dns-vpn-override-publishes",
         "dns-vpn-override-disconnect",
         "dns-vpn-override-stop",
+        "dns-entry-vpn-without-usable-server",
         "dns-vpn-override-split-tunnel",
         "dns-vpn-override-flap",
         "dns-vpn-override-tcp-bind-fails",
@@ -435,6 +457,7 @@ enum PMSim {
         "kerberos-service-ticket",
         "kerberos-fallback-flood",
         "kerberos-kdc-recovery",
+        "kerberos-worker-rotation",
         "kerberos-proxy-identity",
         "ntlm-credential-cache",
         "pool-auth-reset-during-exchange",
@@ -685,6 +708,8 @@ enum PMSim {
             return [try await DNSHealthScenarios.internalConnectFails(verbose: verbose)]
         case "dns-split-follows-vpn":
             return [try await SplitDNSFollowsVPNScenarios.followsVPN()]
+        case "dns-name-missed-before-vpn-servers":
+            return [try await SplitDNSFollowsVPNScenarios.nameMissedBeforeServers()]
         case "dns-split-flap-holds":
             return [try await SplitDNSFollowsVPNScenarios.flapHolds()]
         case "dns-split-detection-failed":
@@ -715,36 +740,52 @@ enum PMSim {
             return [try await TrustedNetworkScenarios.trustRefreshedOnWakeAndPath()]
         case "dns-trusted-network-withheld-after-wake":
             return [try await TrustedNetworkScenarios.trustWithheldAfterWake()]
+        case "dns-entry-without-vpn":
+            return [try await DNSEntryScenarios.withoutVPN()]
+        case "dns-entry-older-helper":
+            return [try await DNSEntryScenarios.olderHelper()]
+        case "dns-entry-not-possible":
+            return [try await DNSEntryScenarios.noEntryPossible()]
+        case "dns-entry-conduit-gone":
+            return [try await DNSEntryWithoutVPNScenarios.conduitGone()]
+        case "dns-entry-conduit-hung":
+            return [try await DNSEntryWithoutVPNScenarios.conduitHung()]
+        case "dns-entry-removal-refused":
+            return [try await DNSEntryWithoutVPNScenarios.removalRefused()]
+        case "dns-entry-puts-servers-back":
+            return [try await DNSEntryWithoutVPNScenarios.putsReplacedServersBack()]
         case "dns-vpn-override-publishes":
-            return [try await VPNDNSOverrideScenarios.publishes()]
+            return [try await DNSEntryScenarios.publishes()]
         case "dns-vpn-override-disconnect":
-            return [try await VPNDNSOverrideScenarios.disconnect()]
+            return [try await DNSEntryScenarios.disconnect()]
         case "dns-vpn-override-stop":
-            return [try await VPNDNSOverrideScenarios.stop()]
+            return [try await DNSEntryScenarios.stop()]
+        case "dns-entry-vpn-without-usable-server":
+            return [try await DNSEntryScenarios.noUsableServer()]
         case "dns-vpn-override-split-tunnel":
-            return [try await VPNDNSOverrideScenarios.splitTunnel()]
+            return [try await DNSEntryScenarios.splitTunnel()]
         case "dns-vpn-override-flap":
-            return [try await VPNDNSOverrideScenarios.flap()]
+            return [try await DNSEntryScenarios.flap()]
         case "dns-vpn-override-tcp-bind-fails":
-            return [try await VPNDNSOverrideScenarios.tcpBindFails()]
+            return [try await DNSEntryScenarios.tcpBindFails()]
         case "dns-vpn-override-dns-edit":
-            return [try await VPNDNSOverrideScenarios.dnsEdit()]
+            return [try await DNSEntryScenarios.dnsEdit()]
         case "dns-own-key-conduit-gone":
-            return [try await VPNDNSOverrideScenarios.ownKeyConduitGone()]
+            return [try await DNSEntryScenarios.ownKeyConduitGone()]
         case "dns-own-key-conduit-hung":
-            return [try await VPNDNSOverrideScenarios.ownKeyConduitHung()]
+            return [try await DNSEntryScenarios.ownKeyConduitHung()]
         case "dns-own-key-conduit-probe-only":
-            return [try await VPNDNSOverrideScenarios.ownKeyConduitProbeOnly()]
+            return [try await DNSEntryScenarios.ownKeyConduitProbeOnly()]
         case "dns-legacy-record-awaits-recovery":
-            return [try await VPNDNSOverrideScenarios.legacyRecordAwaitsRecovery()]
+            return [try await DNSEntryScenarios.legacyRecordAwaitsRecovery()]
         case "dns-own-key-cleanup-pending":
-            return [try await VPNDNSOverrideScenarios.ownKeyCleanupPending()]
+            return [try await DNSEntryScenarios.ownKeyCleanupPending()]
         case "dns-failover-server-socket-recovers":
-            return [try await VPNDNSOverrideScenarios.failoverServerSocketRecovers()]
+            return [try await DNSEntryScenarios.failoverServerSocketRecovers()]
         case "dns-own-key-helper-dies":
-            return [try await VPNDNSOverrideScenarios.ownKeyHelperDies()]
+            return [try await DNSEntryScenarios.ownKeyHelperDies()]
         case "dns-own-key-configd-restart":
-            return [try await VPNDNSOverrideScenarios.ownKeyConfigdRestart()]
+            return [try await DNSEntryScenarios.ownKeyConfigdRestart()]
         case "observable-target-redaction":
             return [try await ObservableTargetScenarios.redaction()]
         case "private-config-boundary":
@@ -775,6 +816,8 @@ enum PMSim {
             return [try await KerberosScenarios.proxyIdentity(verbose: verbose)]
         case "kerberos-kdc-recovery":
             return [try KerberosRecoveryScenarios.negativeCache()]
+        case "kerberos-worker-rotation":
+            return [try await KerberosWorkerScenarios.rotation()]
         case "ntlm-credential-cache":
             return [try await CredentialCacheScenarios.burstReadsOnce(verbose: verbose)]
         case "pool-auth-reset-during-exchange":

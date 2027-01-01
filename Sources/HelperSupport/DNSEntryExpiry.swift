@@ -2,9 +2,9 @@
 import Foundation
 
 /// The published key's deadline, shared with a thread off the helper's loop, so a command that holds the loop cannot keep
-/// a key past `VPNDNSOverridePublisher.unverifiedSecondsToWithdraw` without a confirmed answer. The watchdog acts only
+/// a key past `DNSEntryPublisher.unverifiedSecondsToWithdraw` without a confirmed answer. The watchdog acts only
 /// between the loop's steps, and each step learns first whether it removed the key.
-package final class VPNDNSOverrideExpiry: @unchecked Sendable {
+package final class DNSEntryExpiry: @unchecked Sendable {
     private let lock = NSLock()
     private var deadline: UInt64?
     private var removed = false

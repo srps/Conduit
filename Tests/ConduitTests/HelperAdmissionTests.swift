@@ -15,7 +15,6 @@ final class HelperAdmissionTests: XCTestCase {
         let uids: [uid_t] = [0, user, other]
         let requests: [(HelperCommand?, [String])] = [(nil, [])]
             + HelperCommand.allCases.map { ($0, []) }
-            + [(.setDNSServers, ["Wi-Fi", "Empty"]), (.setDNSServers, ["Wi-Fi", "127.0.0.1"])]
         for peer in uids {
             for console in uids {
                 for last in [nil] + uids.map(Optional.some) {
@@ -76,16 +75,6 @@ final class HelperAdmissionTests: XCTestCase {
         XCTAssertEqual(HelperAdmission.refusal(peerUID: user, consoleUID: 0, lastConsoleUID: user, command: nil), .noConsoleUser)
     }
 
-    /// System-DNS teardown stops the relay first, so a service must at least
-    /// go back to DHCP at the loginwindow; the recorded servers wait.
-    func testDNSResetToDHCPIsAdmittedAtTheLoginwindowButServersAreNot() {
-        XCTAssertNil(HelperAdmission.refusal(peerUID: user, consoleUID: 0, lastConsoleUID: user, command: .setDNSServers, values: ["Wi-Fi", "Empty"]))
-        XCTAssertNil(HelperAdmission.refusal(peerUID: user, consoleUID: 0, lastConsoleUID: user, command: .setDNSServers, values: ["Wi-Fi", "empty"]))
-        XCTAssertEqual(HelperAdmission.refusal(peerUID: user, consoleUID: 0, lastConsoleUID: user, command: .setDNSServers, values: ["Wi-Fi", "10.0.0.53"]), .noConsoleUser)
-        XCTAssertEqual(HelperAdmission.refusal(peerUID: user, consoleUID: 0, lastConsoleUID: user, command: .setDNSServers, values: ["Wi-Fi", "Empty", "10.0.0.53"]), .noConsoleUser)
-        XCTAssertEqual(HelperAdmission.refusal(peerUID: other, consoleUID: 0, lastConsoleUID: user, command: .setDNSServers, values: ["Wi-Fi", "Empty"]), .noConsoleUser)
-    }
-
     func testTeardownClassification() {
         XCTAssertFalse(HelperAdmission.isTeardownOnly(.applyDNS))
         XCTAssertFalse(HelperAdmission.isTeardownOnly(.applySystemProxy))
@@ -94,7 +83,7 @@ final class HelperAdmissionTests: XCTestCase {
         XCTAssertTrue(HelperAdmission.isTeardownOnly(.removeDNS))
         XCTAssertTrue(HelperAdmission.isTeardownOnly(.clearSystemProxy))
         XCTAssertTrue(HelperAdmission.isTeardownOnly(.stopTCPRelay))
-        for setter: HelperCommand in [.setWebProxyEndpoint, .setAutoproxyURL, .setAutoproxy, .setProxyBypass, .setDNSServers] {
+        for setter: HelperCommand in [.setWebProxyEndpoint, .setAutoproxyURL, .setAutoproxy, .setProxyBypass] {
             XCTAssertFalse(HelperAdmission.isTeardownOnly(setter), "\(setter) carries a value; a restore is not distinguishable from an apply")
         }
     }

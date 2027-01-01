@@ -2124,8 +2124,8 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
         let eventLoop = context.eventLoop
         let handler = NIOLoopBound(self, eventLoop: eventLoop)
         let ctx = context.loopBound
-        Task { @Sendable in
-            let outcome = Result { try authenticator.verifyProxyIdentity(headerValues: headers, host: host) }
+        Task { @Sendable [eventSink] in
+            let outcome = await AuthCredentialRetry.shared.proof(from: authenticator, headers: headers, host: host, eventSink: eventSink)
             eventLoop.execute { handler.value.finishVerifyingProxy(outcome, context: ctx.value) }
         }
     }
@@ -2332,7 +2332,9 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
                     // nil here means the authenticator has no token to send. Since we're
                     // inside a 407 response, the proxy still demands auth — this is a rejection.
                     // (Successful mutual-auth completion arrives as 200, not 407; see RFC 4559 §4.)
-                    guard let response = try auth.processChallenge(headerValues: headers, host: host) else {
+                    guard let response = try await AuthCredentialRetry.shared.challenge(
+                        from: auth, headers: headers, host: host, eventSink: handler.eventSink
+                    ) else {
                         eventLoop.execute {
                             handler.failPromises(ConnectionPoolError.authenticationRejected)
                             ctx.close(promise: nil)
@@ -2376,6 +2378,8 @@ private final class HTTPExchangeHandler: ChannelDuplexHandler, RemovableChannelH
     }
 
     private func finishAuthHandshake() {
+        // Streaming a long response must not keep a Kerberos worker alive.
+        authenticator = nil
         authPermit?.release()
         authPermit = nil
     }

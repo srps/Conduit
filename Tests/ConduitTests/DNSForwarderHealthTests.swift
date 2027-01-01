@@ -478,6 +478,23 @@ final class DNSForwarderHealthTests: XCTestCase {
         XCTAssertEqual(publicAnswer.flatMap(DNSWireFormat.firstIPv4Answer)?.ttl, 60, "a public answer keeps its TTL")
     }
 
+    /// macOS keeps "no such name" for the SOA's time. One given just before a VPN's servers are in use must not
+    /// outlast the connect, or the name stays unknown on the VPN.
+    @MainActor
+    func testAPublicNXDOMAINHasAShortTTL() async throws {
+        let doh = try await NXDOMAINDoHProvider.start(group: group, soaTTL: 14_400)
+        ownedChannels.append(doh)
+        let port = try await startForwarder(
+            entries: [], endpoints: [:], dohPort: try XCTUnwrap(doh.localAddress?.port), internalTimeout: .milliseconds(50)
+        )
+        for (txID, source) in [(UInt16(0x7A10), "the provider"), (0x7A11, "Conduit's cache")] {
+            let answer = try await ask(DNSWireFormat.buildQuery(domain: "proxy.corp.example", txID: txID), port: port)
+            let reply = try XCTUnwrap(answer)
+            XCTAssertEqual(DNSWireFormat.extractRCode(from: reply), 3)
+            XCTAssertEqual(NXDOMAINDoHProvider.soaTTL(in: reply), 5, "from \(source): the zone said 14400 s")
+        }
+    }
+
     // MARK: - #290: the internal stage budget
 
     /// Six silent servers under one entry, at the production timeouts. The
@@ -502,7 +519,7 @@ final class DNSForwarderHealthTests: XCTestCase {
         let elapsed = clock.now - started
 
         XCTAssertEqual(reply.flatMap(DNSWireFormat.firstIPv4Answer)?.ip, "198.51.100.7", "the fallback answers")
-        XCTAssertLessThan(elapsed, .seconds(UDPRelay.staleTimeoutSeconds), "inside the relay window")
+        XCTAssertLessThan(elapsed, .seconds(DNSFailoverRelay.queryLifetimeSeconds), "inside the relay window")
         XCTAssertEqual(servers.map(\.queryCount), [1, 1, 0, 0, 0, 0], "two 2 s attempts fit the 5 s budget; a third would not")
         XCTAssertEqual(
             events(named: "dns.split_dns_doh_fallback").map(\.detail),
@@ -550,7 +567,7 @@ final class DNSForwarderHealthTests: XCTestCase {
         let budget = Double(tuning.internalStageBudget.nanoseconds) / 1e9
         let attempt = Double(tuning.internalDomainTimeout.nanoseconds) / 1e9
         XCTAssertGreaterThanOrEqual(budget, 2 * attempt, "a silent first server still leaves room for a second")
-        XCTAssertLessThan(budget + DoHSessionFactory.requestTimeout, UDPRelay.staleTimeoutSeconds)
+        XCTAssertLessThan(budget + DoHSessionFactory.requestTimeout, DNSFailoverRelay.queryLifetimeSeconds)
     }
 
     // MARK: - Fixtures
@@ -754,5 +771,72 @@ private final class BurstReplyCollector: ChannelInboundHandler, @unchecked Senda
         var buffer = unwrapInboundIn(data).data
         let bytes = buffer.readBytes(length: buffer.readableBytes) ?? []
         lock.withLock { if received.count < 256 { received.append(bytes) } }
+    }
+}
+
+/// A cleartext loopback DoH provider that knows no name. Its wire-format answer is NXDOMAIN with the zone's SOA, whose
+/// TTL says how long a client may keep it. The JSON fetch gets a 404: that format carries no SOA into the reply.
+private final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = ByteBuffer
+    typealias OutboundOut = ByteBuffer
+
+    /// Root owner, TYPE SOA, CLASS IN; the TTL follows, then RDLENGTH and the record.
+    private static let soaHead: [UInt8] = [0x00, 0x00, 0x06, 0x00, 0x01]
+    private static let soaData: [UInt8] = [0x00, 0x00] + [UInt8](repeating: 0, count: 16) + [0x00, 0x01, 0x51, 0x80]
+
+    /// A DNS query is at most 512 bytes here and its HTTP head a few hundred; a longer request is not one of ours.
+    private static let maximumRequestBytes = 8_192
+
+    private let soaTTL: UInt32
+    private var received: [UInt8] = []
+    private var responded = false
+
+    private init(soaTTL: UInt32) { self.soaTTL = soaTTL }
+
+    static func start(group: EventLoopGroup, soaTTL: UInt32) async throws -> Channel {
+        try await ServerBootstrap(group: group)
+            .childChannelInitializer { $0.pipeline.addHandler(NXDOMAINDoHProvider(soaTTL: soaTTL)) }
+            .bind(host: "127.0.0.1", port: 0)
+            .get()
+    }
+
+    /// The TTL of the SOA this provider put at the end of `reply`, or nil when it is not there.
+    static func soaTTL(in reply: [UInt8]) -> UInt32? {
+        let record = Array(reply.suffix(soaHead.count + 6 + soaData.count))
+        guard record.starts(with: soaHead), record.count == soaHead.count + 6 + soaData.count else { return nil }
+        return record[soaHead.count..<soaHead.count + 4].reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !responded else { return }
+        let bytes = unwrapInboundIn(data).readableBytesView
+        guard received.count + bytes.count <= Self.maximumRequestBytes else {
+            responded = true
+            context.close(promise: nil)
+            return
+        }
+        received += Array(bytes)
+        guard let headEnd = received.firstRange(of: Array("\r\n\r\n".utf8)) else { return }
+        let head = String(decoding: received[..<headEnd.lowerBound], as: UTF8.self).lowercased()
+        let length = head.split(separator: "\r\n").first { $0.hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        let query = Array(received[headEnd.upperBound...])
+        guard query.count >= length else { return }
+        responded = true
+
+        var body: [UInt8] = []
+        if head.hasPrefix("post"), query.count >= 12 {
+            body = query
+            body[2] = 0x81
+            body[3] = 0x83
+            body[9] = 1 // NSCOUNT
+            body += Self.soaHead + withUnsafeBytes(of: soaTTL.bigEndian, Array.init) + [0x00, UInt8(Self.soaData.count)] + Self.soaData
+        }
+        let status = body.isEmpty ? "404 Not Found" : "200 OK"
+        let channel = context.channel
+        var buffer = channel.allocator.buffer(capacity: 256)
+        buffer.writeString("HTTP/1.1 \(status)\r\nContent-Type: application/dns-message\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n")
+        buffer.writeBytes(body)
+        context.writeAndFlush(wrapOutboundOut(buffer)).whenComplete { _ in channel.close(promise: nil) }
     }
 }

@@ -9,7 +9,7 @@ final class PrivilegeAuditTests: XCTestCase {
         let recorder = EventRecorder()
         let client = AuditingPrivilegeClient(base: base) { recorder.append($0) }
 
-        try client.execute(.setDNSServers, values: ["Wi-Fi", "10.0.0.1"])
+        try client.execute(.applyDNS, values: ["corp.example", "10.0.0.1"])
 
         let events = recorder.events
         XCTAssertEqual(events.count, 2)

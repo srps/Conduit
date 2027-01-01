@@ -96,8 +96,8 @@ final class InteractiveHostHarness {
         let dnsProbes = LockedLog<Int>()
         /// What the injected DNS probe answers; a launch-recovery test names one that times out before `makeHost()`.
         var dnsProbe = FakeDNSProbe()
-        /// How often the DNS health timer probes; a test that reads the timer's own readings names a short one before `makeHost()`.
-        var dnsHealthProbeInterval: Duration = .seconds(30)
+        /// How often the host asks the helper for the DNS entry again; a test of the check itself names a short one before `makeHost()`.
+        var dnsEntryCheckInterval: Duration = .seconds(30)
         let vpn = FakeVPNStatusObserver()
         let pushedResolvers = FakePushedResolverObserver()
         let managedPreferences = FakeManagedPreferences()
@@ -108,14 +108,13 @@ final class InteractiveHostHarness {
         /// How the host waits for a path burst to settle; a test that settles paths names an instant one before `makeHost()`.
         var networkPathSettle = NetworkPathSettle.standard
         /// How long a saved Start waits for the store's slot; a test that holds the slot names a short one before `makeHost()`.
-        var startStoreWait: Duration = .seconds(5)
+        var storeWait: Duration = .seconds(5)
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
         var dnsForwarderTuning = DNSForwarderTuning()
         /// The PAC evaluator the orchestrator fetches through; a test that holds a Start before its bind names a `HeldPACFetch`.
         var pacEvaluator: any PacEvaluator = FakePacEvaluator()
         /// The state-file access the host's store uses; a test that parks a store step names a `HeldStateFileRead`.
         var stateFiles: any StateFileAccessing = StateFileAccess.operatingSystem()
-        var vpnDNSOverride: (any PrivilegeClient)?
         /// The network locations system DNS is restored through; nil restores through `networksetup`.
         var locationStore: FakeNetworkLocationStore?
         /// The helper status source; nil observes none. A preflight test names a `FakeHelperLifecycle` read through `hold`.
@@ -148,7 +147,6 @@ final class InteractiveHostHarness {
             let dnsProbes = self.dnsProbes
             let dnsProbe = self.dnsProbe
             let helperStatus = self.helperStatus.map { HoldingHelperStatus(base: $0, hold: hold) }
-            let vpnDNSOverride = self.vpnDNSOverride
             let locationStore = self.locationStore
             let locationObserver = FakeNetworkLocationObserver()
             locationObserver.reportsActiveLocation(of: locationStore)
@@ -161,7 +159,7 @@ final class InteractiveHostHarness {
                 effects: RuntimeHostEffects(
                     privilege: { _ in
                         RuntimePrivilegeAdapters(
-                            client: HoldingPrivilegeClient(base: machine, hold: hold, vpnDNSOverride: vpnDNSOverride),
+                            client: HoldingPrivilegeClient(base: machine, hold: hold),
                             helperStatus: helperStatus
                         )
                     },
@@ -199,8 +197,8 @@ final class InteractiveHostHarness {
                 splitDNSHelperCheckInterval: .seconds(3600),
                 networkPathSettle: networkPathSettle,
                 dnsForwarderTuning: dnsForwarderTuning,
-                dnsHealthProbeInterval: dnsHealthProbeInterval,
-                startStoreWait: startStoreWait
+                dnsEntryCheckInterval: dnsEntryCheckInterval,
+                storeWait: storeWait
             )
             await built.awaitLaunchRecovery()
             host = built
@@ -524,26 +522,25 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(harness.savedDNSEnabled, false)
     }
 
-    /// After a declined recovery, a DNS Start whose forwarder cannot bind restores system DNS. A restore that could not list the network
-    /// services returns normally but keeps the record, so the Mac still points at the relay and the decline stays.
+    /// After a declined recovery, a DNS Start whose forwarder cannot bind restores system DNS. A restore that is refused
+    /// keeps the record, so the Mac still points at the relay and the decline stays.
     @RuntimeActor func testAFailedDNSStartWhoseRestoreKeptTheRecordKeepsTheDecline() async throws {
         let held = try HeldUDPPort()
         let harness = try makeHarness(platform: proxyAndDNS, dnsForwarderEnabled: true, dnsForwarderPort: held.port)
         self.harness = harness
-        let journal = PlatformStateJournal(fileURL: harness.environment.platformStateFile)
-        journal.recordPrior(surface: .systemDNS, scope: "Wi-Fi", value: ["servers": "192.0.2.1"])
-        journal.markApplied(surface: .systemDNS)
-        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["127.0.0.1"] }
+        let locations = NetworkLocationFixture.store()
+        harness.locationStore = locations
+        try NetworkLocationFixture.replaceDNSAsBefore0082(in: locations, environment: harness.environment)
         harness.dnsProbe = FakeDNSProbe(timingOut: [53])
         let host = try await harness.makeHost()
         XCTAssertTrue(host.systemDNSRecoveryDeclined)
 
-        harness.machine.failsServiceListing = true
+        locations.refuseWrites(true)
         let dns = try await host.startDNS()
-        harness.machine.failsServiceListing = false
+        locations.refuseWrites(false)
         XCTAssertEqual(dns.modules.dns, .failed)
-        XCTAssertTrue(journal.hasRecords(for: .systemDNS), "the restore kept the record for retry")
-        XCTAssertEqual(harness.machine.service("Wi-Fi").dnsServers, ["127.0.0.1"])
+        XCTAssertTrue(PlatformStateJournal(fileURL: harness.environment.platformStateFile).hasRecords(for: .systemDNS), "the restore kept the record for retry")
+        XCTAssertEqual(try locations.snapshot().services[0].dns["ServerAddresses"], .list(["127.0.0.1"]))
         XCTAssertTrue(host.systemDNSRecoveryDeclined, "nothing put the recorded servers back")
         withExtendedLifetime(held) {}
     }
@@ -804,7 +801,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertFalse(host.workflow.dnsIntent.configured, "the reload adopted the forwarder off")
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running, "and stopped nothing by itself")
 
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.setDNSServers.rawValue }
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
         let stop = Task { await host.stopRuntime() }
         await harness.hold.waitUntilReached()
         let start = Task { try await host.startRuntime() }
@@ -821,21 +818,18 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertNotEqual(host.orchestrator.snapshot.dnsRunState, .running, "nothing listens behind the not_configured DNS")
         XCTAssertNil(host.orchestrator.snapshot.bindings.dnsPort)
         XCTAssertFalse(harness.machine.dnsRelayRunning)
-        XCTAssertNil(host.dnsHealthTimer)
+        XCTAssertNil(host.dnsEntryCheck)
         XCTAssertTrue(harness.machine.service("Wi-Fi").routesThroughAProxy, "the proxy member started")
     }
 
-    /// An ordinary facade Start with DNS configured off finds DNS down on an idle lane, so it inherits nothing: it starts nothing and clears
-    /// nothing. A resolver the user pointed at 127.0.0.1 after launch recovery stays, though a clear with no journal record would read it
-    /// as residue and reset it.
-    @RuntimeActor func testAFacadeStartWithDNSConfiguredOffLeavesAUserLoopbackResolverAlone() async throws {
+    /// An ordinary facade Start with DNS configured off finds DNS down on an idle lane, so it starts nothing and ends nothing.
+    @RuntimeActor func testAFacadeStartWithDNSConfiguredOffAsksTheHelperForNoDNS() async throws {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: false)
-        harness.machine.describe("Wi-Fi") { $0.dnsServers = ["127.0.0.1"] }
         try await host.startRuntime()
         XCTAssertEqual(host.orchestrator.eventLog.events.settledValues.map(\.settlement).filter { $0.module == .dns },
                        [.explicit(.dns, .notConfigured)])
-        XCTAssertEqual(harness.machine.service("Wi-Fi").dnsServers, ["127.0.0.1"], "the user's resolver is left alone")
-        XCTAssertFalse(harness.machine.dnsRelayRunning)
+        XCTAssertEqual(harness.machine.privilege.dnsEntryRequests, [])
+        XCTAssertEqual(harness.machine.privilege.commands(matching: .stopDNSRelay).count, 0)
         XCTAssertTrue(harness.machine.service("Wi-Fi").routesThroughAProxy, "the proxy member started")
     }
 
@@ -1002,12 +996,12 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: true)
         _ = try await host.startDNS()
         XCTAssertTrue(harness.machine.dnsRelayRunning)
-        XCTAssertNotNil(host.dnsHealthTimer)
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.setDNSServers.rawValue }
+        await host.deliveries.drain()
+        XCTAssertNotNil(host.dnsEntryCheck)
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
         let stop = Task { await host.stopDNS() }
         await harness.hold.waitUntilReached()
         XCTAssertFalse(harness.hold.reachedOnMainThread)
-        XCTAssertFalse(harness.machine.dnsRelayRunning, "the Stop's restore has stopped the relay")
 
         let start = Task { try await host.startDNS() }
         for _ in 0..<5_000 where host.laneEffects.dns?.operation != .dnsStart {
@@ -1022,7 +1016,8 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertNotNil(host.orchestrator.snapshot.bindings.dnsPort, "a live forwarder")
         XCTAssertTrue(harness.machine.dnsRelayRunning, "system DNS points at the forwarder again")
-        XCTAssertNotNil(host.dnsHealthTimer, "and its health probe runs")
+        await host.deliveries.drain()
+        XCTAssertNotNil(host.dnsEntryCheck, "and its check runs")
         XCTAssertEqual(harness.savedDNSEnabled, true)
     }
 
@@ -1036,7 +1031,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         )
         try await host.startRuntime()
         XCTAssertTrue(harness.machine.dnsRelayRunning)
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.setDNSServers.rawValue }
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == PrivilegedOperation.stopDNSRelay.rawValue }
         let stop = Task { await host.stopRuntime() }
         await harness.hold.waitUntilReached()
 
@@ -1052,7 +1047,8 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertTrue(harness.machine.service("Wi-Fi").routesThroughAProxy)
         XCTAssertEqual(host.orchestrator.snapshot.dnsRunState, .running)
         XCTAssertTrue(harness.machine.dnsRelayRunning, "system DNS points at the forwarder again")
-        XCTAssertNotNil(host.dnsHealthTimer)
+        await host.deliveries.drain()
+        XCTAssertNotNil(host.dnsEntryCheck)
         XCTAssertFalse(host.orchestrator.snapshot.bindings.tunnels.isEmpty, "the tunnel listener is live")
         XCTAssertEqual(host.orchestrator.eventLog.events.settledValues.suffix(3).map(\.settlement),
                        [.explicit(.proxy, .started), .explicit(.dns, .started), .explicit(.tunnels, .started)])
@@ -1091,15 +1087,13 @@ final class RuntimeHostInteractiveTests: XCTestCase {
     }
 
     /// Decision 0037 for the companion: it acts on its parent's verified pair. A reload that adopts B while the companion, after the proxy
-    /// completed, is out capturing the prior DNS servers replaces that pair, so the companion holds before its next machine effect and
+    /// completed, is out asking for the DNS entry replaces that pair, so the companion holds before its next machine effect and
     /// tears down what it started: the completed proxy stays up, no system DNS points anywhere, and nothing is rebound to B. The next
     /// explicit Restart captures B.
     @RuntimeActor func testAReloadThatReplacesThePairHoldsTheCompanionAndKeepsTheCompletedProxy() async throws {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: true)
-        // The companion's first read of the machine's DNS servers, once the proxy is up.
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, arguments in
-            name == "/usr/sbin/networksetup" && arguments.first == "-getdnsservers"
-        }
+        // The companion's ask for the DNS entry, once the proxy and its own forwarder are up.
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == "serve-dns" }
         let start = Task { try await host.startProxy(conditionalDNS: true) }
         await harness.hold.waitUntilReached()
         XCTAssertFalse(harness.hold.reachedOnMainThread)
@@ -1121,19 +1115,15 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(outcome.modules.proxy, .started, "the completed proxy is a fact")
         XCTAssertEqual(outcome.conditionalDNS, .superseded, "the companion holds on the replaced pair")
         XCTAssertEqual(host.orchestrator.snapshot.runtimeStatus.state, .running, "and the proxy stays up")
-        XCTAssertNotEqual(host.orchestrator.snapshot.dnsRunState, .running, "no forwarder was bound from A")
-        XCTAssertFalse(harness.machine.dnsRelayRunning, "no system DNS points at one")
+        XCTAssertNotEqual(host.orchestrator.snapshot.dnsRunState, .running, "the forwarder bound from A is gone")
+        XCTAssertFalse(harness.machine.dnsRelayRunning, "and so are its relay")
+        XCTAssertNil(harness.machine.dnsEntryStore.ownKey, "and its entry")
         XCTAssertTrue(harness.typedEvents().contains(.configWorkflow(.held(ConfigurationWorkflowHeld(
             phase: .start, input: .unit, reason: .inputReplaced
         )))))
         XCTAssertFalse(host.workflow.dnsIntent.fenced, "DNS's intent and fence are as they were")
-        // No stale effect happened and was then cleaned up: the held companion never started the relay or pointed an interface at it.
         let privilege = harness.machine.privilege
-        XCTAssertTrue(privilege.commands(matching: .startDNSRelay).isEmpty, "the held companion started no relay")
-        XCTAssertFalse(
-            privilege.commands(matching: .setDNSServers).contains { $0.contains { $0.hasPrefix("127.0.0.1") } },
-            "and pointed no interface at the loopback forwarder"
-        )
+        XCTAssertEqual(privilege.dnsEntryRequests.count, 1, "the held companion asked for nothing more")
 
         let restart = try await host.restartProxy()
         XCTAssertEqual(restart.modules.proxy, .started)
@@ -1187,10 +1177,8 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let (host, harness) = try await launch(platform: proxyAndDNS, dnsForwarderEnabled: false)
         _ = await host.stopDNS()
         XCTAssertEqual(host.workflow.dnsIntent.fenced, true)
-        // The DNS start's first platform block: the capture of the prior DNS servers.
-        harness.hold.arm(onQueueLabeled: ".platform-work") { name, arguments in
-            name == "/usr/sbin/networksetup" && arguments.first == "-listallnetworkservices"
-        }
+        // The DNS start's ask for the entry, after its forwarder bound.
+        harness.hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == "serve-dns" }
         let start = Task { try await host.startDNS() }
         await harness.hold.waitUntilReached()
 
@@ -1231,6 +1219,9 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         self.harness = harness
         let locations = NetworkLocationFixture.store()
         harness.locationStore = locations
+        // A Stop still restores the servers a version before decision 0082 replaced.
+        try NetworkLocationFixture.replaceDNSAsBefore0082(in: locations, environment: harness.environment)
+        locations.refuseWrites(true)
         let files = ParkedReadStateFiles()
         harness.stateFiles = files
         let host = try await harness.makeHost()
@@ -1252,7 +1243,6 @@ final class RuntimeHostInteractiveTests: XCTestCase {
             core.operationLookup(ControlOperationQuery(expectedIncarnation: host.incarnation, operationID: operation))
         }
 
-        locations.refuseWrites(true)
         let hold = harness.hold
         defer { hold.releaseAll(); locations.refuseWrites(false) }
         hold.arm(onQueueLabeled: ".platform-work") { name, _ in name == "dns-restore" }
@@ -1306,7 +1296,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
     }
 
     /// A session DNS Stop whose disable save finds the store's one slot taken writes nothing, reports the typed Stop hold, keeps its
-    /// fence and stays owed; nothing retries it, and the next save once the slot is free verifies it. Through the actual workflow and store.
+    /// fence and stays owed once it may wait no longer, and the next save once the slot is free verifies it. Through the actual workflow and store.
     @RuntimeActor func testABusyStoreHoldsTheOwedDisableWithItsTypedStopCauseAndKeepsTheFence() async throws {
         let harness = try makeHarness(platform: proxyAndDNS, dnsForwarderEnabled: true)
         self.harness = harness
@@ -1337,6 +1327,40 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(later.save, .saved, "the obligation was kept owed for the next attempt")
         XCTAssertEqual(harness.savedDNSEnabled, false)
         XCTAssertTrue(workflow.dnsIntent.fenced)
+    }
+
+    /// A Stop of DNS lasts until a Start (decision 0081), also when another operation has the store's slot as its save comes: the save waits.
+    @RuntimeActor func testADNSStopSavesOnceTheStoreIsFree() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        files.arm()
+        let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+        try await parked(files)
+        workflow.admitStop([.dns], reason: .session)
+        let save = try await waiting { await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop) }
+        files.release()
+        _ = await reload.value
+        let outcome = await save.value
+        XCTAssertEqual(outcome.save, .saved, "nothing else writes this Stop's value, so DNS would be back at the next launch (0081): \(outcome.events)")
+        XCTAssertEqual(harness?.savedDNSEnabled, false)
+    }
+
+    /// The wait of an older DNS Stop's save ends at once when a newer Stop takes over what it owes.
+    @RuntimeActor func testANewerDNSStopEndsTheWaitOfTheOlderOnesSave() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        files.arm()
+        let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+        try await parked(files)
+        workflow.admitStop([.dns], reason: .session)
+        let older = try await waiting { await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop) }
+        workflow.admitStop([.dns], reason: .session)
+        let outcome = await older.value
+        XCTAssertEqual(outcome.save, .owed)
+        XCTAssertTrue(outcome.events.isEmpty)
+        XCTAssertTrue(files.isParked, "it answered while the slot was held")
+        files.release()
+        _ = await reload.value
+        let newer = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
+        XCTAssertEqual(newer.save, .saved)
     }
 
     /// Decision 0065: a DNS Start pressed while a DNS Stop's own save holds the store's slot waits for it, then prepares and saves the enable.
@@ -1406,7 +1430,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let files = ParkedReadStateFiles()
         let store = ConfigurationStore(session: harness.session, access: files, work: PlatformWork(label: "test.start-waits"))
         let workflow = RuntimeConfigurationWorkflow(
-            store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true, startStoreWait: limit
+            store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true, storeWait: limit
         )
         _ = try await workflow.open()
         return (files, workflow)
@@ -1779,7 +1803,7 @@ final class RuntimeModuleLifecycleModelTests: XCTestCase {
                 let harness = try makeHarness(platform: proxyAndDNS, dnsForwarderEnabled: dnsSaved)
                 let host = try await harness.makeHost()
                 harness.hold.arm(onQueueLabeled: ".platform-work") { name, arguments in
-                    name == "/usr/sbin/networksetup" && arguments.first == "-listallnetworkservices"
+                    name == "serve-dns" || (name == "/usr/sbin/networksetup" && arguments.first == "-listallnetworkservices")
                 }
                 let command = item.start
                 let start = Task { await self.run(command, on: host) }
@@ -1787,7 +1811,7 @@ final class RuntimeModuleLifecycleModelTests: XCTestCase {
                     harness.hold.releaseAll()
                     _ = await start.value
                     await harness.tearDown()
-                    return XCTFail("\(trace) missed the service-list hold. Check the first platform step of Start (#326).")
+                    return XCTFail("\(trace) missed its hold. Check the first platform step of Start (#326).")
                 }
                 let stopCommand = item.stop
                 let stop: Task<Expected, Never>

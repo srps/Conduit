@@ -67,14 +67,9 @@ extension RuntimeHost: ControlCommandOwner {
             modules: ControlModuleRevisions(proxy: proxy, dns: dns, tunnels: tunnels)
         )
         var kernel = orchestrator.snapshot
-        if let notApplied = systemDNSNotApplied, platformConfig.manageSystemDNS, kernel.dnsRunState == .running, kernel.dnsError == nil {
-            kernel.dnsError = notApplied.systemDNSError
-        }
-        // The host's DNS health observation is a fact of the running forwarder: the kernel's run state stays authoritative, and an error
-        // of the kernel's own wins. Projected before the stamp, so its change moves the presentation revision.
-        if dnsRelayUnresponsive, kernel.dnsRunState == .running, kernel.dnsError == nil {
-            kernel.dnsError = Self.dnsRelayUnresponsiveError
-        }
+        // A fact of the running forwarder: the kernel's run state stays authoritative, and an error of the kernel's own wins. Projected
+        // before the stamp, so its change moves the presentation revision.
+        if kernel.dnsRunState == .running, kernel.dnsError == nil { kernel.dnsError = systemDNSError }
         var projected: ControlRuntimeSnapshot
         do {
             projected = try RuntimeSnapshotControlProjection.snapshot(
@@ -88,9 +83,6 @@ extension RuntimeHost: ControlCommandOwner {
         guard let stamped = presentation.stamp(projected) else { return snapshotUnavailable(.revisionExhausted) }
         return stamped
     }
-
-    /// The fixed DNS error the health observation projects; the app's own text for the same reading.
-    static let dnsRelayUnresponsiveError = "DNS pipeline unresponsive"
 
     /// The closed failure of a snapshot read, recorded once per failure episode so a persistent failure cannot flood the bounded event log.
     private func snapshotUnavailable(_ reason: RuntimeServiceSnapshotUnavailableReason) -> ControlRuntimeSnapshot? {
@@ -455,18 +447,18 @@ extension RuntimeHost: ControlCommandOwner {
         return presentation.outcome(of: command, result: result, projected: projected)
     }
 
-    /// The app's Test DNS probe of `port`, run as the host's own DNS health timer runs its probe: through the injected probe on a
+    /// The app's Test DNS probe of `port`, through the injected probe on a
     /// global queue, never on `platformWork`, so a probe waiting out its timeout cannot hold a Stop's or a quit's teardown there. One
     /// physical probe runs at a time, and each request runs its own after the latest, never joining one already out: that one may
     /// describe a DNS run or a verdict from before this request. The probes waiting are bounded by the service's ordinary capacity.
     private func dnsLiveness(port: Int) -> Task<Bool, Never> {
         let previous = dnsLivenessProbe?.answer
         let identity = UUID()
-        let manager = systemDNSManager
+        let probe = dnsProbe
         let answer = Task { [weak self] in
             _ = await previous?.value
             let answered = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: manager.probeLiveness(port: port)) }
+                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: probe(port) == .live) }
             }
             if self?.dnsLivenessProbe?.identity == identity { self?.dnsLivenessProbe = nil }
             return answered

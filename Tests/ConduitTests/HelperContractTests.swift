@@ -110,7 +110,7 @@ final class HelperContractTests: XCTestCase {
         XCTAssertEqual(HelperCommand.setProxyBypass.rawValue, "set-proxy-bypass")
         XCTAssertEqual(HelperCommand.setAutoproxyURL.rawValue, "set-autoproxy-url")
         XCTAssertEqual(HelperCommand.disableAutoproxy.rawValue, "disable-autoproxy")
-        XCTAssertEqual(HelperCommand.setDNSServers.rawValue, "set-dns-servers")
+        XCTAssertEqual(HelperCommand.serveDNS.rawValue, "serve-dns")
         XCTAssertEqual(HelperCommand.ping.rawValue, "ping")
     }
 
@@ -126,11 +126,15 @@ final class HelperContractTests: XCTestCase {
                        "runScript was removed for security — arbitrary script execution is not allowed")
     }
 
+    /// Decision 0082: no client may point a network service at 127.0.0.1 any more.
+    func testTheHelperSetsNoDNSServers() {
+        XCTAssertNil(HelperCommand(rawValue: "set-dns-servers"))
+    }
+
     func testNewCommandsExist() {
         XCTAssertNotNil(HelperCommand(rawValue: "set-proxy-bypass"))
         XCTAssertNotNil(HelperCommand(rawValue: "set-autoproxy-url"))
         XCTAssertNotNil(HelperCommand(rawValue: "disable-autoproxy"))
-        XCTAssertNotNil(HelperCommand(rawValue: "set-dns-servers"))
     }
 
     // MARK: - Version negotiation

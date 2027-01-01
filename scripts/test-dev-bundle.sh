@@ -23,7 +23,8 @@ calls="$scratch/calls.log"
 mkdir -p "$fixture/Resources/ThirdPartyLicenses" "$stubs" "$scratch/applications" "$products/Sparkle.framework/Versions/B/Updater.app" "$products/Sparkle.framework/Versions/B/XPCServices"
 cp "$repo/bundle-app.sh" "$repo/install-helper.sh" "$repo/uninstall-helper.sh" "$repo/VERSION" "$repo/LICENSE" "$repo/NOTICE" "$fixture/"
 echo "notice" > "$fixture/Resources/ThirdPartyLicenses/NOTICE.txt"
-cp "$repo/Resources/com.apple.Kerberos.plist" "$fixture/Resources/"
+# A stale copy from a pre-0084 checkout must never get into a bundle.
+touch "$fixture/Resources/com.apple.Kerberos.plist"
 # Present, so a production bundle gets its update feed and a dev bundle must not.
 echo "dGVzdC1rZXktbm90LWEtcmVhbC1rZXk=" > "$fixture/Resources/sparkle-public-ed-key"
 for product in Conduit ConduitHelper pm-dns ConduitUpdater; do
@@ -113,6 +114,14 @@ plist() { # <bundle> <key>; empty when the key is absent
 expect() { # <label> <expected> <actual>
     if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected '$2', got '$3'"; fi
 }
+expect_system_kerberos() { # <bundle> <label>
+    local override="$1/Contents/Resources/com.apple.Kerberos.plist"
+    if [ -e "$override" ] || [ -L "$override" ]; then
+        bad "$2 ships $override. Remove the bundle-app.sh copy so the worker can negotiate Kerberos forward secrecy. Worker rotation now contains FB26136647 (decision 0084)."
+    else
+        ok "$2 leaves Kerberos key exchange to macOS"
+    fi
+}
 
 version="$(cat "$repo/VERSION")"
 
@@ -126,6 +135,7 @@ else
     bad "production default (exit $rc): $out"
 fi
 expect "production identifier" "io.github.srps.Conduit" "$(plist "$prod" CFBundleIdentifier)"
+expect_system_kerberos "$prod" "production"
 expect "production display name" "Conduit" "$(plist "$prod" CFBundleDisplayName)"
 expect "production update feed kept" "https://github.com/srps/Conduit/releases/latest/download/appcast.xml" "$(plist "$prod" SUFeedURL)"
 expect "production preflight key kept" "1" "$(plist "$prod" ConduitUpdatePreflightVersion)"
@@ -148,6 +158,17 @@ else
     ok "production build without --install never quits or signals a process"
 fi
 
+# Rebuild over an older app as well. A leftover override affects every worker.
+if [ -d "$prod/Contents/Resources" ]; then
+    cp "$fixture/Resources/com.apple.Kerberos.plist" "$prod/Contents/Resources/"
+fi
+run_bundle --release
+if [ "$rc" -eq 0 ] && [ -d "$prod" ]; then
+    expect_system_kerberos "$prod" "--release over an older app"
+else
+    bad "--release build (exit $rc): $out"
+fi
+
 # Dev bundle: its own identity, no feed, and the identity lookup never runs.
 clean_products
 run_bundle --dev
@@ -158,6 +179,7 @@ else
     bad "--dev build (exit $rc): $out"
 fi
 expect "dev identifier" "io.github.srps.Conduit.dev" "$(plist "$dev" CFBundleIdentifier)"
+expect_system_kerberos "$dev" "--dev"
 expect "dev display name" "Conduit Dev" "$(plist "$dev" CFBundleDisplayName)"
 expect "dev bundle name" "Conduit Dev" "$(plist "$dev" CFBundleName)"
 expect "dev executable keeps the product name" "Conduit" "$(plist "$dev" CFBundleExecutable)"
@@ -211,6 +233,7 @@ for flags in "--share" "--share --published"; do
     want="${version}local"
     if [ "$flags" = "--share --published" ]; then want="$version"; fi
     if [ "$rc" -eq 0 ] && [ -d "$shared" ]; then
+        expect_system_kerberos "$shared" "$flags"
         expect "$flags bundle version" "$want" "$(plist "$shared" CFBundleVersion)"
         expect "$flags updater bundle version" "$want" "$(plist "$shared/Contents/Helpers/Conduit Updater.app" CFBundleVersion)"
         expect "$flags short version" "$version" "$(plist "$shared" CFBundleShortVersionString)"

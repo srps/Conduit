@@ -1,4 +1,4 @@
-# 0083: Conduit looks up its proxies' addresses itself
+# 0085: Conduit looks up its proxies' addresses itself
 
 - Date: 2026-12-31
 - Decision: proposed
@@ -16,6 +16,8 @@ Conduit is one of the programs that ask macOS. It looks up an upstream proxy's n
 Conduit's own DNS never allows this. It does not ask an untrusted network for a proxy's name ([0050](0050-ask-the-network-resolver-when-doh-is-silent.md), item 8). It does ask a network the user or an administrator trusts (0058). The fallback goes around both rules.
 
 Before 0082, a hang left the Mac without DNS, so the network could not answer. The exposure during a hang comes with 0082. The owner kept the fallback, and asked for a way that leaves the user more in control.
+
+Asking macOS also costs time after every VPN connect. macOS keeps a "no such name" for at least a minute, whatever time the answer carries, and a VPN that connects does not clear it ([#599](https://github.com/srps/Conduit/pull/599)). On 2027-01-01 a corporate Mac asked for its proxies' names as the VPN came up, before the VPN's servers were in use. The VPN was up at 04:56:03 and the proxies could be reached at 04:57:17, 74 seconds later. Programs that wait longer after each failure took longer still. Conduit's own DNS already had the VPN's servers after 0.2 seconds.
 
 Four principles follow from what the owner asked for:
 
@@ -41,7 +43,7 @@ Four principles follow from what the owner asked for:
 
    A rule can stay behind after its tool or its network is gone, and a hostile network can own the address it names. Any other rule is skipped, and an event says so. A rule that points at Conduit itself is ignored.
 5. **No answer means no sign-in.** If nobody in item 3 answers, no new connection to that proxy starts. Conduit never asks macOS instead. The request fails as it does for a proxy that cannot be reached. Connections already open stay open.
-6. **A lookup never waits for its own proxy.** DNS over HTTPS goes direct for these names, not through a proxy. Requests that need the same name at the same time share one lookup. Conduit keeps an answer for as long as the answer allows, at most 60 s. It drops all of them when the network, the VPN, the trusted network or the rules change.
+6. **A lookup never waits for its own proxy.** DNS over HTTPS goes direct for these names, not through a proxy. Requests that need the same name at the same time share one lookup. Conduit keeps an answer for as long as the answer allows, at most 60 s. It drops all of them when the network, the VPN, the trusted network or the rules change. It never keeps a "no such name" or a failed lookup, so the next attempt asks again.
 7. **The PAC file.** Over `https`, its server proves itself with a certificate, so nothing changes. Over `http`, Conduit connects to the address from item 3. Without one, it keeps the PAC file it has and tries again later.
 8. **The user is told.** If the entry has been gone for 10 s while Conduit still wants it, one notification says that the Mac uses the network's DNS, and that Conduit still checks its proxies' addresses itself. It is not repeated until the entry has come back. The menu bar shows the same for as long as it lasts. A Stop, a Quit or switching **Manage system DNS** off says nothing.
 9. **Events.** `dns.proxy_host_lookup_failed` says that a proxy's name got no answer, with the reason. `dns.proxy_host_rule_skipped` says which domain's rule was not followed, and why. Neither carries an address, and each is limited like the other `dns.proxy_host_*` events.
@@ -63,7 +65,7 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 
 - While Conduit's DNS hangs, new proxy connections stop on every network, a trusted one included, because the forwarder is what would ask the trusted network. An answer kept under item 6 and a rule of another tool still work. Other programs keep their DNS.
 - While only the helper is down, proxies keep working wherever Conduit's own DNS can find them.
-- A lookup no longer passes through the relay and macOS, so it does not depend on the helper.
+- A lookup no longer passes through the relay and macOS, so it does not depend on the helper. What macOS remembers from before a VPN connects no longer holds up the proxies.
 - Conduit now chooses among rules as macOS does. If the two ever differ, a proxy can get another address in Conduit than in other programs, or none.
 - A proxy can stop working if only another tool's rule finds it, and that rule's server is a plain address on a network that is not trusted. Trusting the network, or a split-DNS entry in Conduit, brings it back. How many setups this affects is not known.
 - A proxy's name without dots gets the search domains of a VPN or a trusted network, and no others. A name found only by Bonjour (`.local`) needs a rule.
@@ -75,9 +77,10 @@ What the user controls is which networks are trusted, in **Settings > DNS > Trus
 - With the entry gone on an untrusted network, no sign-in is sent to an address that network gave, directly or through a rule left behind.
 - With the entry there, each proxy gets the same address as before this change, except where item 4 skips a rule.
 - A lookup of a proxy's name never starts another one through that proxy.
+- A "no such name" from before a VPN connects does not stop the first attempt after the VPN's servers are in use.
 - One fallback gives at most one notification.
 
-Each needs a unit test. The second also needs a `pm-sim` scenario, with a network DNS server that gives a false address for the proxy, and a stand-in at that address that records what it receives. The fourth needs one with DNS over HTTPS and a proxy that has a name.
+Each needs a unit test. The second also needs a `pm-sim` scenario, with a network DNS server that gives a false address for the proxy, and a stand-in at that address that records what it receives. The fourth needs one with DNS over HTTPS and a proxy that has a name. The fifth extends `dns-name-missed-before-vpn-servers`.
 
 The owner checks on the corporate Mac: the proxies connect with the VPN, without it on the office network, and after a wake. The same session lists the rules in `/etc/resolver` and in macOS's DNS settings that cover a proxy's name.
 
@@ -87,7 +90,7 @@ The design is disproved if a sign-in reaches an address that an untrusted networ
 
 None yet.
 
-Does not prove: everything above. The exposure was found by reading the code and has not been reproduced.
+Does not prove: everything above. The exposure was found by reading the code and has not been reproduced. The wait after a VPN connects was seen on a real Mac.
 
 ## Open questions
 

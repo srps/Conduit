@@ -4,12 +4,12 @@ import PlatformMac
 import ProxyKernel
 import RuntimeEvents
 
-/// What a teardown's system DNS restore came to.
+/// What a teardown of system DNS came to.
 enum SystemDNSTeardownRestore: Equatable, Sendable {
     case restored
-    /// Skipped, superseded, or failed with the relay stopped: the journal keeps whatever is left.
+    /// Superseded, or failed with the relay stopped: the journal keeps whatever is left.
     case notRestored
-    case relayKept(reason: String, loopbackServices: Int?)
+    case relayKept
 }
 
 extension RuntimeHost {
@@ -29,48 +29,42 @@ extension RuntimeHost {
                         level: .warning)
     }
 
-    /// One read of what Conduit still has in system DNS, under the manager's lock so no restore or apply lands inside it, and whether the
-    /// host still applies system DNS. Each service still on the loopback resolver is an event, then the verdict, before any log line.
+    /// One read of what Conduit still has in system DNS or its own resolver on 127.0.0.1,
+    /// under the manager's lock so no restore lands inside it. Each service still on the loopback resolver is an event, then the verdict, before any log line.
     func checkSystemDNSRelease() async -> ControlSystemDNSRelease {
-        let manager = systemDNSManager
+        let manager = replacedDNS
         let reading = await platformWork.run { manager.releaseReading() }
-        let applies = systemDNSReconcileIsDue
         let release: ControlSystemDNSRelease
         let detail: String
         switch reading {
         case .released:
-            release = Self.release(settingsRead: true, recordsKept: 0, loopbackServices: 0, applies: applies)
+            release = Self.release(settingsRead: true, recordsKept: 0, loopbackServices: 0)
             detail = "outcome=released"
         case .remaining(let recordsKept, let residue):
-            for service in residue.prefix(Self.maximumReportedDNSResidue) {
-                recordLifecycle(RuntimeEvent(kind: .config, event: "platform.dns_release_residue", detail: Self.residueDetail(service)),
-                                level: .warning)
-            }
-            release = Self.release(settingsRead: true, recordsKept: recordsKept, loopbackServices: residue.count, applies: applies)
+            reportResidue(residue)
+            release = Self.release(settingsRead: true, recordsKept: recordsKept, loopbackServices: residue.count)
             let unreported = max(0, residue.count - Self.maximumReportedDNSResidue)
             detail = "outcome=remaining records=\(recordsKept) loopback_services=\(residue.count) unreported=\(unreported)"
         case .unreadable(let reason):
-            release = Self.release(settingsRead: false, recordsKept: 0, loopbackServices: 0, applies: applies)
+            release = Self.release(settingsRead: false, recordsKept: 0, loopbackServices: 0)
             detail = "outcome=unreadable reason=\(reason)"
         }
-        recordLifecycle(RuntimeEvent(kind: .config, event: "platform.dns_release_checked", detail: detail + " applies=\(applies)"),
+        recordLifecycle(RuntimeEvent(kind: .config, event: "platform.dns_release_checked", detail: detail),
                         level: release.isReleased ? .notice : .warning)
         return release
     }
 
-    private static func residueDetail(_ service: SystemDNSResidue) -> String {
-        var fields: [String] = []
-        if let location = service.locationID { fields.append("location=\(location)") }
-        if let id = service.serviceID { fields.append("service=\(id)") }
-        fields.append("name=\(service.serviceName)")
-        fields.append("active=\(service.active)")
-        return fields.joined(separator: " ")
+    func reportResidue(_ residue: [SystemDNSResidue]) {
+        for service in residue.prefix(Self.maximumReportedDNSResidue) {
+            let detail = "location=\(service.locationID) service=\(service.serviceID) name=\(service.serviceName) active=\(service.active)"
+            recordLifecycle(RuntimeEvent(kind: .config, event: "platform.dns_release_residue", detail: detail), level: .warning)
+        }
     }
 
-    private static func release(settingsRead: Bool, recordsKept: Int, loopbackServices: Int, applies: Bool) -> ControlSystemDNSRelease {
+    private static func release(settingsRead: Bool, recordsKept: Int, loopbackServices: Int) -> ControlSystemDNSRelease {
         do {
             return ControlSystemDNSRelease(settingsRead: settingsRead, recordsKept: try ControlCount(recordsKept),
-                                           loopbackServices: try ControlCount(loopbackServices), appliesSystemDNS: applies)
+                                           loopbackServices: try ControlCount(loopbackServices))
         } catch {
             preconditionFailure("a count read off the machine is never negative")
         }

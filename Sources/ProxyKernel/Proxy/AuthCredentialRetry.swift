@@ -24,13 +24,21 @@ package final class AuthCredentialRetry: @unchecked Sendable {
     private static let tokenQueue = DispatchQueue(
         label: "io.github.srps.Conduit.auth-token", qos: .userInitiated, attributes: .concurrent
     )
+    // A worker round trip can block even for the final proof. Leave it
+    // independent capacity while initial requests wait on ticket lookup.
+    private static let proofQueue = DispatchQueue(
+        label: "io.github.srps.Conduit.auth-proof", qos: .userInitiated, attributes: .concurrent
+    )
 
-    /// Token calls running or queued on `tokenQueue`, each holding a thread
-    /// while it blocks. A slot frees when the call returns, not when its
-    /// handshake goes away, so connection churn cannot stack calls past it.
-    /// Past it a handshake fails as one past the pending-handshake limit.
-    package static let maximumTokenCallsInFlight = 64
+    /// Each queue has this many slots for running and queued calls. A slot
+    /// frees only when the call returns, so connection churn cannot stack
+    /// calls past it. Overload has the same result as a full handshake limit.
+    /// macOS runs at most 64 blocked queue threads per process
+    /// (`kern.wq_max_constrained_threads`), shared by every queue. Stay below
+    /// it, or blocked ticket lookups leave no thread to check a proof (0083).
+    package static let maximumTokenCallsInFlight = 48
     private static let tokenCallsInFlight = NIOLockedValueBox(0)
+    private static let proofCallsInFlight = NIOLockedValueBox(0)
     package static var tokenCallsInFlightCount: Int { tokenCallsInFlight.withLockedValue { $0 } }
 
     /// Retries after the first failure.
@@ -109,26 +117,53 @@ package final class AuthCredentialRetry: @unchecked Sendable {
         }
     }
 
+    /// Later legs share the bounded off-pool scheduling only. Never retry
+    /// a challenge or a proof against another Kerberos context (0083).
+    func challenge(
+        from auth: any ProxyAuthenticator, headers: [String], host: String,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)?
+    ) async throws -> String? {
+        try await offPool(host: host, eventSink: eventSink) {
+            try auth.processChallenge(headerValues: headers, host: host)
+        }
+    }
+
+    func proof(
+        from auth: any ProxyAuthenticator, headers: [String], host: String,
+        eventSink: (@Sendable (RuntimeEvent) -> Void)?
+    ) async -> Result<ProxyIdentityProof, Error> {
+        do {
+            let proof = try await offPool(host: host, eventSink: eventSink, verifying: true) {
+                try auth.verifyProxyIdentity(headerValues: headers, host: host)
+            }
+            return .success(proof)
+        } catch { return .failure(error) }
+    }
+
     private func offPool<T: Sendable>(
         host: String,
         eventSink: (@Sendable (RuntimeEvent) -> Void)?,
+        verifying: Bool = false,
         _ body: @escaping @Sendable () throws -> T
     ) async throws -> T {
         let limit = Self.maximumTokenCallsInFlight
-        let admitted = Self.tokenCallsInFlight.withLockedValue { count in
+        let pending = verifying ? Self.proofCallsInFlight : Self.tokenCallsInFlight
+        let admitted = pending.withLockedValue { count in
             guard count < limit else { return false }
             count += 1
             return true
         }
         guard admitted else {
+            let scope = verifying ? "proof_calls" : "token_calls"
             eventSink?(RuntimeEvent(kind: .auth, event: "auth.handshake_rejected",
-                                    detail: "host=\(host) scope=token_calls pending=\(limit) limit=\(limit)"))
+                                    detail: "host=\(host) scope=\(scope) pending=\(limit) limit=\(limit)"))
             throw ConnectionPoolError.authHandshakeLimitExceeded
         }
         return try await withCheckedThrowingContinuation { continuation in
-            Self.tokenQueue.async {
+            let queue = verifying ? Self.proofQueue : Self.tokenQueue
+            queue.async {
                 let result = Result { try body() }
-                Self.tokenCallsInFlight.withLockedValue { $0 -= 1 }
+                pending.withLockedValue { $0 -= 1 }
                 continuation.resume(with: result)
             }
         }

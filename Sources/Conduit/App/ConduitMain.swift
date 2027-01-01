@@ -29,6 +29,9 @@ enum ConduitMain {
         if let status = KerberosTicketRecoveryWorker.run(arguments: arguments) {
             exit(status)
         }
+        if let status = SystemKerberosWorker.run(arguments: arguments, handle: KerberosHandshakeWorker().handle) {
+            exit(status)
+        }
         // Takes the state root before SwiftUI builds the app, so a busy or refused
         // root exits with nothing loaded, migrated or recovered (decision 0028).
         PreparedAppLaunch.prepare()

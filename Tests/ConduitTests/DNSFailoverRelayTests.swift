@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import ConduitShared
 import Darwin
 import Foundation
 import XCTest
@@ -245,23 +246,15 @@ final class DNSFailoverRelayTests: XCTestCase {
         dropped: (@Sendable (Int) -> Void)? = nil
     ) throws -> DNSFailoverRelay {
         let ports = servers.mapValues(\.port)
-        // TCP takes the port UDP picked, which a TCP socket elsewhere can hold, as the stand-in's own ports can.
-        for _ in 0..<20 {
-            let relay = DNSFailoverRelay(
-                listenPort: 0, maximumTCPSessions: 4, timing: timing,
-                serverEndpoint: { DNSFailoverEndpoint(host: "127.0.0.1", port: ports[$0] ?? 9) },
-                droppedAtCapacity: dropped ?? { _ in }
-            )
-            guard relay.start(targetPort: conduitPort).isEmpty else {
-                relay.stop()
-                continue
-            }
-            relays.append(relay)
-            relay.setFailoverServers(order ?? servers.keys.sorted())
-            XCTAssertNotNil(relay.listeningPort)
-            return relay
-        }
-        throw XCTSkip("no port free on both UDP and TCP")
+        let relay = DNSFailoverRelay(
+            listenPort: 0, maximumTCPSessions: 4, timing: timing,
+            serverEndpoint: { DNSFailoverEndpoint(host: "127.0.0.1", port: ports[$0] ?? 9) },
+            droppedAtCapacity: dropped ?? { _ in }
+        )
+        relays.append(relay)
+        XCTAssertEqual(relay.start(targetPort: conduitPort), [])
+        relay.setFailoverServers(order ?? servers.keys.sorted())
+        return relay
     }
 
     private func ask(_ relay: DNSFailoverRelay, timeout: TimeInterval = 3, edns: Bool = false) -> (ip: String?, seconds: Double) {
@@ -471,7 +464,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         let relay = try relay(conduitPort: conduit.port, servers: [:], order: ["127.0.0.1", "::1", "0.0.0.0", "::"])
         XCTAssertEqual(relay.route.servers, [])
         relay.setMode(.vpn)
-        XCTAssertNil(ask(relay, timeout: 0.5).ip)
+        XCTAssertEqual(ask(relay).ip, conduitIP, "with no other server the relay stays on Conduit")
     }
 
     func testTheKernelKeepsOnlyUsableServersInOrderWithoutRepeats() {
@@ -589,22 +582,23 @@ final class DNSFailoverRelayTests: XCTestCase {
     /// The publisher over a real relay, on a clock the test moves a tick at a time.
     private final class Override: @unchecked Sendable {
         let service = "com.cisco.anyconnect"
-        let store = FakeVPNDNSStore()
+        let store = FakeDNSEntryStore()
         var now: UInt64 = 1_000_000_000_000
-        var outcomes: [VPNDNSOverrideOutcome] = []
-        var publisher: VPNDNSOverridePublisher!
+        var outcomes: [DNSEntryOutcome] = []
+        var publisher: DNSEntryPublisher!
 
-        init(relay: DNSFailoverRelay) {
+        init(relay: DNSFailoverRelay, port: Int) {
             store.connectFullTunnel(service, servers: ["192.0.2.53"])
-            publisher = VPNDNSOverridePublisher(store: store, relay: relay, now: { [unowned self] in now }) { [unowned self] in
+            publisher = DNSEntryPublisher(store: store, relay: relay, now: { [unowned self] in now }) { [unowned self] in
                 outcomes.append($0)
             }
-            XCTAssertTrue(publisher.arm(service: service, servers: ["192.0.2.53"], owner: 1))
+            let tunnel = DNSEntryTunnel(service: service, servers: ["192.0.2.53"])!
+            XCTAssertEqual(publisher.serve(DNSEntryIntent(owner: 1, tunnel: tunnel), port: port), [])
             XCTAssertNotNil(store.ownKey)
         }
 
         func tick() {
-            now += UInt64(VPNDNSOverridePublisher.tickSeconds) * 1_000_000_000
+            now += UInt64(DNSEntryPublisher.tickSeconds) * 1_000_000_000
             publisher.tick()
         }
     }
@@ -614,7 +608,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         let conduit = try standIn(conduitIP, tcp: true)
         let vpn = try standIn(vpnIP, tcp: true)
         let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
-        let override = Override(relay: relay)
+        let override = Override(relay: relay, port: conduit.port)
         let store = override.store
 
         conduit.dropsRealQueries = true
@@ -647,7 +641,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         let conduit = try standIn(conduitIP, tcp: true)
         let vpn = try standIn(vpnIP, tcp: true)
         let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
-        let override = Override(relay: relay)
+        let override = Override(relay: relay, port: conduit.port)
 
         conduit.dropsRealTCPQueries = true
         XCTAssertNil(try askTCP(relay))
@@ -671,7 +665,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         let conduit = try standIn(conduitIP, tcp: true)
         let vpn = try standIn(vpnIP, tcp: true)
         let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
-        let override = Override(relay: relay)
+        let override = Override(relay: relay, port: conduit.port)
 
         conduit.dropsRealQueries = true
         _ = ask(relay, timeout: 3, edns: true)
@@ -686,7 +680,7 @@ final class DNSFailoverRelayTests: XCTestCase {
         let conduit = try standIn(conduitIP, tcp: true)
         let vpn = try standIn(vpnIP, tcp: true)
         let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
-        let override = Override(relay: relay)
+        let override = Override(relay: relay, port: conduit.port)
 
         conduit.dropsEDNSOverTCP = true
         XCTAssertNil(try askTCP(relay, edns: true))
@@ -905,10 +899,80 @@ final class DNSFailoverRelayTests: XCTestCase {
         defer { close(fd) }
         XCTAssertEqual(try exchange(fd), conduitIP)
         relay.setMode(.vpn)
+        XCTAssertTrue(endsWithinASecond(fd), "closed, so the resolver's retry reaches the VPN")
+    }
+
+    private func endsWithinASecond(_ fd: Int32) -> Bool {
         var byte: UInt8 = 0
         var readiness = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        XCTAssertEqual(poll(&readiness, 1, 1_000), 1, "the session is closed, so the resolver's retry reaches the VPN")
-        XCTAssertLessThanOrEqual(read(fd, &byte, 1), 0)
+        return poll(&readiness, 1, 1_000) == 1 && read(fd, &byte, 1) <= 0
+    }
+
+    /// An IPv6-only network can name its DNS server by a link-local address, which means nothing without its interface.
+    func testAServerNamedByALinkLocalAddressIsAsked() throws {
+        let server = socket(AF_INET6, SOCK_DGRAM, 0)
+        defer { close(server) }
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        XCTAssertEqual(inet_pton(AF_INET6, "fe80::1", &address.sin6_addr), 1)
+        address.sin6_scope_id = if_nametoindex("lo0")
+        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(server, $0, length) == 0 && getsockname(server, $0, &length) == 0
+            }
+        }
+        guard bound else { throw XCTSkip("lo0 has no fe80::1: errno \(errno)") }
+        let port = Int(UInt16(bigEndian: address.sin6_port))
+        let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 1, serverEndpoint: { DNSFailoverEndpoint(host: $0, port: port) })
+        relays.append(relay)
+        XCTAssertEqual(relay.start(targetPort: 9), [])
+        relay.setFailoverServers(["fe80::1%lo0"])
+        relay.setMode(.vpn)
+        _ = ask(relay, timeout: 0.1)
+        var readiness = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
+        XCTAssertEqual(poll(&readiness, 1, 1_000), 1)
+    }
+
+    /// Each start meets a taken TCP port about once in 80, so 400 of them fail without a second try.
+    func testARelayOnAnyPortFindsOneThatIsFreeForBothHalves() throws {
+        var taken: [Int32] = []
+        defer { taken.forEach { close($0) } }
+        for _ in 0..<200 {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { break }
+            taken.append(fd)
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let bound = withUnsafePointer(to: &address) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard bound == 0, listen(fd, 1) == 0 else { throw XCTSkip("no TCP port to take: errno \(errno)") }
+        }
+        for attempt in 1...400 {
+            let relay = DNSFailoverRelay(listenPort: 0, maximumTCPSessions: 1)
+            defer { relay.stop() }
+            XCTAssertEqual(relay.start(targetPort: 9), [], "start \(attempt)")
+        }
+    }
+
+    /// A VPN that disconnects takes its servers along; a session it left open would keep asking one that is gone.
+    func testASessionToAServerThatLeftIsClosedAndTheOthersStay() throws {
+        let conduit = try standIn(conduitIP, tcp: true)
+        let vpn = try standIn(vpnIP, tcp: true)
+        let relay = try relay(conduitPort: conduit.port, servers: ["192.0.2.53": vpn])
+        relay.setMode(.vpn)
+        let fd = try connectTCP(relay)
+        defer { close(fd) }
+        XCTAssertEqual(try exchange(fd), vpnIP)
+        relay.setFailoverServers(["192.0.2.53", "192.0.2.54"])
+        XCTAssertEqual(try exchange(fd), vpnIP, "its server is still in use")
+        relay.setFailoverServers([])
+        XCTAssertTrue(endsWithinASecond(fd), "closed, so the resolver's retry reaches Conduit")
+        XCTAssertEqual(try askTCP(relay), conduitIP)
     }
 
     private func connectTCP(_ relay: DNSFailoverRelay) throws -> Int32 {
@@ -958,6 +1022,57 @@ final class DNSFailoverRelayTests: XCTestCase {
         defer { close(fd) }
         return try exchange(fd, edns: edns, padding: padding)
     }
+
+    // MARK: - Only the answer to this query, from Conduit
+
+    /// Another local process that finds the port the relay asks from, and answers first with the right ID and question, must not reach the client.
+    func testAReplyFromAnotherSenderNeverReachesTheClient() throws {
+        let target = try RawTarget()
+        let relay = try relay(conduitPort: target.port, servers: [:])
+        let forger = try StandInDNS.bound(port: 0, type: SOCK_DGRAM)
+        defer { close(forger) }
+        target.answerNext { [vpnIP, conduitIP] query, port in
+            XCTAssertTrue(RawTarget.send(DNSWireFormat.synthesizeDirectResponse(originalQuery: query, ip: vpnIP) ?? [], from: forger, to: port))
+            Thread.sleep(forTimeInterval: 0.1)
+            return DNSWireFormat.synthesizeDirectResponse(originalQuery: query, ip: conduitIP) ?? []
+        }
+        XCTAssertEqual(ask(relay).ip, conduitIP)
+    }
+
+    func testAnAnswerToAnotherQuestionNeverReachesTheClient() throws {
+        let target = try RawTarget()
+        let relay = try relay(conduitPort: target.port, servers: [:])
+        target.answerNext { [vpnIP] query, _ in
+            let other = DNSWireFormat.buildQuery(domain: "other.example", txID: UInt16(query[0]) << 8 | UInt16(query[1]))
+            return DNSWireFormat.synthesizeDirectResponse(originalQuery: other, ip: vpnIP) ?? []
+        }
+        XCTAssertNil(ask(relay, timeout: 0.5).ip)
+    }
+
+    func testADatagramWithNoQuestionIsNotForwarded() throws {
+        let target = try RawTarget()
+        let relay = try relay(conduitPort: target.port, servers: [:])
+        let client = try StandInDNS.bound(port: 0, type: SOCK_DGRAM)
+        defer { close(client) }
+        XCTAssertTrue(RawTarget.send([0xDE, 0xAD, 0xBE, 0xEF], from: client, to: try XCTUnwrap(relay.listeningPort)))
+        XCTAssertFalse(target.isAsked(within: 300))
+    }
+
+    // MARK: - Status (decision 0041)
+
+    func testTheStatusSaysWhetherTheTargetAnswers() throws {
+        let conduit = try standIn(conduitIP)
+        let relay = try relay(conduitPort: conduit.port, servers: [:])
+        XCTAssertEqual(try relay.status(boundMilliseconds: 30_000), .relaying(targetPort: conduit.port, target: .answered))
+        conduit.silent = true
+        XCTAssertEqual(try relay.status(boundMilliseconds: 50), .relaying(targetPort: conduit.port, target: .silent))
+        conduit.stop()
+        let began = Date()
+        XCTAssertEqual(try relay.status(boundMilliseconds: 30_000), .relaying(targetPort: conduit.port, target: .refused))
+        XCTAssertLessThan(Date().timeIntervalSince(began), 10, "a refusal is the kernel's answer, not the end of the bound")
+        relay.stop()
+        XCTAssertEqual(try relay.status(boundMilliseconds: 50), .notRunning)
+    }
 }
 
 private final class DropCount: @unchecked Sendable {
@@ -978,5 +1093,50 @@ extension DNSFailoverTiming {
         timing.connectTimeout = .milliseconds(500)
         timing.granularity = .milliseconds(10)
         return timing
+    }
+}
+
+/// A UDP socket in Conduit's place whose next answer a test writes itself.
+private final class RawTarget: @unchecked Sendable {
+    private let fd: Int32
+    let port: Int
+
+    init() throws {
+        fd = try StandInDNS.bound(port: 0, type: SOCK_DGRAM)
+        port = StandInDNS.port(of: fd)
+    }
+
+    deinit { close(fd) }
+
+    func isAsked(within milliseconds: Int32) -> Bool {
+        var readiness = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&readiness, 1, milliseconds) == 1
+    }
+
+    /// `reply` gets the query and the port the relay asked from.
+    func answerNext(_ reply: @escaping @Sendable ([UInt8], Int) -> [UInt8]) {
+        Thread { [self] in
+            guard isAsked(within: 3_000) else { return }
+            var buffer = [UInt8](repeating: 0, count: 4_096)
+            var from = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let count = withUnsafeMutablePointer(to: &from) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buffer, buffer.count, 0, $0, &length) }
+            }
+            guard count > 0 else { return }
+            let port = Int(UInt16(bigEndian: from.sin_port))
+            _ = Self.send(reply(Array(buffer[0..<count]), port), from: fd, to: port)
+        }.start()
+    }
+
+    static func send(_ bytes: [UInt8], from fd: Int32, to port: Int) -> Bool {
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        } == bytes.count
     }
 }

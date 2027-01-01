@@ -441,7 +441,9 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
                     // nil here means the authenticator has no token to send. Since we're
                     // inside a 407 response, the proxy still demands auth — this is a rejection.
                     // (Successful mutual-auth completion arrives as 200, not 407; see RFC 4559 §4.)
-                    guard let responseToken = try auth.processChallenge(headerValues: authHeaders, host: host) else {
+                    guard let responseToken = try await AuthCredentialRetry.shared.challenge(
+                        from: auth, headers: authHeaders, host: host, eventSink: handler.eventSink
+                    ) else {
                         eventLoop.execute {
                             handler.logger.log(.error, "No suitable challenge response for \(SensitiveValueSanitizer.observableTarget(handler.target))", category: .auth)
                             handler.fail(ConnectionPoolError.authenticationRejected, context: ctx)
@@ -488,8 +490,8 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
         let eventLoop = context.eventLoop
         let handler = NIOLoopBound(self, eventLoop: eventLoop)
         let ctx = context.loopBound
-        Task { @Sendable in
-            let outcome = Result { try auth.verifyProxyIdentity(headerValues: headers, host: host) }
+        Task { @Sendable [eventSink] in
+            let outcome = await AuthCredentialRetry.shared.proof(from: auth, headers: headers, host: host, eventSink: eventSink)
             eventLoop.execute {
                 handler.value.verifyingProxy = false
                 switch outcome {
@@ -580,6 +582,9 @@ private final class RawConnectHandshakeHandler: ChannelInboundHandler, Removable
     }
 
     private func finishAuthHandshake() {
+        // A tunnel can outlive the worker that verified it. Release even a
+        // context whose proxy omitted the proof as soon as the handshake ends.
+        authenticator = nil
         authPermit?.release()
         authPermit = nil
     }
