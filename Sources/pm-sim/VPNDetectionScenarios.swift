@@ -420,7 +420,7 @@ enum VPNDetectionScenarios {
                 },
                 pushedResolvers: FakePushedResolverObserver(),
                 managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: systemWake,
                 homeDirectory: home,

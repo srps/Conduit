@@ -72,20 +72,26 @@ enum SplitDNSFollowsVPNScenarios {
     @RuntimeActor
     static func nameMissedBeforeServers() async throws -> ScenarioResult {
         let proxy = "proxy.corp.example"
-        return try await run(name: "dns-name-missed-before-vpn-servers", proxyHost: proxy, unknownPublicly: true) { stage, check in
+        return try await run(
+            name: "dns-name-missed-before-vpn-servers", proxyHost: proxy, unknownPublicly: true, managesSystemDNS: true, tunnelAnswers: "127.0.0.1"
+        ) { stage, check in
             try await stage.report(.connected, live: ["utun6"])
             let missed = try await stage.reply(proxy) ?? []
             check("before the VPN's servers are in use the proxy's name is unknown", DNSWireFormat.extractRCode(from: missed) == 3)
             let kept = NXDOMAINDoHProvider.soaTTL(in: missed)
             check("a client may keep that answer for at most 5 s", kept.map { $0 <= 5 } == true)
+            check("Conduit's own connection to the proxy fails for the same reason", try await stage.request() == 502)
+            check("and reached nothing", stage.upstream.accepted == 0)
 
             stage.pushed.emit(PushedResolverReading(resolvers: [PushedResolver(
                 serviceID: "com.cisco.anyconnect", searchOrder: 1, interface: "utun6", domains: ["de.corp.example"],
                 servers: ["192.0.2.53"], overridesPrimary: true
             )]))
             check("the pushed set shows as in use", try await stage.settles { $0.state == .inUse })
+            _ = try await stage.request()
+            check("Conduit's first attempt after that reaches the proxy, with no wait", stage.upstream.accepted > 0)
             try await Task.sleep(for: .seconds(Int(min(kept ?? 0, 5))))
-            check("once the kept answer expires, the tunnel's server gives the proxy's address", try await stage.resolve(proxy) == corpIP)
+            check("once the kept answer expires, the tunnel's server gives clients the address", try await stage.resolve(proxy) == "127.0.0.1")
         } verify: { events, _, check in
             check("the proxy's name was asked of the tunnel", events.contains {
                 $0.event == "dns.proxy_host_via_tunnel" && $0.detail == "name=\(proxy) servers=1 outcome=answered suppressed=0"
@@ -253,8 +259,13 @@ enum SplitDNSFollowsVPNScenarios {
         let vpn: FakeVPNStatusObserver
         let pushed: FakePushedResolverObserver
         let corp: CountingDNSServer
+        let upstream: ClosingUpstream
 
-        init(host: RuntimeHost, control: any RuntimeClient, vpn: FakeVPNStatusObserver, pushed: FakePushedResolverObserver, corp: CountingDNSServer) {
+        init(
+            host: RuntimeHost, control: any RuntimeClient, vpn: FakeVPNStatusObserver, pushed: FakePushedResolverObserver,
+            corp: CountingDNSServer, upstream: ClosingUpstream
+        ) {
+            self.upstream = upstream
             self.host = host
             self.control = control
             self.vpn = vpn
@@ -302,6 +313,12 @@ enum SplitDNSFollowsVPNScenarios {
             return false
         }
 
+        /// The status of a request through the host's proxy.
+        func request() async throws -> Int? {
+            guard let port = host.status().bindings.proxyPort else { return nil }
+            return try await ProxiedRequest.status(proxyPort: port)
+        }
+
         /// The first A record the host's forwarder answers for `name`.
         func resolve(_ name: String) async throws -> String? {
             try await reply(name).flatMap(DNSWireFormat.firstIPv4Answer)?.ip
@@ -320,6 +337,8 @@ enum SplitDNSFollowsVPNScenarios {
         observer: PushedResolverMonitor? = nil,
         proxyHost: String? = nil,
         unknownPublicly: Bool = false,
+        managesSystemDNS: Bool = false,
+        tunnelAnswers: String = corpIP,
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void,
         verify: ([RuntimeEvent], ProxyConfig, (String, Bool) -> Void) -> Void
     ) async throws -> ScenarioResult {
@@ -329,7 +348,7 @@ enum SplitDNSFollowsVPNScenarios {
         var notes: [String] = []
 
         let group = MultiThreadedEventLoopGroup.singleton
-        let corp = CountingDNSServer(domain: "corp.example", ip: corpIP)
+        let corp = CountingDNSServer(domain: "corp.example", ip: tunnelAnswers)
         try await corp.start(group: group)
         ScenarioCleanup.register { await corp.stop() }
         let doh = FakeAnsweringDoHProvider(group: group, ip: publicIP)
@@ -366,7 +385,7 @@ enum SplitDNSFollowsVPNScenarios {
         config.dnsEntries = []
         config.dohProviders = ["http://127.0.0.1:\(dohPort)/dns-query"]
         try ProxyConfigPersistence.save(config, in: environment)
-        try PlatformConfigPersistence.save(PlatformIntegrationConfig(), in: environment)
+        try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: managesSystemDNS), in: environment)
 
         let machine = FakeMachine(resolverDirectory: scratch.appendingPathComponent("resolver", isDirectory: true))
         let vpn = FakeVPNStatusObserver()
@@ -386,7 +405,7 @@ enum SplitDNSFollowsVPNScenarios {
                 kerberosTicketRecovery: FakeKerberosTicketRecovery(),
                 gss: .injected { NoGSS() },
                 pacEvaluator: FakePacEvaluator(),
-                connectivityProbe: .injected(SimulatedUpstreams.unreachable),
+                connectivityProbe: .injected(proxyHost == nil ? SimulatedUpstreams.unreachable : SimulatedUpstreams.reachable),
                 portHolderProbe: FakeListenerPortHolderProbe(),
                 loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
                 commandRunner: { try machine.run($0, $1) },
@@ -398,7 +417,7 @@ enum SplitDNSFollowsVPNScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: observer ?? pushed,
                 managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,
@@ -414,7 +433,7 @@ enum SplitDNSFollowsVPNScenarios {
                 limits: try controlLimits(), clientFrameLimits: try ControlFrameLimits(maxFrameBytes: 64 * 1024), wireBudgetCap: .seconds(30)
             )
             if observer == nil { check("the pushed-resolver observer runs beside the forwarder", pushed.isObserving) }
-            try await body(Stage(host: host, control: clients.control, vpn: vpn, pushed: pushed, corp: corp), check)
+            try await body(Stage(host: host, control: clients.control, vpn: vpn, pushed: pushed, corp: corp, upstream: upstream), check)
         } catch {
             notes.append("failed: \(error)")
             check("the scenario ran to its end", false)
@@ -569,7 +588,7 @@ final class CountingDNSServer: @unchecked Sendable {
 
 /// A cleartext loopback DoH provider that knows no name. Its wire-format answer is NXDOMAIN with the zone's SOA, whose
 /// TTL says how long a client may keep it. The JSON fetch gets a 404: that format carries no SOA into the reply.
-private final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Sendable {
+final class NXDOMAINDoHProvider: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 

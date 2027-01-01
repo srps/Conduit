@@ -80,7 +80,7 @@ final class DaemonMac {
                 networkPath: FakeNetworkPathObserver(), networkLocation: FakeNetworkLocationObserver(),
                 networkLocationStoreFactory: { _ in locations }, vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(), managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(), ciscoProfiles: FakeCiscoProfileDirectory(), wake: FakeSystemWakeObserver(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(), ciscoProfiles: FakeCiscoProfileDirectory(), wake: FakeSystemWakeObserver(),
                 homeDirectory: home, resolverDirectory: machine.resolverDirectory.path, stateFiles: StateFileAccess.operatingSystem()
             )
         )

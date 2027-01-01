@@ -248,7 +248,7 @@ enum RuntimeHostEffectsScenario {
             vpnStatusMonitor: { _, _ in vpn },
             pushedResolvers: FakePushedResolverObserver(),
             managedPreferences: FakeManagedPreferences(),
-            trustProbe: FakeTrustedNetworkProbe(),
+            trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(),
             ciscoProfiles: FakeCiscoProfileDirectory(),
             wake: wake,
             homeDirectory: home,

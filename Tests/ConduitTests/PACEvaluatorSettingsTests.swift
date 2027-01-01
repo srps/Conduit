@@ -23,7 +23,7 @@ final class PACEvaluatorSettingsTests: XCTestCase {
 
     func testFactoryReturnsCFPACEvaluator() {
         let evaluator = AppState.makePACEvaluator(
-            insecureFetcher: { _ in throw FetcherError.shouldNotBeCalled }
+            insecureFetcher: { _, _ in throw FetcherError.shouldNotBeCalled }
         )
         XCTAssertTrue(evaluator is CFPACEvaluator,
                       "The app must wire CFPACEvaluator (CFNetwork-backed).")

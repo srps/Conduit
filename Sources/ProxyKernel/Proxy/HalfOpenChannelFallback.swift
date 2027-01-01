@@ -37,12 +37,21 @@ package enum HalfOpenChannelFallback {
         host: String,
         port: Int,
         on eventLoop: EventLoop,
+        proxyAddresses: ProxyAddressLookup? = nil,
         ipv4Reconnect: @escaping @Sendable (SocketAddress) -> EventLoopFuture<Channel>
     ) -> EventLoopFuture<Channel> {
         if upstreamChannel.remoteAddress != nil {
             return eventLoop.makeSucceededFuture(upstreamChannel)
         }
         upstreamChannel.close(mode: .all, promise: nil)
+        if let proxyAddresses, proxyAddresses.isActive {
+            return AddressFamilyAwareResolver.resolve(
+                host: host, port: port, family: AF_INET, on: eventLoop, proxyAddresses: proxyAddresses
+            ).flatMapThrowing { addresses in
+                guard let first = addresses.first else { throw DirectIPv4FallbackError.noIPv4Address(host: host) }
+                return first
+            }.flatMap(ipv4Reconnect)
+        }
         return resolveIPv4(host: host, port: port, on: eventLoop)
             .flatMap(ipv4Reconnect)
     }

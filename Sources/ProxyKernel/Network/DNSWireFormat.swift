@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Darwin
 import Foundation
+import NIOCore
 
 package enum DNSWireFormat {
 
@@ -218,6 +219,39 @@ package enum DNSWireFormat {
         }
 
         return nil
+    }
+
+    /// Every address of `family` in the answer section, in order, each once, and the lowest TTL of that section: a CNAME on the
+    /// way to the address bounds how long the address may be kept.
+    package static func addresses(in response: [UInt8], family: Int32) -> (addresses: [String], ttl: UInt32) {
+        let (wanted, length): (UInt16, Int) = family == AF_INET6 ? (28, 16) : (1, 4)
+        var found: [String] = []
+        var lowest: UInt32?
+        var offset = 4
+        guard let questionCount = readUInt16(from: response, at: &offset),
+              let answerCount = readUInt16(from: response, at: &offset) else { return ([], 0) }
+        offset = 12
+        for _ in 0..<questionCount {
+            guard skipName(in: response, offset: &offset), offset + 4 <= response.count else { return ([], 0) }
+            offset += 4
+        }
+        for _ in 0..<answerCount {
+            guard skipName(in: response, offset: &offset), offset + 10 <= response.count,
+                  let type = readUInt16(from: response, at: &offset),
+                  readUInt16(from: response, at: &offset) != nil, // CLASS
+                  let ttl = readUInt32(from: response, at: &offset),
+                  let rdLength = readUInt16(from: response, at: &offset),
+                  offset + Int(rdLength) <= response.count else { break }
+            lowest = min(lowest ?? ttl, ttl)
+            if type == wanted, Int(rdLength) == length,
+               let address = try? SocketAddress(
+                   packedIPAddress: ByteBuffer(bytes: response[offset..<offset + length]), port: 0
+               ).ipAddress, !found.contains(address) {
+                found.append(address)
+            }
+            offset += Int(rdLength)
+        }
+        return (found, lowest ?? 0)
     }
 
     /// Whether `domain` is a `.local` name, which belongs to multicast DNS and

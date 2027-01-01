@@ -40,6 +40,7 @@ extension RuntimeHostEffects {
             pushedResolvers: PushedResolverMonitor(),
             managedPreferences: SystemManagedPreferences(),
             trustProbe: SystemTrustedNetworkProbe(),
+            systemNames: MachineNameRules(),
             ciscoProfiles: SystemCiscoProfileDirectory(),
             // The daemon has no workspace session, so it hears no wake; the app composition will name the workspace adapter.
             wake: InertSystemWakeObserver(),

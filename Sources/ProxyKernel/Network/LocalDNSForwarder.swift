@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
+#if canImport(Darwin)
+import Darwin
+#endif
+import ConduitShared
 import Foundation
 import NIOConcurrencyHelpers
 import NIOCore
@@ -86,7 +90,10 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let tcpMaximumConnections: Int
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let willBindTCP: @Sendable (Int) async -> Void
-    private var channel: Channel?
+    private var channel: Channel? {
+        didSet { boundPort.withLockedValue { $0 = channel?.localAddress?.port } }
+    }
+    private let boundPort = NIOLockedValueBox<Int?>(nil)
     private var tcpChannel: Channel?
     private var tcpConnections: DNSTCPConnectionRegistry?
     /// The running resolution core. `start` and `stop` swap it while other threads read it, so the reference is behind a lock.
@@ -100,7 +107,16 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     private let recoveryWindowEnd = NIOLockedValueBox<NIODeadline?>(nil)
     private var core: DNSResolutionCore? {
         get { currentCore.withLockedValue { $0 } }
-        set { currentCore.withLockedValue { $0 = newValue } }
+        set {
+            currentCore.withLockedValue { $0 = newValue }
+            answersChanged()
+        }
+    }
+    /// Advanced whenever earlier answers may be wrong now: a start, a stop, a transports reset and a cache clear.
+    private let answerEpoch = NIOLockedValueBox<UInt64>(0)
+
+    private func answersChanged() {
+        answerEpoch.withLockedValue { $0 &+= 1 }
     }
 
     package var listeningHost: String? {
@@ -423,6 +439,7 @@ package final class LocalDNSForwarder: @unchecked Sendable {
             logger.log(.debug, "DNS forwarder transports reset skipped (forwarder not running). reason=\(reason)", category: .network)
             return
         }
+        answersChanged()
         let cancelled = core.resetUpstreamTransports()
         logger.log(
             .notice,
@@ -453,9 +470,67 @@ package final class LocalDNSForwarder: @unchecked Sendable {
     /// Returns the entries dropped, or nil while stopped. The transports stay in service.
     package func clearResponseCache(reason: String) -> Int? {
         guard let core else { return nil }
+        answersChanged()
         let dropped = core.clearResponseCache()
         logger.log(.info, "DNS forwarder response cache cleared (reason=\(reason), entries=\(dropped)).", category: .network)
         return dropped
+    }
+
+    // MARK: - The proxies' own names (decision 0085)
+
+    /// What the forwarder's answers to `ProxyAddressLookup` depend on. Answers from one context are not used in another.
+    struct ProxyLookupContext: Equatable, Sendable {
+        let running: Bool
+        let epoch: UInt64
+        let table: SplitDNSTable
+        let trust: NetworkTrustState
+        let trustIsOpen: Bool
+    }
+
+    var proxyLookupContext: ProxyLookupContext {
+        ProxyLookupContext(
+            running: core != nil,
+            epoch: answerEpoch.withLockedValue { $0 },
+            table: splitDNSProvider?() ?? SplitDNSTable(manual: configProvider().dnsEntries, detected: []),
+            trust: networkResolverProvider?() ?? .none,
+            trustIsOpen: networkTrustHold.map { $0.current == .open } ?? true
+        )
+    }
+
+    /// Answers `query` as if it came through the DNS entry, but uncached and with DNS over HTTPS going direct. Nil without an answer.
+    func resolveForProxy(_ query: [UInt8]) async -> [UInt8]? {
+        guard let core, let ticket = core.admitQuery() else { return nil }
+        defer { core.releaseQuery(ticket) }
+        return await core.resolve(query: query, ticket: ticket, purpose: .proxyAddress)
+    }
+
+    /// Asks the server of another tool's rule, through `interface` only when it names one.
+    func askForProxy(_ query: [UInt8], server: String, port: Int, interface: String?, timeout: TimeAmount) async -> [UInt8]? {
+        await core?.forwardUDP(query: query, server: server, timeout: timeout, rule: (port, interface))
+    }
+
+    func isOnTrustedNetwork() async -> Bool {
+        if let networkTrustHold, await !networkTrustHold.trustInEffect() { return false }
+        return networkResolverProvider?().match != nil
+    }
+
+    /// The domains a name without dots is looked up under: the ones a tunnel pushed, else a trusted network's.
+    func proxySearchDomains() async -> [String] {
+        let table = proxyLookupContext.table
+        if table.usesPushedServers {
+            return table.rules.filter { $0.origins.contains { $0 != .manual } }.map(\.domain)
+        }
+        guard await isOnTrustedNetwork() else { return [] }
+        return networkResolverProvider?().network.domains ?? []
+    }
+
+    /// Where the helper's relay listens for the DNS entry, on 127.0.0.1 (decision 0082).
+    private static let relayPort = 53
+
+    /// Whether a rule that names this server sends its names back to Conduit: to the forwarder, or to the helper's relay.
+    func isOwnEndpoint(_ address: String, port: Int) -> Bool {
+        guard DNSEntryValidation.isLoopback(address) else { return false }
+        return port == boundPort.withLockedValue { $0 } || (address == "127.0.0.1" && port == Self.relayPort)
     }
 
     /// Number of cached DNS response entries. Test-only accessor — production
@@ -741,6 +816,14 @@ final class DNSResolutionCore: @unchecked Sendable {
     struct QueryTicket: Sendable {
         fileprivate let id: Int
         fileprivate let generation: Int
+    }
+
+    /// Who a lookup is for.
+    enum Purpose: Sendable {
+        case client
+        /// Conduit's own connection to a proxy or to the PAC file's host (decision 0085): the name is protected whatever the
+        /// configuration says of it, DNS over HTTPS goes direct, and `ProxyAddressLookup` keeps the answer, not the cache here.
+        case proxyAddress
     }
 
     /// How one attempt at a lookup ended: with what to send (nil sends nothing), or cancelled by a reset or its deadline.
@@ -1043,10 +1126,10 @@ final class DNSResolutionCore: @unchecked Sendable {
     ///
     /// - Precondition: the caller holds `ticket` from `admitQuery()` and
     ///   releases it with `releaseQuery(_:)` once this returns.
-    func resolve(query queryBytes: [UInt8], ticket: QueryTicket) async -> [UInt8]? {
+    func resolve(query queryBytes: [UInt8], ticket: QueryTicket, purpose: Purpose = .client) async -> [UInt8]? {
         guard queryBytes.count >= 12 else { return nil }
         let began = NIODeadline.now()
-        let first = await startAttempt(query: queryBytes, began: began, ticket: ticket, generation: ticket.generation).value
+        let first = await startAttempt(query: queryBytes, began: began, purpose: purpose, ticket: ticket, generation: ticket.generation).value
         guard case .cancelled = first else {
             if case .finished(let reply) = first { return reply }
             return nil
@@ -1061,7 +1144,7 @@ final class DNSResolutionCore: @unchecked Sendable {
             return nil
         }
         reportResetLookup(name: domain, outcome: "rerun", cause: nil, remaining: remaining)
-        let rerun = startAttempt(query: queryBytes, began: began, ticket: ticket, generation: generation)
+        let rerun = startAttempt(query: queryBytes, began: began, purpose: purpose, ticket: ticket, generation: generation)
         let windowElapsed = NIOLockedValueBox(false)
         let deadline = Task { [sleep = tuning.sleep] in
             // Throws only when cancelled, which means the re-run ended first.
@@ -1084,8 +1167,10 @@ final class DNSResolutionCore: @unchecked Sendable {
     }
 
     /// Runs one attempt in its own task, so a reset cancels the attempt and not the lookup that may re-run it.
-    private func startAttempt(query: [UInt8], began: NIODeadline, ticket: QueryTicket, generation: Int) -> Task<AttemptOutcome, Never> {
-        let task = Task { [self] in await attempt(query: query, began: began) }
+    private func startAttempt(
+        query: [UInt8], began: NIODeadline, purpose: Purpose, ticket: QueryTicket, generation: Int
+    ) -> Task<AttemptOutcome, Never> {
+        let task = Task { [self] in await attempt(query: query, began: began, purpose: purpose) }
         track(task, for: ticket, startedIn: generation)
         return task
     }
@@ -1103,15 +1188,15 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// or, with decision 0058 item 12's option and within its recovery window on a trusted network, that attempt first and DoH only on its silence. A
     /// cancelled attempt ends as soon as its current step returns, starts no
     /// further one and counts nothing.
-    private func attempt(query queryBytes: [UInt8], began: NIODeadline) async -> AttemptOutcome {
+    private func attempt(query queryBytes: [UInt8], began: NIODeadline, purpose: Purpose) async -> AttemptOutcome {
         let cacheGeneration = responseCache.generation
         let domain = DNSWireFormat.extractDomainName(from: queryBytes)
         let config = configProvider()
         var table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
         // The reading that ends a hold can also bring pushed rules, so the lookup routes on the table read after it.
         let mayUseTrust = table.rule(matching: domain) == nil
-            && (trustedNetworkRoute(for: domain, table: table, config: config) != nil
-                || networkFirstAfterWake(for: domain, table: table, config: config) != nil)
+            && (trustedNetworkRoute(for: domain, table: table, config: config, purpose: purpose) != nil
+                || networkFirstAfterWake(for: domain, table: table, config: config, purpose: purpose) != nil)
         let trusted = mayUseTrust ? await trustInEffect() : false
         if mayUseTrust {
             table = splitDNSProvider?() ?? SplitDNSTable(manual: config.dnsEntries, detected: [])
@@ -1120,7 +1205,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         let isMulticast = DNSWireFormat.isMulticastDNSName(domain)
         let isProxyHostViaTunnel = rule == nil && table.usesPushedServers && asksOnlyTheTunnel(domain, config: config)
         let trustedNetwork = rule == nil && trusted
-            ? trustedNetworkRoute(for: domain, table: table, config: config) : nil
+            ? trustedNetworkRoute(for: domain, table: table, config: config, purpose: purpose) : nil
         let isInternal = rule != nil || isMulticast || isProxyHostViaTunnel || trustedNetwork != nil
         let queryType = DNSWireFormat.extractQueryType(from: queryBytes)
         let cacheKey = DNSCacheKey(domain: domain.lowercased(), queryType: queryType)
@@ -1143,7 +1228,7 @@ final class DNSResolutionCore: @unchecked Sendable {
             return .finished(DNSWireFormat.emptyServerFailureResponse(originalQuery: queryBytes))
         }
 
-        if !isInternal, let cached = responseCache.lookup(for: cacheKey, query: queryBytes) {
+        if !isInternal, purpose == .client, let cached = responseCache.lookup(for: cacheKey, query: queryBytes) {
             // A network-server answer cached before the name became a proxy host is not reused for it.
             if !cached.viaNetworkResolver || !isProtectedHost(domain, config: config) {
                 recordQuery(doh: false, cacheHit: true)
@@ -1160,7 +1245,7 @@ final class DNSResolutionCore: @unchecked Sendable {
 
         var response: [UInt8]?
         var usedDoH = false
-        var cacheable = !isInternal
+        var cacheable = !isInternal && purpose == .client
         var answered = false
         var viaNetworkResolver = false
 
@@ -1195,20 +1280,24 @@ final class DNSResolutionCore: @unchecked Sendable {
             if response == nil, !Task.isCancelled,
                let rule,
                !DNSWireFormat.isMulticastDNSName(domain) {
-                let doh = await resolveViaDoH(query: queryBytes, config: config)
+                let doh = await resolveViaDoH(query: queryBytes, config: config, purpose: purpose)
                 response = doh.response.map { DNSWireFormat.responseByClampingTTL($0, to: Self.splitDNSFallbackTTL) }
                 usedDoH = doh.isProviderAnswer
                 answered = doh.isProviderAnswer
                 reportSplitDNSFallback(entryDomain: rule.domain, name: domain, servers: attempt.asked, outcome: doh)
                 if case .unanswered = doh, rule.servers.isEmpty,
-                   let network = await askNetworkResolver(query: queryBytes, name: domain, table: table, config: config, began: began) {
+                   let network = await askNetworkResolver(
+                       query: queryBytes, name: domain, table: table, config: config, began: began, purpose: purpose
+                   ) {
                     response = network
                     answered = true
                     viaNetworkResolver = true
                 }
             }
         } else if table.firstServers.isEmpty, trusted,
-                  let first = await askNetworkFirstAfterWake(query: queryBytes, name: domain, table: table, config: config, began: began) {
+                  let first = await askNetworkFirstAfterWake(
+                      query: queryBytes, name: domain, table: table, config: config, began: began, purpose: purpose
+                  ) {
             // Decision 0058 item 12: right after a wake or a network change, the trusted network's reply, NXDOMAIN
             // included, is the answer, and is cached as the decision 0050 fallback's is.
             response = first
@@ -1226,7 +1315,7 @@ final class DNSResolutionCore: @unchecked Sendable {
                 response = nil
             } else if DNSWireFormat.shouldFallbackToPublicDoH(internalResponse: internalResponse) {
                 logger.log(.debug, "DNS: \(domain) not resolved internally, trying DoH.", category: .network)
-                switch await resolveViaDoH(query: queryBytes, config: config) {
+                switch await resolveViaDoH(query: queryBytes, config: config, purpose: purpose) {
                 case .answered(let dohResponse):
                     // DoH found an answer. Prefer it: the corporate
                     // server's NXDOMAIN was just "I don't know about
@@ -1254,11 +1343,13 @@ final class DNSResolutionCore: @unchecked Sendable {
                     response = internalResponse
                     cacheable = false
                     if table.firstServers.isEmpty,
-                       let network = await askNetworkResolver(query: queryBytes, name: domain, table: table, config: config, began: began) {
+                       let network = await askNetworkResolver(
+                       query: queryBytes, name: domain, table: table, config: config, began: began, purpose: purpose
+                   ) {
                         response = network
                         answered = true
                         viaNetworkResolver = true
-                        cacheable = true
+                        cacheable = purpose == .client
                     }
                 }
             } else {
@@ -1387,11 +1478,11 @@ final class DNSResolutionCore: @unchecked Sendable {
     }
 
     private func askNetworkResolver(
-        query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
+        query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline, purpose: Purpose
     ) async -> [UInt8]? {
         guard !Task.isCancelled, !table.usesPushedServers, splitDNSProvider?().usesPushedServers != true,
               let servers = networkResolverProvider?().network.servers, !servers.isEmpty else { return nil }
-        if isProtectedHost(name, config: config) {
+        if purpose == .proxyAddress || isProtectedHost(name, config: config) {
             reportNetworkResolverFallback(name: name, servers: servers.count, outcome: "proxy_host")
             testWhetherTheNetworkKnows(name)
             return nil
@@ -1417,9 +1508,9 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// down its usual path. A credential host never comes here; it takes `trustedNetworkRoute`. The caller asks only
     /// once `trustInEffect` allows the match.
     private func askNetworkFirstAfterWake(
-        query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline
+        query: [UInt8], name: String, table: SplitDNSTable, config: ProxyConfig, began: NIODeadline, purpose: Purpose
     ) async -> [UInt8]? {
-        guard let (match, servers) = networkFirstAfterWake(for: name, table: table, config: config) else { return nil }
+        guard let (match, servers) = networkFirstAfterWake(for: name, table: table, config: config, purpose: purpose) else { return nil }
         let remaining = tuning.lookupWindow - (NIODeadline.now() - began)
         let attempt = await askInternalServers(
             servers, query: query, timeout: tuning.networkResolverTimeout, askingAtMost: 1,
@@ -1432,9 +1523,9 @@ final class DNSResolutionCore: @unchecked Sendable {
     }
 
     private func networkFirstAfterWake(
-        for name: String, table: SplitDNSTable, config: ProxyConfig
+        for name: String, table: SplitDNSTable, config: ProxyConfig, purpose: Purpose
     ) -> (match: SourcedTrustedNetwork, servers: [String])? {
-        guard !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
+        guard purpose == .client, !Task.isCancelled, isInRecoveryWindow, !table.usesPushedServers,
               splitDNSProvider?().usesPushedServers != true,
               let state = networkResolverProvider?(), let match = state.match,
               state.asksNetworkFirstAfterWake(setting: config.dns.trustedNetworkDNSFirstAfterWake),
@@ -1481,10 +1572,11 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// untrusted network's server. The caller asks only for a name under no split-DNS rule, and only once
     /// `trustInEffect` allows the match.
     private func trustedNetworkRoute(
-        for name: String, table: SplitDNSTable, config: ProxyConfig
+        for name: String, table: SplitDNSTable, config: ProxyConfig, purpose: Purpose
     ) -> (name: String, servers: [String])? {
         guard !table.usesPushedServers, let state = networkResolverProvider?(), let match = state.match,
-              !state.network.servers.isEmpty, isProtectedHost(name, config: config) else { return nil }
+              !state.network.servers.isEmpty,
+              purpose == .proxyAddress || isProtectedHost(name, config: config) else { return nil }
         return (match.network.eventName, state.network.servers)
     }
 
@@ -1687,9 +1779,16 @@ final class DNSResolutionCore: @unchecked Sendable {
     /// A cancelled task gets nil at once: the socket is closed and the wait
     /// ends, so a lookup cancelled by a transports reset frees its slot
     /// without waiting out `timeout`.
-    private func forwardUDP(query clientQuery: [UInt8], server: String, timeout: TimeAmount) async -> [UInt8]? {
+    ///
+    /// `rule` is for a server of another tool's rule: the port it names, and the interface the query must leave through.
+    fileprivate func forwardUDP(
+        query clientQuery: [UInt8], server: String, timeout: TimeAmount, rule: (port: Int, interface: String?)? = nil
+    ) async -> [UInt8]? {
         guard clientQuery.count >= 12, !Task.isCancelled else { return nil }
-        let (host, port) = tuning.internalServerEndpoint?(server) ?? (server, tuning.internalServerPort)
+        let bound = rule?.interface
+        let interfaceIndex = bound.map { CInt(if_nametoindex($0)) }
+        if interfaceIndex == 0 { return nil } // The interface is gone, and the query must leave through no other.
+        let (host, port) = rule.map { (server, $0.port) } ?? tuning.internalServerEndpoint?(server) ?? (server, tuning.internalServerPort)
         var query = clientQuery
         let wireID = UInt16.random(in: .min ... .max)
         query[0] = UInt8(wireID >> 8)
@@ -1718,7 +1817,11 @@ final class DNSResolutionCore: @unchecked Sendable {
                         handler.cancel()
                         return
                     }
-                    DatagramBootstrap(group: group)
+                    var bootstrap = DatagramBootstrap(group: group)
+                    if let interfaceIndex {
+                        bootstrap = bootstrap.channelOption(Self.boundInterface(for: server), value: interfaceIndex)
+                    }
+                    bootstrap
                         .channelInitializer { channel in
                             channel.pipeline.addHandler(handler)
                         }
@@ -1752,6 +1855,12 @@ final class DNSResolutionCore: @unchecked Sendable {
         } catch {
             return nil
         }
+    }
+
+    private static func boundInterface(for server: String) -> ChannelOptions.Types.SocketOption {
+        server.contains(":")
+            ? ChannelOptions.Types.SocketOption(level: CInt(IPPROTO_IPV6), name: IPV6_BOUND_IF)
+            : ChannelOptions.Types.SocketOption(level: CInt(IPPROTO_IP), name: IP_BOUND_IF)
     }
 
     /// What the DoH stage produced for one query.
@@ -1823,7 +1932,7 @@ final class DNSResolutionCore: @unchecked Sendable {
         )
     }
 
-    private func resolveViaDoH(query: [UInt8], config: ProxyConfig) async -> DoHOutcome {
+    private func resolveViaDoH(query: [UInt8], config: ProxyConfig, purpose: Purpose) async -> DoHOutcome {
         let qtype = DNSWireFormat.extractQueryType(from: query)
         let typeName: String
         switch qtype {
@@ -1868,7 +1977,7 @@ final class DNSResolutionCore: @unchecked Sendable {
             guard handle.beginUse() else { return .unanswered }
         }
         defer { handle.endUse() }
-        let sessions = handle.transports.sessions(for: doHRoute())
+        let sessions = handle.transports.sessions(for: purpose == .proxyAddress ? .directOnly : doHRoute())
 
         let refusalsBefore = proxyChallengeDelegate.refusalCount
 

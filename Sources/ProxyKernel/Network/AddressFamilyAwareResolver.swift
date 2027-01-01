@@ -65,19 +65,23 @@ package final class AddressFamilyAwareResolver: Resolver, Sendable {
     private let group: EventLoopGroup
     private let hasRoutableIPv6: @Sendable () -> Bool
     private let lookupQueue: DispatchQueue
+    private let proxyAddresses: ProxyAddressLookup?
 
+    /// `proxyAddresses` is given for a connection to an upstream proxy, and answers instead of macOS while it is active (decision 0085).
     package init(
         group: EventLoopGroup,
+        proxyAddresses: ProxyAddressLookup? = nil,
         hasRoutableIPv6: @escaping @Sendable () -> Bool = { IPv6Availability.hasRoutableIPv6() },
         lookupQueue: DispatchQueue = .global(qos: .userInitiated)
     ) {
         self.group = group
         self.hasRoutableIPv6 = hasRoutableIPv6
         self.lookupQueue = lookupQueue
+        self.proxyAddresses = proxyAddresses
     }
 
     package func initiateAQuery(host: String, port: Int) -> EventLoopFuture<[SocketAddress]> {
-        Self.resolve(host: host, port: port, family: AF_INET, on: group.any(), lookupQueue: lookupQueue)
+        Self.resolve(host: host, port: port, family: AF_INET, on: group.any(), lookupQueue: lookupQueue, proxyAddresses: proxyAddresses)
     }
 
     package func initiateAAAAQuery(host: String, port: Int) -> EventLoopFuture<[SocketAddress]> {
@@ -91,7 +95,7 @@ package final class AddressFamilyAwareResolver: Resolver, Sendable {
         guard hasRoutableIPv6() else {
             return loop.makeSucceededFuture([])
         }
-        return Self.resolve(host: host, port: port, family: AF_INET6, on: loop, lookupQueue: lookupQueue)
+        return Self.resolve(host: host, port: port, family: AF_INET6, on: loop, lookupQueue: lookupQueue, proxyAddresses: proxyAddresses)
     }
 
     /// `getaddrinfo` cannot be cancelled; the connector drops the future.
@@ -128,13 +132,25 @@ package final class AddressFamilyAwareResolver: Resolver, Sendable {
         port: Int,
         family: Int32,
         on eventLoop: EventLoop,
-        lookupQueue: DispatchQueue = .global(qos: .userInitiated)
+        lookupQueue: DispatchQueue = .global(qos: .userInitiated),
+        proxyAddresses: ProxyAddressLookup? = nil
     ) -> EventLoopFuture<[SocketAddress]> {
         guard (0...65535).contains(port) else {
             return eventLoop.makeFailedFuture(ResolutionError(host: host, rc: EAI_SERVICE))
         }
         if let addresses = literalAddresses(host: host, port: port, family: family) {
             return eventLoop.makeSucceededFuture(addresses)
+        }
+        if let proxyAddresses, proxyAddresses.isActive {
+            return eventLoop.makeFutureWithTask {
+                do {
+                    return try await proxyAddresses.addresses(of: host, family: family).map {
+                        try SocketAddress(ipAddress: $0, port: port)
+                    }
+                } catch let failure as ProxyAddressLookup.Failure {
+                    throw ResolutionError(host: host, rc: failure == .unknownName ? EAI_NONAME : EAI_AGAIN)
+                }
+            }
         }
         let promise = eventLoop.makePromise(of: [SocketAddress].self)
         lookupQueue.async {

@@ -187,7 +187,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
             harness.dnsEntryCheckInterval = .milliseconds(150)
         }
         XCTAssertNil(running.machine.dnsEntryStore.ownKey)
-        XCTAssertEqual(running.host.snapshot()?.dnsError, "System DNS not applied")
+        XCTAssertEqual(running.host.snapshot()?.dnsError, "System DNS not applied. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself.")
         let retried = try await running.eventually { running.machine.privilege.dnsEntryRequests.count > 3 }
         XCTAssertTrue(retried)
         XCTAssertEqual(running.entryLines.count, 1, "one failure is told once: \(running.entryLines)")
@@ -196,6 +196,46 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         XCTAssertTrue(landed)
         XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
         XCTAssertEqual(running.entryLines.last, "dns.entry_published service=none")
+    }
+
+    /// A gap is told once it has lasted, once, and again only after the entry was back. Conduit's own lookup stays on through it.
+    @RuntimeActor func testAMissingEntryIsToldOnceUntilItWasBack() async throws {
+        let running = try await start { harness, _ in
+            harness.machine.privilege.failsDNSEntry = true
+            harness.dnsEntryCheckInterval = .milliseconds(150)
+            harness.dnsEntryGapNotice = .milliseconds(300)
+        }
+        func told() -> Int { running.lines.filter { $0.hasPrefix("dns.entry_missing") }.count }
+        XCTAssertEqual(told(), 0, "a gap is not told before it has lasted")
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        let first = try await running.eventually { told() == 1 }
+        XCTAssertTrue(first)
+        let asked = running.machine.privilege.dnsEntryRequests.count
+        let askedOn = try await running.eventually { running.machine.privilege.dnsEntryRequests.count > asked + 3 }
+        XCTAssertTrue(askedOn)
+        XCTAssertEqual(told(), 1, "the same gap is not told again")
+
+        running.machine.privilege.failsDNSEntry = false
+        let back = try await running.eventually { running.host.snapshot()?.dnsError == nil }
+        XCTAssertTrue(back)
+        running.machine.fakeRelay?.verdict = .refused
+        running.machine.tickHelper()
+        running.machine.tickHelper()
+        running.harness.pushedResolvers.reportEntry(false)
+        let second = try await running.eventually { told() == 2 }
+        XCTAssertTrue(second, "a new gap is told")
+    }
+
+    /// A Stop says nothing, and hands the proxies' names back to macOS.
+    @RuntimeActor func testAStopDuringAGapTellsNothing() async throws {
+        let running = try await start { harness, _ in
+            harness.machine.privilege.failsDNSEntry = true
+            harness.dnsEntryGapNotice = .milliseconds(400)
+        }
+        await running.host.stopRuntime()
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(running.lines.contains { $0.hasPrefix("dns.entry_missing") })
     }
 
     /// The error reaches a subscriber without a read, at a newer presentation revision.
@@ -223,7 +263,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         for _ in 0..<32 where pushed == nil {
             if case .snapshot(let snapshot) = try await stream.next(deadline), snapshot.dnsError != nil { pushed = snapshot }
         }
-        XCTAssertEqual(pushed?.dnsError, "System DNS not applied: Conduit's DNS does not answer the helper.")
+        XCTAssertEqual(pushed?.dnsError, "System DNS not applied: Conduit's DNS does not answer the helper. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself.")
         XCTAssertEqual(pushed?.dnsRunState, .running, "the forwarder's own state stays")
         XCTAssertGreaterThan(try XCTUnwrap(pushed).stamp.presentationRevision, before.stamp.presentationRevision)
 
@@ -250,7 +290,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
     @RuntimeActor func testAMissingHelperIsSaidPlainly() async throws {
         let running = try await start { harness, _ in harness.machine.privilege.dnsEntryReply = .helperMissing }
         XCTAssertEqual(running.host.snapshot()?.dnsError,
-                       "System DNS not applied: Manage system DNS needs the helper. Install it in Settings.")
+                       "System DNS not applied: Manage system DNS needs the helper. Install it in Settings. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself.")
         XCTAssertEqual(running.entryLines, ["dns.entry_withheld reason=helper_missing"])
     }
 
@@ -663,7 +703,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
             harness.dnsProbe = FakeDNSProbe(answering: [53])
             harness.machine.privilege.dnsEntryReply = .helperOutdated
         }
-        XCTAssertEqual(running.host.snapshot()?.dnsError, "System DNS not applied: Manage system DNS needs a newer helper. Update it in Settings.")
+        XCTAssertEqual(running.host.snapshot()?.dnsError, "System DNS not applied: Manage system DNS needs a newer helper. Update it in Settings. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself.")
         XCTAssertEqual(try running.dns(0), .list(["192.0.2.1"]))
         XCTAssertFalse(running.machine.dnsRelayRunning)
         XCTAssertNil(running.machine.dnsEntryStore.ownKey)

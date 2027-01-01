@@ -73,6 +73,7 @@ private func makeHostEffects(
     pushedResolvers: any PushedResolverObserving = FakePushedResolverObserver(),
     managedPreferences: any ManagedPreferencesReading = FakeManagedPreferences(),
     trustProbe: any TrustedNetworkProbing = FakeTrustedNetworkProbe(),
+    systemNames: any SystemNameRules = NoSystemNameRules(),
     ciscoProfiles: any CiscoProfileDirectoryReading = FakeCiscoProfileDirectory()
 ) -> RuntimeHostEffects {
     RuntimeHostEffects(
@@ -94,6 +95,7 @@ private func makeHostEffects(
         pushedResolvers: pushedResolvers,
         managedPreferences: managedPreferences,
         trustProbe: trustProbe,
+        systemNames: systemNames,
         ciscoProfiles: ciscoProfiles,
         wake: wake,
         homeDirectory: homeDirectory,
@@ -2904,7 +2906,7 @@ final class DaemonRuntimeHostTests: XCTestCase {
         harness.wake.emitWake()
         await host.deliveries.drain()
         XCTAssertEqual(host.snapshot()?.dnsError,
-                       "System DNS not applied: the helper refuses this build. Reinstall it in Settings.")
+                       "System DNS not applied: the helper refuses this build. Reinstall it in Settings. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself.")
         XCTAssertEqual(host.orchestrator.eventLog.events.filter { $0.event == "dns.entry_failed" }.count, 1)
 
         harness.machine.privilege.refusingCaller = nil

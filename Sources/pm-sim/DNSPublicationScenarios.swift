@@ -334,7 +334,7 @@ enum DNSPublicationScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: FakePushedResolverObserver(),
                 managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,

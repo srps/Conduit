@@ -1014,7 +1014,9 @@ package final class ProxyOrchestrator {
     package func testUpstream(_ upstream: UpstreamProxy) async -> ProbeResult? {
         var upstream = upstream
         upstream.enabled = true
-        let prober = UpstreamProber(group: MultiThreadedEventLoopGroup.singleton, logger: logStore)
+        let prober = UpstreamProber(
+            group: MultiThreadedEventLoopGroup.singleton, logger: logStore, proxyAddresses: proxyAddresses
+        )
         guard let result = await prober.probeAll([upstream]).first else {
             emitEvent(.health, "upstream.test.probe_empty", detail: "name=\(upstream.name)")
             return nil
@@ -1260,7 +1262,8 @@ package final class ProxyOrchestrator {
             resolver: pacEvaluator,
             logger: logStore,
             eventSink: { [eventLog] event in eventLog.append(event) },
-            proxyHosts: pacProxyHosts
+            proxyHosts: pacProxyHosts,
+            proxyAddresses: proxyAddresses
         )
     }()
 
@@ -1314,6 +1317,19 @@ package final class ProxyOrchestrator {
         eventSink: { [eventLog] event in eventLog.append(event) }
     )
 
+    /// Conduit's own lookup of its proxies' names (decision 0085).
+    package private(set) lazy var proxyAddresses = ProxyAddressLookup(
+        system: systemNames,
+        logger: logStore,
+        eventSink: { [eventLog] event in eventLog.append(event) }
+    )
+    private let systemNames: any SystemNameRules
+
+    /// On while **Manage system DNS** is on and Conduit runs its DNS.
+    package func setLooksUpProxyAddresses(_ on: Bool) {
+        proxyAddresses.use(on ? dnsForwarder : nil)
+    }
+
     lazy var localProxyServer = LocalProxyServer(
         logger: logStore,
         configProvider: { [configBox] in configBox.current },
@@ -1356,7 +1372,8 @@ package final class ProxyOrchestrator {
         eventSink: { [eventLog] event in eventLog.append(event) },
         onListenerRebound: { [weak self] stamp in await self?.publishReboundProxyListener(stamp) },
         portHolderProbe: portHolderProbe,
-        sockets: sockets
+        sockets: sockets,
+        proxyAddresses: proxyAddresses
     )
 
     private lazy var localPACServer = LocalPACServer(logger: logStore)
@@ -1385,7 +1402,8 @@ package final class ProxyOrchestrator {
         authenticatorProvider: lateBoundAuthenticatorProvider,
         authHandshakeLimiter: tunnelAuthHandshakeLimiter,
         eventSink: { [eventLog] event in eventLog.append(event) },
-        sockets: sockets
+        sockets: sockets,
+        proxyAddresses: proxyAddresses
     )
 
     private lazy var tunnelCoordinator = CONNECTCoordinator(
@@ -1479,8 +1497,10 @@ package final class ProxyOrchestrator {
         directReprobeInterval: @escaping @Sendable (DirectModeCause) -> TimeInterval = ProxyOrchestrator.directReprobeInterval(for:),
         flapClock: VPNFlapClock = .system,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
-        trustProbe: any TrustedNetworkProbing = UnavailableTrustedNetworkProbe()
+        trustProbe: any TrustedNetworkProbing = UnavailableTrustedNetworkProbe(),
+        systemNames: any SystemNameRules = NoSystemNameRules()
     ) {
+        self.systemNames = systemNames
         self.dnsForwarderTuning = dnsForwarderTuning
         self.networkTrustCoordinator = NetworkTrustCoordinator(
             prober: trustProbe, eventLog: eventLog, logger: logger,
@@ -3275,7 +3295,9 @@ package final class ProxyOrchestrator {
         if let connectivityProbe {
             summary = await connectivityProbe(config.upstreams)
         } else {
-            let prober = UpstreamProber(group: MultiThreadedEventLoopGroup.singleton, logger: logStore)
+            let prober = UpstreamProber(
+            group: MultiThreadedEventLoopGroup.singleton, logger: logStore, proxyAddresses: proxyAddresses
+        )
             summary = await prober.summarize(config.upstreams)
         }
         guard generation == routingGeneration else {

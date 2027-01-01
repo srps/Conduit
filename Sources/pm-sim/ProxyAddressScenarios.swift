@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+import ConduitRuntime
+import Foundation
+import NIOConcurrencyHelpers
+import NIOCore
+import NIOPosix
+import PlatformMac
+import ProxyKernel
+
+/// `pm-sim dns-proxy-address-hostile-network` and `pm-sim dns-proxy-address-over-doh`: the actual host looks up its proxy's name by
+/// itself (decision 0085). The proxy's stand-in listens on loopback and counts every request that reaches it.
+enum ProxyAddressScenarios {
+    private static let proxyName = "proxy.corp.example"
+    private static let networkServer = "192.0.2.53"
+
+    /// The network's DNS and a rule another tool left behind both give the stand-in's address for the proxy. With the DNS entry gone
+    /// and the network untrusted, nothing reaches it. Trusting the network lets the same answer through, so the first half is no
+    /// accident of the setup.
+    @RuntimeActor
+    static func hostileNetwork() async throws -> ScenarioResult {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let standIn = try await openStandIn(group)
+        let unknowing = try await NXDOMAINDoHProvider.start(group: group, soaTTL: 60)
+        ScenarioCleanup.register {
+            do { try await unknowing.close() } catch { fputs("NXDOMAIN DoH provider close failed: \(error)\n", stderr) }
+        }
+        let rules = FakeSystemNameRules()
+        return try await DNSEntryScenarios.run(
+            name: "dns-proxy-address-hostile-network",
+            proxy: UpstreamProxy(name: "Corp", host: proxyName, port: standIn.port, priority: 0),
+            dohPort: unknowing.localAddress?.port, serverAnswers: "127.0.0.1", systemNames: rules
+        ) { stage, check in
+            stage.pushed.emit(PushedResolverReading(network: NetworkResolver(
+                serviceID: "wifi", interface: "en0", servers: [networkServer]
+            )))
+            try await stage.pass()
+            stage.machine.fakeRelay?.verdict = .refused
+            stage.machine.tickHelper()
+            stage.machine.tickHelper()
+            stage.pushed.reportEntry(false)
+            try await stage.pass()
+            check("the entry is gone, so the network's DNS answers the Mac", stage.ownKey == nil)
+
+            check("without the rule the request fails", try await request(stage) == 502)
+            rules.set(paths: ["127.0.0.1": .network(interface: "lo0", isPrimary: true)])
+            rules.set(rules: [SystemNameRule(domain: "corp.example", servers: [.init(address: "127.0.0.1", port: stage.corp.port)])])
+            check("with the rule left behind it fails too", try await request(stage) == 502)
+            check("the network's server was never asked for the proxy", stage.corp.count(proxyName) == 0)
+            check("nothing reached the false address", standIn.requestHeadCount == 0)
+
+            try await stage.configure {
+                $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: [networkServer])]
+            }
+            let through = try await stage.until { stage.events.contains { $0.event == "dns.trusted_network_changed" } }
+            check("the network becomes trusted", through)
+            check("then the same answer is used", try await request(stage) == 200 && standIn.requestHeadCount == 1)
+        } verify: { events, check in
+            let failed = events.filter { $0.event == "dns.proxy_host_lookup_failed" }.compactMap(\.detail)
+            check("the failed lookup is reported with its reason", failed.first == "name=\(proxyName) reason=unknown_name suppressed=0")
+            let skipped = events.filter { $0.event == "dns.proxy_host_rule_skipped" }.compactMap(\.detail)
+            check("the skipped rule is reported", skipped.first == "domain=corp.example reason=untrusted_network suppressed=0")
+            check("neither event names an address", !(failed + skipped).contains { $0.contains("127.0.0.1") || $0.contains("192.0.2.") })
+        }
+    }
+
+    /// With a VPN up, other lookups race DNS over HTTPS through the local proxy. The proxy's own name must not: that lookup would wait
+    /// for the proxy it looks up.
+    @RuntimeActor
+    static func overDoH() async throws -> ScenarioResult {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let standIn = try await openStandIn(group)
+        let doh = FakeAnsweringDoHProvider(group: group, ip: "127.0.0.1")
+        try await doh.start()
+        ScenarioCleanup.register { await doh.stop() }
+        return try await DNSEntryScenarios.run(
+            name: "dns-proxy-address-over-doh",
+            proxy: UpstreamProxy(name: "Corp", host: proxyName, port: standIn.port, priority: 0), dohPort: doh.port
+        ) { stage, check in
+            try await stage.report(.connected, live: ["utun6"])
+            let began = ContinuousClock.now
+            check("the request goes through the named proxy", try await request(stage) == 200)
+            check("without waiting for a lookup that waits for it", ContinuousClock.now - began < .seconds(3))
+            check("the proxy saw the request and no lookup", standIn.requestHeadCount == 1)
+        } verify: { events, check in
+            check("no lookup of the proxy's name failed", !events.contains { $0.event == "dns.proxy_host_lookup_failed" })
+        }
+    }
+
+    @RuntimeActor
+    private static func request(_ stage: DNSEntryScenarios.Stage) async throws -> Int? {
+        guard let port = stage.host.status().bindings.proxyPort else { return nil }
+        return try await ProxiedRequest.status(proxyPort: port)
+    }
+
+    @RuntimeActor
+    private static func openStandIn(_ group: EventLoopGroup) async throws -> FakeUpstreamProxy {
+        let standIn = FakeUpstreamProxy(
+            group: group, originHost: "127.0.0.1", originPort: 9, requireAuth: false,
+            plainHTTPResponse: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        )
+        try await standIn.start()
+        ScenarioCleanup.register { await standIn.stop() }
+        return standIn
+    }
+}
+
+/// One plain request for a made-up site through the host's proxy.
+enum ProxiedRequest {
+    /// The status of the reply, or nil when none came within fifteen seconds.
+    static func status(proxyPort: Int) async throws -> Int? {
+        let received = NIOLockedValueBox("")
+        let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(Collector(received: received)) }
+            .connect(host: "127.0.0.1", port: proxyPort).get()
+        defer { channel.close(promise: nil) }
+        try await channel.writeAndFlush(ByteBuffer(string:
+            "GET http://site.example.net/ HTTP/1.1\r\nHost: site.example.net\r\nConnection: close\r\n\r\n"
+        )).get()
+        for _ in 0..<1500 {
+            let words = received.withLockedValue { $0 }.split(separator: "\r\n", maxSplits: 1).first?.split(separator: " ") ?? []
+            if words.count > 1, received.withLockedValue({ $0.contains("\r\n") }) { return Int(words[1]) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+
+    private final class Collector: ChannelInboundHandler, Sendable {
+        typealias InboundIn = ByteBuffer
+        private let received: NIOLockedValueBox<String>
+
+        init(received: NIOLockedValueBox<String>) { self.received = received }
+
+        func channelRead(context _: ChannelHandlerContext, data: NIOAny) {
+            let text = String(buffer: unwrapInboundIn(data))
+            received.withLockedValue { $0 += text }
+        }
+    }
+}

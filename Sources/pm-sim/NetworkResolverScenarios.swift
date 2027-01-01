@@ -105,7 +105,7 @@ enum NetworkResolverScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: pushed,
                 managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: NoSystemNameRules(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,

@@ -30,7 +30,7 @@ final class PACFetchCeilingTests: XCTestCase {
 
     func testPACUnderTheCeilingIsFetched() async throws {
         let url = try writePAC(bytes: CurlPACFetcher.maxOutputBytes - 1_024)
-        let script = try await CurlPACFetcher.fetch(url)
+        let script = try await CurlPACFetcher.fetch(url, nil)
         XCTAssertTrue(script.hasPrefix("function FindProxyForURL"))
     }
 
@@ -40,7 +40,7 @@ final class PACFetchCeilingTests: XCTestCase {
     func testPACBeyondTheCeilingFailsTheFetch() async throws {
         let url = try writePAC(bytes: CurlPACFetcher.maxOutputBytes + 1_024)
         do {
-            _ = try await CurlPACFetcher.fetch(url)
+            _ = try await CurlPACFetcher.fetch(url, nil)
             XCTFail("a PAC past \(CurlPACFetcher.maxOutputBytes) bytes must fail the fetch")
         } catch let error as PACResolverError {
             // Wrapped, so the caller sees one error type on this path.

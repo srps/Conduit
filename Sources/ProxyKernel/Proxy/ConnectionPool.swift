@@ -417,6 +417,7 @@ package final class ConnectionPool: @unchecked Sendable {
     /// Tracks every connection this pool dials for VPN migration; shared by
     /// the whole runtime, so it outlives this pool (#156).
     private let sockets: OutboundSocketRegistry
+    private let proxyAddresses: ProxyAddressLookup?
     private var preferredProxyIndex = 0
     private var selectionCounter = 0
     private var lastSelectedUpstreamID: UUID?
@@ -434,6 +435,7 @@ package final class ConnectionPool: @unchecked Sendable {
         authHandshakeLimiter: AuthHandshakeLimiter = AuthHandshakeLimiter(),
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
         sockets: OutboundSocketRegistry = .standalone(),
+        proxyAddresses: ProxyAddressLookup? = nil,
         // Exposed only so failover tests can dial dead upstreams without
         // waiting out the production floor once per upstream.
         minimumConnectTimeout: TimeInterval = ConnectionPool.defaultMinimumConnectTimeout
@@ -446,6 +448,7 @@ package final class ConnectionPool: @unchecked Sendable {
         self.authHandshakeLimiter = authHandshakeLimiter
         self.eventSink = eventSink
         self.sockets = sockets
+        self.proxyAddresses = proxyAddresses
     }
 
     package func exchange(head: HTTPRequestHead, body: ByteBuffer?) -> EventLoopFuture<UpstreamExchangeResponse> {
@@ -1185,7 +1188,7 @@ package final class ConnectionPool: @unchecked Sendable {
         let keepalive = TCPKeepaliveConfig.default
         let pinned = loop.flatMap { loop in ClientBootstrap(validatingGroup: loop).map { (bootstrap: $0, loop: loop) } }
         let bootstrap = (pinned?.bootstrap ?? ClientBootstrap(group: group))
-            .resolver(AddressFamilyAwareResolver(group: pinned?.loop ?? group))
+            .resolver(AddressFamilyAwareResolver(group: pinned?.loop ?? group, proxyAddresses: proxyAddresses))
             .connectTimeout(connectTimeout ?? dataPathConnectTimeout)
             .channelOption(ChannelOptions.socketOption(.so_keepalive), value: 1)
             .channelOption(ChannelOptions.tcpNoDelay, value: 1)
@@ -1225,6 +1228,7 @@ package final class ConnectionPool: @unchecked Sendable {
                     upstreamChannel: channel,
                     proxy: proxy,
                     on: channel.eventLoop,
+                    proxyAddresses: self.proxyAddresses,
                     ipv4Reconnect: { address in
                         self.logger.log(.info, "Half-open upstream fallback: reconnecting to \(proxy.endpoint) via IPv4 \(address)", category: .proxy)
                         return makeBootstrap()
@@ -1239,6 +1243,7 @@ package final class ConnectionPool: @unchecked Sendable {
         upstreamChannel: Channel,
         proxy: UpstreamProxy,
         on eventLoop: EventLoop,
+        proxyAddresses: ProxyAddressLookup? = nil,
         ipv4Reconnect: @escaping @Sendable (SocketAddress) -> EventLoopFuture<Channel>
     ) -> EventLoopFuture<Channel> {
         HalfOpenChannelFallback.apply(
@@ -1246,6 +1251,7 @@ package final class ConnectionPool: @unchecked Sendable {
             host: proxy.host,
             port: proxy.port,
             on: eventLoop,
+            proxyAddresses: proxyAddresses,
             ipv4Reconnect: ipv4Reconnect
         )
     }

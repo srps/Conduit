@@ -80,6 +80,7 @@ struct AppHostSchedules {
     var environmentDriftInterval: Duration = .seconds(300)
     var reapplyRetrySchedule: ConfigReapplyRetry.Schedule = .standard
     var splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval
+    var dnsEntryGapNotice: Duration = .seconds(10)
 }
 
 /// `--port N`, `--no-system-proxy` and `--no-env`. They are saved, save-only, before the controls are enabled, so a later Start uses them
@@ -150,6 +151,7 @@ extension AppComposition {
                 pushedResolvers: PushedResolverMonitor(),
                 managedPreferences: SystemManagedPreferences(),
                 trustProbe: SystemTrustedNetworkProbe(),
+                systemNames: MachineNameRules(),
                 ciscoProfiles: SystemCiscoProfileDirectory(),
                 wake: WorkspaceSystemWakeObserver(),
                 homeDirectory: FileManager.default.homeDirectoryForCurrentUser,

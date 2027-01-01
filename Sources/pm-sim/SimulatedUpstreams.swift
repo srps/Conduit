@@ -8,6 +8,10 @@ import ProxyKernel
 /// The upstream probe the actual-host scenarios inject (decision 0033). It answers as a refused connection would, so a
 /// routing verdict needs no dial; the health loop still dials the scenario's `ClosingUpstream`.
 enum SimulatedUpstreams {
+    @Sendable static func reachable(_ upstreams: [UpstreamProxy]) async -> UpstreamProbeSummary {
+        UpstreamProbeSummary(results: upstreams.map { ProbeResult(proxy: $0, latencyMS: 1, reachable: true) })
+    }
+
     @Sendable static func unreachable(_ upstreams: [UpstreamProxy]) async -> UpstreamProbeSummary {
         UpstreamProbeSummary(results: upstreams.map { ProbeResult(proxy: $0, latencyMS: 0, reachable: false) })
     }

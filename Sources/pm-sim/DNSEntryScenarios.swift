@@ -10,7 +10,7 @@ import PlatformMac
 import ProxyKernel
 
 enum DNSEntryScenarios {
-    private static let corpIP = "198.51.100.10"
+    static let corpIP = "198.51.100.10"
     private static let publicIP = "203.0.113.7"
     private static let vpnAnswerIP = "198.51.100.20"
     private static let internalName = "host.corp.example"
@@ -649,6 +649,13 @@ enum DNSEntryScenarios {
             return condition()
         }
 
+        func configure(_ change: (inout ProxyConfig) -> Void) async throws {
+            var config = try ProxyConfigPersistence.load(in: environment, allowMissing: false)
+            change(&config)
+            try ProxyConfigPersistence.save(config, in: environment)
+            _ = await host.reloadConfiguration()
+        }
+
         func setManageSystemDNS(_ on: Bool) async throws {
             try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: on), in: environment)
             _ = await host.reloadConfiguration()
@@ -688,10 +695,14 @@ enum DNSEntryScenarios {
     }
 
     @RuntimeActor
-    private static func run(
+    static func run(
         name: String,
         prepare: (FakeMachine) -> Void = { _ in },
         relayRuns: Bool = true,
+        proxy: UpstreamProxy? = nil,
+        dohPort: Int? = nil,
+        serverAnswers: String = corpIP,
+        systemNames: any SystemNameRules = NoSystemNameRules(),
         _ body: @RuntimeActor (Stage, (String, Bool) -> Void) async throws -> Void,
         verify: ([RuntimeEvent], (String, Bool) -> Void) -> Void
     ) async throws -> ScenarioResult {
@@ -701,7 +712,7 @@ enum DNSEntryScenarios {
         var notes: [String] = []
 
         let group = MultiThreadedEventLoopGroup.singleton
-        let corp = CountingDNSServer(domain: "corp.example", ip: corpIP)
+        let corp = CountingDNSServer(domain: "corp.example", ip: serverAnswers)
         try await corp.start(group: group)
         ScenarioCleanup.register { await corp.stop() }
         let doh = FakeAnsweringDoHProvider(group: group, ip: publicIP)
@@ -727,11 +738,12 @@ enum DNSEntryScenarios {
         config.localPort = 0
         config.localPACEnabled = false
         config.pacRoutingEnabled = false
-        config.upstreams = [upstream.proxy]
+        config.upstreams = [proxy ?? upstream.proxy]
+        if proxy != nil { config.auth.mode = .none }
         config.dnsForwarderEnabled = true
         config.dnsForwarderPort = 0
         config.dnsEntries = []
-        config.dohProviders = ["http://127.0.0.1:\(doh.port)/dns-query"]
+        config.dohProviders = ["http://127.0.0.1:\(dohPort ?? doh.port)/dns-query"]
         try ProxyConfigPersistence.save(config, in: environment)
         try PlatformConfigPersistence.save(PlatformIntegrationConfig(manageSystemDNS: true), in: environment)
 
@@ -754,7 +766,7 @@ enum DNSEntryScenarios {
                 kerberosTicketRecovery: FakeKerberosTicketRecovery(),
                 gss: .injected { NoGSS() },
                 pacEvaluator: FakePacEvaluator(),
-                connectivityProbe: .injected(SimulatedUpstreams.unreachable),
+                connectivityProbe: .injected(proxy == nil ? SimulatedUpstreams.unreachable : SimulatedUpstreams.reachable),
                 portHolderProbe: FakeListenerPortHolderProbe(),
                 loopbackPortProbe: FakeLoopbackPortProbe().liveness(port:),
                 commandRunner: { try machine.run($0, $1) },
@@ -766,7 +778,7 @@ enum DNSEntryScenarios {
                 vpnStatusMonitor: { _, _ in vpn },
                 pushedResolvers: pushed,
                 managedPreferences: FakeManagedPreferences(),
-                trustProbe: FakeTrustedNetworkProbe(),
+                trustProbe: FakeTrustedNetworkProbe(), systemNames: systemNames,
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: FakeSystemWakeObserver(),
                 homeDirectory: home,

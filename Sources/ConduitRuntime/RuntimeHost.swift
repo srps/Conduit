@@ -242,6 +242,11 @@ package final class RuntimeHost {
         didSet { if dnsServing != oldValue { onControlStateChange?() } }
     }
     let dnsEntryCheckInterval: Duration
+    /// How long the entry may be missing before the user is told (decision 0085).
+    let dnsEntryGapNotice: Duration
+    var dnsEntryGapCheck: Task<Void, Never>?
+    /// The gap now open was told; only a published entry, or not wanting one, ends it.
+    var dnsEntryGapTold = false
     /// The one pending look at the entry, while DNS asks for something.
     var dnsEntryCheck: Task<Void, Never>?
     /// Whether this DNS run has yet to put back the DNS servers an older version replaced.
@@ -401,6 +406,7 @@ package final class RuntimeHost {
         networkPathSettle: NetworkPathSettle = .standard,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
         dnsEntryCheckInterval: Duration = .seconds(30),
+        dnsEntryGapNotice: Duration = .seconds(10),
         storeWait: Duration = .seconds(5)
     ) async throws -> RuntimeHost {
         let store = ConfigurationStore(
@@ -437,7 +443,8 @@ package final class RuntimeHost {
             splitDNSHelperCheckInterval: splitDNSHelperCheckInterval,
             networkPathSettle: networkPathSettle,
             dnsForwarderTuning: dnsForwarderTuning,
-            dnsEntryCheckInterval: dnsEntryCheckInterval
+            dnsEntryCheckInterval: dnsEntryCheckInterval,
+            dnsEntryGapNotice: dnsEntryGapNotice
         )
         host.emitConfigurationEvents(opened.events)
         return host
@@ -472,7 +479,8 @@ package final class RuntimeHost {
         splitDNSHelperCheckInterval: Duration = SplitDNSEntryFileRepair.helperCheckInterval,
         networkPathSettle: NetworkPathSettle = .standard,
         dnsForwarderTuning: DNSForwarderTuning = DNSForwarderTuning(),
-        dnsEntryCheckInterval: Duration = .seconds(30)
+        dnsEntryCheckInterval: Duration = .seconds(30),
+        dnsEntryGapNotice: Duration = .seconds(10)
     ) {
         self.incarnation = incarnation
         self.startedAt = startedAt
@@ -482,6 +490,7 @@ package final class RuntimeHost {
         self.environmentDriftInterval = environmentDriftInterval
         self.memoryCheckSchedule = memoryCheck
         self.dnsEntryCheckInterval = dnsEntryCheckInterval
+        self.dnsEntryGapNotice = dnsEntryGapNotice
         self.reapplyRetrySchedule = reapplyRetrySchedule
         self.networkPathObserver = effects.networkPath
         self.pushedResolverObserver = effects.pushedResolvers
@@ -596,7 +605,8 @@ package final class RuntimeHost {
             portHolderProbe: effects.portHolderProbe,
             connectivityProbe: effects.connectivityProbe.override,
             dnsForwarderTuning: dnsForwarderTuning,
-            trustProbe: effects.trustProbe
+            trustProbe: effects.trustProbe,
+            systemNames: effects.systemNames
         )
         self.orchestrator = orchestrator
 
@@ -690,7 +700,10 @@ package final class RuntimeHost {
             dnsEntryLastSeen.withLockedValue { $0 = present }
             dnsEntrySightings.deliver(using: deliveries) { await self?.dnsEntrySeen(dnsEntryLastSeen.withLockedValue { $0 }) }
         }
-        entryChange.withLockedValue { $0 = { [weak self] in self?.onControlStateChange?() } }
+        entryChange.withLockedValue { $0 = { [weak self] in
+            self?.watchDNSEntryGap()
+            self?.onControlStateChange?()
+        } }
         self.pushedResolverObserver.setOnEvent { [diagnosticsEventLog, logger] event, level in
             diagnosticsEventLog.append(event)
             logger.log(level, "Network DNS: \(event.event) \(event.detail ?? "")", category: .network)

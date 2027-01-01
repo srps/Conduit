@@ -98,6 +98,7 @@ final class InteractiveHostHarness {
         var dnsProbe = FakeDNSProbe()
         /// How often the host asks the helper for the DNS entry again; a test of the check itself names a short one before `makeHost()`.
         var dnsEntryCheckInterval: Duration = .seconds(30)
+        var dnsEntryGapNotice: Duration = .seconds(10)
         let vpn = FakeVPNStatusObserver()
         let pushedResolvers = FakePushedResolverObserver()
         let managedPreferences = FakeManagedPreferences()
@@ -187,6 +188,7 @@ final class InteractiveHostHarness {
                     pushedResolvers: pushedResolvers,
                     managedPreferences: managedPreferences,
                     trustProbe: trustProbe,
+                    systemNames: NoSystemNameRules(),
                     ciscoProfiles: ciscoProfiles,
                     wake: wake,
                     homeDirectory: directory.appendingPathComponent("home", isDirectory: true),
@@ -198,6 +200,7 @@ final class InteractiveHostHarness {
                 networkPathSettle: networkPathSettle,
                 dnsForwarderTuning: dnsForwarderTuning,
                 dnsEntryCheckInterval: dnsEntryCheckInterval,
+                dnsEntryGapNotice: dnsEntryGapNotice,
                 storeWait: storeWait
             )
             await built.awaitLaunchRecovery()

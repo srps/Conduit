@@ -298,7 +298,8 @@ final class AppState: ObservableObject {
             networkLocationLimits: schedules.networkLocationLimits,
             environmentDriftInterval: schedules.environmentDriftInterval,
             reapplyRetrySchedule: schedules.reapplyRetrySchedule,
-            splitDNSHelperCheckInterval: schedules.splitDNSHelperCheckInterval
+            splitDNSHelperCheckInterval: schedules.splitDNSHelperCheckInterval,
+            dnsEntryGapNotice: schedules.dnsEntryGapNotice
         )
         return Result {
             let profile = try RuntimeServiceProfile.inProcessApp()
@@ -1405,7 +1406,8 @@ final class AppState: ObservableObject {
         editor?.revisionsMayHaveMoved()
         payOwedNotices()
         let dnsError = snapshot.dnsRunState == .running ? snapshot.dnsError : nil
-        if let dnsError, lastDNSError == nil {
+        // A missing DNS entry is told by `dns.entry_missing`, once it has lasted.
+        if let dnsError, lastDNSError == nil, !dnsError.hasSuffix(RuntimeHost.networkAnswersNotice) {
             notificationManager.post(title: "DNS Forwarder Degraded", body: dnsError)
         }
         lastDNSError = dnsError
@@ -1425,6 +1427,10 @@ final class AppState: ObservableObject {
                 // nothing. The explanation grants nothing and names no module.
                 lastErrorMessage = Self.startInterrupted
                 notificationManager.post(title: "Start Interrupted", body: Self.startInterrupted)
+                continue
+            }
+            if event.event == "dns.entry_missing" {
+                notificationManager.post(title: "Conduit's DNS Is Not in Use", body: RuntimeHost.networkAnswersNotice)
                 continue
             }
             guard case .proxyRecovery(let recovery)? = event.typed else { continue }
@@ -2095,7 +2101,7 @@ final class AppState: ObservableObject {
 
     /// The CFNetwork PAC evaluator with the app's plaintext fetch fallback. `package` so `PACEvaluatorSettingsTests` pins the wiring.
     package nonisolated static func makePACEvaluator(
-        insecureFetcher: @Sendable @escaping (URL) async throws -> String
+        insecureFetcher: @Sendable @escaping (URL, ProxyAddressLookup?) async throws -> String
     ) -> any PacEvaluator {
         CFPACEvaluator(insecureFetcher: insecureFetcher)
     }

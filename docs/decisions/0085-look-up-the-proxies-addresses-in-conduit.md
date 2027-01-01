@@ -1,9 +1,9 @@
 # 0085: Conduit looks up its proxies' addresses itself
 
 - Date: 2026-12-31
-- Decision: proposed
-- Implementation: planned
-- Validation: none
+- Decision: accepted (owner, 2027-01-01, #596)
+- Implementation: implemented
+- Validation: pending
 - Supersedes: none
 - Superseded by: none
 
@@ -88,9 +88,29 @@ The design is disproved if a sign-in reaches an address that an untrusted networ
 
 ## Implementation evidence
 
-None yet.
+- The lookup: [`ProxyAddressLookup.swift`](../../Sources/ProxyKernel/Network/ProxyAddressLookup.swift) decides who answers, shares lookups and keeps answers. [`LocalDNSForwarder.swift`](../../Sources/ProxyKernel/Network/LocalDNSForwarder.swift) answers it inside the process, with DNS over HTTPS direct. The connection pool, its IPv4 fallback and the health checks use it.
+- The Mac's rules: [`MachineNameRules.swift`](../../Sources/PlatformMac/MachineNameRules.swift) reads `/etc/hosts`, `/etc/resolver` and the network services' DNS settings for each lookup. On one Mac with nine rules that took 0.2 ms.
+- The PAC file: [`CurlPACFetcher.swift`](../../Sources/PlatformMac/CurlPACFetcher.swift) connects to the address it is given.
+- The switch and the notification: [`RuntimeHostDNSEntry.swift`](../../Sources/ConduitRuntime/RuntimeHostDNSEntry.swift).
 
-Does not prove: everything above. The exposure was found by reading the code and has not been reproduced. The wait after a VPN connects was seen on a real Mac.
+| Invariant | Unit tests | `pm-sim` |
+| --- | --- | --- |
+| No address from macOS | `ProxyAddressLookupTests.testWhileOffAProxysNameIsAskedOfMacOSAndWhileOnItNeverIs`, `testWithTheForwarderStoppedALookupFailsAndDoesNotAskMacOS`, `PinnedPACFetchTests` | |
+| No sign-in to an address an untrusted network gave | `testAnUntrustedNetworksServerIsNeverAskedAndATrustedOneIs`, `testARuleOnAnUntrustedNetworkIsSkippedAndFollowedOnceTheNetworkIsTrusted` | `dns-proxy-address-hostile-network` |
+| The same address as before | `testTheLongestRuleWinsAndConduitsOwnComesFirstForOneDomain`, `testARuleBehindATunnelIsAskedThroughThatTunnelOnly`, `MachineNameRulesTests` | |
+| No lookup through its own proxy | `testDNSOverHTTPSGoesDirectAndNeverThroughTheLocalProxy` | `dns-proxy-address-over-doh` |
+| No wait after a VPN connects | `testANameThatDoesNotExistIsAskedAgainEachTime` | `dns-name-missed-before-vpn-servers` |
+| One notification | `RuntimeHostDNSEntryTests.testAMissingEntryIsToldOnceUntilItWasBack`, `testAStopDuringAGapTellsNothing`, `AppStateHarnessTests.testAMissingDNSEntryPostsOneNotificationOnceItHasLasted` | |
+
+The code settles five points that the decision leaves open:
+
+- With `dns.followVPNResolvers` off, a rule in the VPN's own DNS settings is still followed for a proxy's name, through the VPN's tunnel, as macOS did before. Otherwise the third invariant would not hold.
+- A redirect from an `http` PAC address is followed at most 10 times, and each host name on the way is looked up the same way.
+- A full-tunnel VPN whose own DNS stays first is not a missing entry, so it gives no notification.
+- While Conduit's DNS restarts, a lookup waits for it for at most 2 s.
+- The PAC preview in Settings still asks macOS. Its script routes nothing.
+
+Does not prove: anything about an installed build or a real VPN. The `pm-sim` network, tunnel and proxy are stand-ins on one Mac. The exposure was found by reading the code and has not been reproduced on a real network. The wait after a VPN connects was seen on a real Mac, before this change. The owner's checks above are open.
 
 ## Open questions
 

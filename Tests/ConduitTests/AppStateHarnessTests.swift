@@ -147,6 +147,7 @@ final class AppStateHarness {
                 pushedResolvers: FakePushedResolverObserver(),
                 managedPreferences: managedPreferences,
                 trustProbe: FakeTrustedNetworkProbe(),
+                systemNames: NoSystemNameRules(),
                 ciscoProfiles: FakeCiscoProfileDirectory(),
                 wake: wake,
                 homeDirectory: homeDirectory,
@@ -1832,7 +1833,7 @@ final class AppStateHarnessTests: XCTestCase {
         state.toggleDNS()
         await harness.settle("DNS runs") { state.runtime.dnsRunState == .running }
         await harness.settle("DNS says system DNS was not applied") {
-            state.runtime.dnsError == "System DNS not applied: the helper refuses this build. Reinstall it in Settings."
+            state.runtime.dnsError == "System DNS not applied: the helper refuses this build. Reinstall it in Settings. The Mac uses the network's DNS. Conduit still checks its proxies' addresses itself."
         }
         XCTAssertEqual(harness.machine.privilege.dnsEntryRequests.count, 1, "the first refusal is held; nothing after it asks the helper")
         XCTAssertEqual(harness.machine.privilege.commands.count, 0)
@@ -1849,6 +1850,21 @@ final class AppStateHarnessTests: XCTestCase {
         }
         await harness.settle("the entry comes without a restart") { self.harness.machine.dnsEntryStore.ownKey != nil }
         await harness.settle("the DNS error cleared") { state.runtime.dnsError == nil }
+    }
+
+    /// A missing DNS entry posts one notification once it has lasted, and the menu's error does not post a second (decision 0085 item 8).
+    func testAMissingDNSEntryPostsOneNotificationOnceItHasLasted() async throws {
+        let harness = try makeHarness(platform: PlatformIntegrationConfig(manageSystemDNS: true))
+        harness.hostSchedules.dnsEntryGapNotice = .milliseconds(500)
+        harness.machine.privilege.failsDNSEntry = true
+        let state = await harness.ready()
+        state.toggleDNS()
+        await harness.settle("the menu shows it") { state.runtime.dnsError?.hasSuffix(RuntimeHost.networkAnswersNotice) == true }
+        XCTAssertEqual(harness.notifications.posted, [], "not before it has lasted")
+        await harness.settle("the notification") { !harness.notifications.posted.isEmpty }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(harness.notifications.posted.map(\.title), ["Conduit's DNS Is Not in Use"])
+        XCTAssertEqual(harness.notifications.posted.first?.body, RuntimeHost.networkAnswersNotice)
     }
 
     // MARK: Import, banners and Apply (L3)
