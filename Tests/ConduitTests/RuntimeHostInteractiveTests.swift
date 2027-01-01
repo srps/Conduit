@@ -108,7 +108,7 @@ final class InteractiveHostHarness {
         /// How the host waits for a path burst to settle; a test that settles paths names an instant one before `makeHost()`.
         var networkPathSettle = NetworkPathSettle.standard
         /// How long a saved Start waits for the store's slot; a test that holds the slot names a short one before `makeHost()`.
-        var startStoreWait: Duration = .seconds(5)
+        var storeWait: Duration = .seconds(5)
         /// Where the forwarder reaches its split-DNS servers; a split-DNS test points them at loopback sockets before `makeHost()`.
         var dnsForwarderTuning = DNSForwarderTuning()
         /// The PAC evaluator the orchestrator fetches through; a test that holds a Start before its bind names a `HeldPACFetch`.
@@ -198,7 +198,7 @@ final class InteractiveHostHarness {
                 networkPathSettle: networkPathSettle,
                 dnsForwarderTuning: dnsForwarderTuning,
                 dnsEntryCheckInterval: dnsEntryCheckInterval,
-                startStoreWait: startStoreWait
+                storeWait: storeWait
             )
             await built.awaitLaunchRecovery()
             host = built
@@ -1296,7 +1296,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
     }
 
     /// A session DNS Stop whose disable save finds the store's one slot taken writes nothing, reports the typed Stop hold, keeps its
-    /// fence and stays owed; nothing retries it, and the next save once the slot is free verifies it. Through the actual workflow and store.
+    /// fence and stays owed once it may wait no longer, and the next save once the slot is free verifies it. Through the actual workflow and store.
     @RuntimeActor func testABusyStoreHoldsTheOwedDisableWithItsTypedStopCauseAndKeepsTheFence() async throws {
         let harness = try makeHarness(platform: proxyAndDNS, dnsForwarderEnabled: true)
         self.harness = harness
@@ -1327,6 +1327,40 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         XCTAssertEqual(later.save, .saved, "the obligation was kept owed for the next attempt")
         XCTAssertEqual(harness.savedDNSEnabled, false)
         XCTAssertTrue(workflow.dnsIntent.fenced)
+    }
+
+    /// A Stop of DNS lasts until a Start (decision 0081), also when another operation has the store's slot as its save comes: the save waits.
+    @RuntimeActor func testADNSStopSavesOnceTheStoreIsFree() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        files.arm()
+        let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+        try await parked(files)
+        workflow.admitStop([.dns], reason: .session)
+        let save = try await waiting { await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop) }
+        files.release()
+        _ = await reload.value
+        let outcome = await save.value
+        XCTAssertEqual(outcome.save, .saved, "nothing else writes this Stop's value, so DNS would be back at the next launch (0081): \(outcome.events)")
+        XCTAssertEqual(harness?.savedDNSEnabled, false)
+    }
+
+    /// The wait of an older DNS Stop's save ends at once when a newer Stop takes over what it owes.
+    @RuntimeActor func testANewerDNSStopEndsTheWaitOfTheOlderOnesSave() async throws {
+        let (files, workflow) = try await waitingWorkflow(limit: .seconds(30))
+        files.arm()
+        let reload = Task { await workflow.reload(capturedAt: workflow.generation) }
+        try await parked(files)
+        workflow.admitStop([.dns], reason: .session)
+        let older = try await waiting { await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop) }
+        workflow.admitStop([.dns], reason: .session)
+        let outcome = await older.value
+        XCTAssertEqual(outcome.save, .owed)
+        XCTAssertTrue(outcome.events.isEmpty)
+        XCTAssertTrue(files.isParked, "it answered while the slot was held")
+        files.release()
+        _ = await reload.value
+        let newer = await workflow.saveOwedDNSStop(for: workflow.pendingDNSStop)
+        XCTAssertEqual(newer.save, .saved)
     }
 
     /// Decision 0065: a DNS Start pressed while a DNS Stop's own save holds the store's slot waits for it, then prepares and saves the enable.
@@ -1396,7 +1430,7 @@ final class RuntimeHostInteractiveTests: XCTestCase {
         let files = ParkedReadStateFiles()
         let store = ConfigurationStore(session: harness.session, access: files, work: PlatformWork(label: "test.start-waits"))
         let workflow = RuntimeConfigurationWorkflow(
-            store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true, startStoreWait: limit
+            store: store, incarnation: ControlHostIncarnation(rawValue: UUID()), startupAllowsMissing: true, storeWait: limit
         )
         _ = try await workflow.open()
         return (files, workflow)

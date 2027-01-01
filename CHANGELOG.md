@@ -104,6 +104,8 @@ Forward-looking plans live in [`ROADMAP.md`](./ROADMAP.md).
   daemon tries that part again every 30 seconds.
 - DNS turned off in the settings file while Conduit starts stays off. Before,
   the start could write it on again.
+- DNS that you stop while Conduit starts stays off after a restart too.
+  Before, the stop could fail to save.
 - After a failed start, the menu and `pmctl status` go on showing the reason.
   Before, it was replaced by "Stopped" at once.
 - `pmctl set-profile` is removed. It never worked.
