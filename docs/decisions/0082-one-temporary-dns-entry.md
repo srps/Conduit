@@ -92,6 +92,7 @@ Costs and risks:
 - When the entry is gone while Conduit runs, the network's servers answer every name, a proxy's name included. That is so for as long as the helper is down or Conduit hangs, and it is how a Mac works with **Manage system DNS** off.
 - A hung helper with its entry published still blocks every lookup ([#335](https://github.com/srps/Conduit/issues/335)), as today.
 - Conduit relies on one mechanism for all DNS, where the write is a second one today.
+- macOS drops an answer it keeps when the server for that name changes. The entry never changes, so an answer from before a VPN connects or disconnects is used until its time is up. Found after the merge ([#599](https://github.com/srps/Conduit/pull/599)).
 
 For the code: the DNS half of the settings journal, its restore at launch, on Stop and per location, and the uninstall check remain only for item 9, and go with it.
 
@@ -137,7 +138,9 @@ The design is disproved if macOS asks another resolver first on a supported netw
 
 The scenarios are in [`DNSEntryScenarios.swift`](../../Sources/pm-sim/DNSEntryScenarios.swift) and [`DNSEntryWithoutVPNScenarios.swift`](../../Sources/pm-sim/DNSEntryWithoutVPNScenarios.swift).
 
-Does not prove: anything about an installed build. The unit tests and `pm-sim` use a stand-in for macOS's store and settings. The test on a real Mac used a stand-in server, one Mac and one network. The owner's checks above are open.
+A kept answer, found on a real VPN after the merge ([#599](https://github.com/srps/Conduit/pull/599)): a proxy's name asked 22 ms before the VPN's servers were in use stayed "no such name" in macOS, and Conduit stayed in direct mode until the owner cleared macOS's cache by hand. The forwarder now cuts the time of a public "no such name" to 5 s (`DNSForwarderHealthTests.testAPublicNXDOMAINHasAShortTTL`, `pm-sim dns-name-missed-before-vpn-servers`). macOS has its own minimum: Apple's published mDNSResponder source takes at least 60 s for a negative answer and adds a margin, 77 s in all, and a Mac on 27.3.1 kept one that said 30 s for between 70 and 80 s. Every other answer from before a connect or a disconnect still keeps its own time. Clearing macOS's cache needs root.
+
+Does not prove: anything else about an installed build. The unit tests and `pm-sim` use a stand-in for macOS's store and settings. The test on a real Mac used a stand-in server, one Mac and one network. The owner's checks above are open.
 
 ## Open questions
 
