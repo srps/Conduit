@@ -307,6 +307,17 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(corp.queryCount("proxy.corp.example"), 0)
     }
 
+    /// With `dns.followVPNResolvers` off the table holds nothing of the VPN's, and its rule and search domain still find the proxy.
+    func testAVPNsSearchDomainsHoldWhileItsServersAreNotFollowed() async throws {
+        let corp = try await dns("corp.example", Self.proxyIP)
+        system.set(paths: ["127.0.0.1": .tunnel(interface: "lo0")])
+        system.set(rules: [rule("corp.example", corp.port)])
+        system.set(tunnelSearchDomains: ["corp.example"])
+        let lookup = try await start(doh: try await dohProvider(silent: true))
+        let found = try await lookup.addresses(of: "proxy", family: AF_INET)
+        XCTAssertEqual(found, [Self.proxyIP])
+    }
+
     /// A name without an address of either family is not the proxy's; one with an address of the other family is.
     func testASearchGoesOnPastANameWithoutAnAddressForBothFamilies() async throws {
         let port = try await scriptedServer(["proxy.b.example": ["2001:db8::9"], "proxy.a.example": []])

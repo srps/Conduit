@@ -514,16 +514,17 @@ package final class LocalDNSForwarder: @unchecked Sendable {
         return networkResolverProvider?().match != nil
     }
 
-    /// The domains a name without dots is looked up under. While a tunnel's servers are in use, its search domains (`tunnel`) and then
-    /// the domains it claims; else a trusted network's.
+    /// The domains a name without dots is looked up under: a tunnel's search domains (`tunnel`), which hold also while Conduit does not
+    /// follow the VPN's servers, then the domains it claims while its servers are in use, else a trusted network's.
     func proxySearchDomains(tunnel: [String]) async -> [String] {
         let table = proxyLookupContext.table
+        var others: [String] = []
         if table.usesPushedServers {
-            let claimed = table.rules.filter { $0.origins.contains { $0 != .manual } }.map(\.domain)
-            return tunnel + claimed.filter { !tunnel.contains($0) }
+            others = table.rules.filter { $0.origins.contains { $0 != .manual } }.map(\.domain)
+        } else if await isOnTrustedNetwork() {
+            others = networkResolverProvider?().network.domains ?? []
         }
-        guard await isOnTrustedNetwork() else { return [] }
-        return networkResolverProvider?().network.domains ?? []
+        return tunnel + others.filter { !tunnel.contains($0) }
     }
 
     /// Where the helper's relay listens for the DNS entry, on 127.0.0.1 (decision 0082).
