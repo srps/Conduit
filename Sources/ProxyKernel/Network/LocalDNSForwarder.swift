@@ -532,8 +532,8 @@ package final class LocalDNSForwarder: @unchecked Sendable {
 
     /// Whether a rule that names this server sends its names back to Conduit: to the forwarder, or to the helper's relay.
     func isOwnEndpoint(_ address: String, port: Int) -> Bool {
-        guard DNSEntryValidation.isLoopback(address) else { return false }
-        return port == boundPort.withLockedValue { $0 } || (address == "127.0.0.1" && port == Self.relayPort)
+        // Another tool may listen on the same port of another loopback address.
+        address == ProxyConfig.dnsForwarderHost && (port == boundPort.withLockedValue { $0 } || port == Self.relayPort)
     }
 
     /// Number of cached DNS response entries. Test-only accessor — production

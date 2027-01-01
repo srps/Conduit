@@ -120,7 +120,7 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
         }
         let normalized = TrustedNetwork.normalizedDomain(domain)
         let resolved = servers.map { SystemNameRule.Server(address: $0.address, port: $0.port ?? port) }
-            .filter { !(DNSEntryValidation.isLoopback($0.address) && $0.port == TunnelResolverManager.resolverPort) }
+            .filter { !($0.address == ProxyConfig.dnsForwarderHost && $0.port == TunnelResolverManager.resolverPort) }
         guard DomainNameSyntax.isValid(normalized), !resolved.isEmpty else { return nil }
         return (SystemNameRule(domain: normalized, servers: resolved), order)
     }

@@ -200,7 +200,9 @@ extension RuntimeHost {
 
     /// Tells of a gap once it has lasted `dnsEntryGapNotice`, and not again until the entry was back (decision 0085 item 8).
     func watchDNSEntryGap() {
-        if dnsServing != .entry || dnsEntry.state.isPublished { dnsEntryGapTold = false }
+        // The helper can put the entry back by itself, so the store counts as well as its last answer.
+        let isBack = dnsEntry.state.isPublished || (dnsEntryLastSeen.withLockedValue { $0 } && !networkAnswersForTheMac)
+        if dnsServing != .entry || isBack { dnsEntryGapTold = false }
         guard networkAnswersForTheMac, quit == nil else { return endDNSEntryGapCheck() }
         guard !dnsEntryGapTold, dnsEntryGapCheck == nil else { return }
         dnsEntryGapCheck = Task { [weak self, dnsEntryGapNotice] in

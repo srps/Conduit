@@ -18,8 +18,8 @@ package enum CurlPACFetcher {
     /// Room for the marker and the redirect's URL beside a document of `maxOutputBytes`.
     private static let redirectBytes = 8 * 1024
     private static let timeLimit: Duration = .seconds(15)
-    /// How long a found IPv4 address waits for an IPv6 one. A name without one can keep that lookup waiting for DNS over HTTPS.
-    private static let ipv6Grace: TimeAmount = .milliseconds(250)
+    /// How long a found address waits for one of the other family, whose lookup can wait for DNS over HTTPS when the name has none.
+    private static let otherFamilyGrace: TimeAmount = .milliseconds(250)
 
     /// Fetches through curl, never through Conduit's own proxy. While `proxyAddresses` is active, each plaintext host is reached at
     /// the address it gives, a redirect's included, and a host without one ends the fetch (decision 0085).
@@ -61,19 +61,25 @@ package enum CurlPACFetcher {
         if IPAddressSyntax.isLiteral(host) { return [] }
         let budget = min(.nanoseconds(Int64(limit / .nanoseconds(1))), ProxyAddressLookup.budget)
         let v6 = Task { try await proxyAddresses.addresses(of: host, family: AF_INET6, within: budget) }
-        let first = await result { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
-        let found = (try? first.get()) ?? []
-        let second = found.isEmpty ? await v6.result : await ProxyAddressLookup.result(of: v6, by: .now() + ipv6Grace)
-        let addresses = found + ((try? second?.get()) ?? []).map { "[\($0)]" }
+        let v4 = Task { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
+        let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+        for family in [v4, v6] {
+            Task { answer.yield((try? await family.value)?.isEmpty == false) }
+        }
+        var ended = 0
+        for await found in answers {
+            ended += 1
+            if found || ended == 2 { break }
+        }
+        let graceEnds = NIODeadline.now() + otherFamilyGrace
+        let first = await ProxyAddressLookup.result(of: v4, by: graceEnds)
+        let second = await ProxyAddressLookup.result(of: v6, by: graceEnds)
+        let addresses = ((try? first?.get()) ?? []) + ((try? second?.get()) ?? []).map { "[\($0)]" }
         guard !addresses.isEmpty else {
-            let reason: String = if case .failure(let error) = first { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
+            let reason: String = if case .failure(let error)? = first { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
             throw PACResolverError.fetchFailed("No trusted DNS server gave the PAC server's address (\(reason)).")
         }
         return ["--resolve", "\(host):\(url.port ?? 80):\(addresses.joined(separator: ","))"]
-    }
-
-    private static func result(_ body: () async throws -> [String]) async -> Result<[String], any Error> {
-        do { return .success(try await body()) } catch { return .failure(error) }
     }
 
     private static func run(_ options: [String], _ url: URL, atMost limit: Int) async throws -> String {

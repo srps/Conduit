@@ -135,6 +135,24 @@ final class ProxyAddressLookupTests: XCTestCase {
         XCTAssertEqual(details("dns.proxy_host_rule_skipped"), [])
     }
 
+    /// Another tool can listen where Conduit does, on another loopback address.
+    func testAnotherToolsServerOnConduitsPortIsNotTakenForConduit() async throws {
+        let lookup = try await start(doh: try await dohProvider())
+        let forwarder = try XCTUnwrap(forwarder), port = try XCTUnwrap(forwarder.listeningPort)
+        XCTAssertTrue(forwarder.isOwnEndpoint("127.0.0.1", port: port))
+        XCTAssertTrue(forwarder.isOwnEndpoint("127.0.0.1", port: 53))
+        XCTAssertFalse(forwarder.isOwnEndpoint("::1", port: port))
+        XCTAssertFalse(forwarder.isOwnEndpoint("127.0.0.2", port: port))
+        let other = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(ScriptedDNS(names: [Self.proxy: [Self.ruleIP]], truncated: false, delay: .zero)) }
+            .bind(host: "::1", port: port).get()
+        stops.append { await other.closeForTest() }
+        system.set(paths: ["::1": .thisMac])
+        system.set(rules: [SystemNameRule(domain: "corp.example", servers: [.init(address: "::1", port: port)])])
+        let found = try await lookup.addresses(of: Self.proxy, family: AF_INET)
+        XCTAssertEqual(found, [Self.ruleIP])
+    }
+
     // MARK: - The forwarder
 
     func testAnUntrustedNetworksServerIsNeverAskedAndATrustedOneIs() async throws {

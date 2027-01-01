@@ -68,6 +68,25 @@ final class PinnedPACFetchTests: XCTestCase {
         XCTAssertGreaterThan(doh.requestCount(), 0, "the IPv6 lookup did wait for DNS over HTTPS")
     }
 
+    /// The other way round: the name has only an IPv6 address, and its IPv4 lookup gets no answer.
+    func testAnIPv4LookupThatGetsNoAnswerDoesNotHoldUpTheFetch() async throws {
+        let dns = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { $0.pipeline.addHandler(IPv6OnlyDNS()) }
+            .bind(host: "127.0.0.1", port: 0).get()
+        let doh = try await AnsweringDoHProvider.start(group: MultiThreadedEventLoopGroup.singleton, ip: "127.0.0.1", silent: true)
+        addTeardownBlock {
+            await dns.closeForTest()
+            await doh.channel.closeForTest()
+        }
+        let (lookup, port) = try await start(
+            host: "::1", vpnServerPort: try XCTUnwrap(dns.localAddress?.port), dohPort: doh.port, dohTimeout: 6
+        )
+        let began = ContinuousClock.now
+        let script = try await CurlPACFetcher.fetch(try url("http://pac.corp.example:\(port)/proxy.pac"), lookup)
+        XCTAssertEqual(script, Self.script)
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(2))
+    }
+
     func testTheSizeLimitIsTheDocumentsOwn() async throws {
         let largest = String(repeating: "x", count: CurlPACFetcher.maxOutputBytes)
         let (lookup, port) = try await start(script: largest)
@@ -114,6 +133,23 @@ final class PinnedPACFetchTests: XCTestCase {
         let lookup = ProxyAddressLookup(system: system, logger: RecordingLogSink(minLevel: .debug))
         lookup.use(forwarder)
         return (lookup, try XCTUnwrap(server.localAddress?.port))
+    }
+
+    /// Gives `::1` for every AAAA question and answers no other.
+    private final class IPv6OnlyDNS: ChannelInboundHandler, Sendable {
+        typealias InboundIn = AddressedEnvelope<ByteBuffer>
+        typealias OutboundOut = AddressedEnvelope<ByteBuffer>
+
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            let envelope = unwrapInboundIn(data)
+            var reply = Array(envelope.data.readableBytesView)
+            guard reply[reply.count - 3] == 28 else { return }
+            reply[2] = 0x81
+            reply[3] = 0x80
+            reply[7] = 1
+            reply += [0xC0, 12, 0, 28, 0, 1, 0, 0, 0, 30, 0, 16] + [UInt8](repeating: 0, count: 15) + [1]
+            context.writeAndFlush(wrapOutboundOut(.init(remoteAddress: envelope.remoteAddress, data: ByteBuffer(bytes: reply))), promise: nil)
+        }
     }
 
     private final class PACServer: ChannelInboundHandler, @unchecked Sendable {

@@ -109,7 +109,7 @@ The code settles eight points that the decision leaves open:
 - A full-tunnel VPN whose own DNS stays first is not a missing entry, so it gives no notification.
 - While Conduit's DNS restarts, a lookup waits for it for at most 2 s.
 - A lookup takes at most 10 s in all, and fetching the PAC file at most 15 s.
-- The PAC file is fetched as soon as its host's IPv4 address is known. An IPv6 address that takes more than 250 ms longer is not used for that fetch.
+- The PAC file is fetched as soon as its host has an address of either family. One of the other family that takes more than 250 ms longer is not used for that fetch.
 - A DNS answer cut off before its first address counts as no answer. Conduit does not ask again over TCP.
 - The PAC preview in Settings still asks macOS. Its script routes nothing.
 
