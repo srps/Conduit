@@ -53,7 +53,7 @@ enum ProxyAddressScenarios {
             }
             let through = try await stage.until { stage.events.contains { $0.event == "dns.trusted_network_changed" } }
             check("the network becomes trusted", through)
-            check("then the same answer is used", try await request(stage) == 200 && standIn.requestHeadCount == 1)
+            check("then the same answer is used", try await request(stage) == 200 && standIn.requests.contains { $0.contains(ProxiedRequest.host) })
         } verify: { events, check in
             let failed = events.filter { $0.event == "dns.proxy_host_lookup_failed" }.compactMap(\.detail)
             check("the failed lookup is reported with its reason", failed.first == "name=\(proxyName) reason=unknown_name suppressed=0")
@@ -69,7 +69,7 @@ enum ProxyAddressScenarios {
     static func overDoH() async throws -> ScenarioResult {
         let group = MultiThreadedEventLoopGroup.singleton
         let standIn = try await openStandIn(group)
-        let doh = FakeAnsweringDoHProvider(group: group, ip: "127.0.0.1")
+        let doh = FakeAnsweringDoHProvider(group: group, ip: "127.0.0.1", delay: .milliseconds(500))
         try await doh.start()
         ScenarioCleanup.register { await doh.stop() }
         return try await DNSEntryScenarios.run(
@@ -78,9 +78,18 @@ enum ProxyAddressScenarios {
         ) { stage, check in
             try await stage.report(.connected, live: ["utun6"])
             let began = ContinuousClock.now
-            check("the request goes through the named proxy", try await request(stage) == 200)
+            let status = Task { try await request(stage) }
+            // The provider answers after 500 ms, so a lookup sent through Conduit's own proxy would still be there to see.
+            let asked = try await stage.until { doh.requests(naming: "proxy") > 0 }
+            check("the provider is asked for the proxy's name", asked)
+            try await Task.sleep(for: .milliseconds(250))
+            let open = stage.host.snapshot()?.metrics.openConnections.rawValue
+            check("only the request itself is in Conduit's proxy, no lookup", open == 1)
+            check("the request goes through the named proxy", try await status.value == 200)
             check("without waiting for a lookup that waits for it", ContinuousClock.now - began < .seconds(3))
-            check("the proxy saw the request and no lookup", standIn.requestHeadCount == 1)
+            // Conduit's own connectivity check can reach the proxy beside the request.
+            check("the proxy saw the request", standIn.requests.contains { $0.contains(ProxiedRequest.host) })
+            check("and no lookup reached it", !standIn.requests.contains { $0.contains("dns-query") })
         } verify: { events, check in
             check("no lookup of the proxy's name failed", !events.contains { $0.event == "dns.proxy_host_lookup_failed" })
         }
@@ -106,6 +115,8 @@ enum ProxyAddressScenarios {
 
 /// One plain request for a made-up site through the host's proxy.
 enum ProxiedRequest {
+    static let host = "site.example.net"
+
     /// The status of the reply, or nil when none came within fifteen seconds.
     static func status(proxyPort: Int) async throws -> Int? {
         let received = NIOLockedValueBox("")
@@ -114,7 +125,7 @@ enum ProxiedRequest {
             .connect(host: "127.0.0.1", port: proxyPort).get()
         defer { channel.close(promise: nil) }
         try await channel.writeAndFlush(ByteBuffer(string:
-            "GET http://site.example.net/ HTTP/1.1\r\nHost: site.example.net\r\nConnection: close\r\n\r\n"
+            "GET http://\(host)/ HTTP/1.1\r\nHost: \(host)\r\nConnection: close\r\n\r\n"
         )).get()
         for _ in 0..<1500 {
             let words = received.withLockedValue { $0 }.split(separator: "\r\n", maxSplits: 1).first?.split(separator: " ") ?? []
