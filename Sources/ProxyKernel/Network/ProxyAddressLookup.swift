@@ -30,7 +30,7 @@ package final class ProxyAddressLookup: Sendable {
     /// Names kept and lookups in flight, each. A kept answer past it replaces the oldest; a new lookup past it fails.
     static let capacity = 64
     static let longestKept: TimeInterval = 60
-    /// The longest a lookup takes, rules that change during it included.
+    /// The longest a lookup takes, and the longest a caller waits, rules that change meanwhile included.
     package static let budget: TimeAmount = .seconds(10)
     private static let attemptsAcrossChanges = 3
     private static let ruleServerTimeout: TimeAmount = .milliseconds(2000)
@@ -67,6 +67,7 @@ package final class ProxyAddressLookup: Sendable {
     private let logger: any LogSink
     private let eventSink: (@Sendable (RuntimeEvent) -> Void)?
     private let now: @Sendable () -> Date
+    private let limit: TimeAmount
     private let state = NIOLockedValueBox(State())
     private let failureGate = RuntimeEventRepeatGate()
     private let skippedRuleGate = RuntimeEventRepeatGate()
@@ -75,12 +76,14 @@ package final class ProxyAddressLookup: Sendable {
         system: any SystemNameRules,
         logger: any LogSink,
         eventSink: (@Sendable (RuntimeEvent) -> Void)? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        limit: TimeAmount = ProxyAddressLookup.budget
     ) {
         self.system = system
         self.logger = logger
         self.eventSink = eventSink
         self.now = now
+        self.limit = limit
     }
 
     package var isActive: Bool { state.withLockedValue { $0.forwarder != nil } }
@@ -95,7 +98,8 @@ package final class ProxyAddressLookup: Sendable {
         }
     }
 
-    /// `host`'s addresses of `family`, as IP literals; empty when the name exists without one.
+    /// `host`'s addresses of `family`, as IP literals; empty when the name exists without one. `budget` bounds this caller's wait and
+    /// not the lookup, which others may share.
     package func addresses(of host: String, family: Int32, within budget: TimeAmount = ProxyAddressLookup.budget) async throws -> [String] {
         let key = Key(name: ProxyHostNames.normalize(host), family: family)
         do {
@@ -126,7 +130,7 @@ package final class ProxyAddressLookup: Sendable {
                 let generation = state.generation
                 let task = Task { [self] in
                     defer { finish(key, generation: generation) }
-                    let answer = try await lookUp(key, forwarder, deadline: deadline)
+                    let answer = try await lookUp(key, forwarder, deadline: .now() + limit)
                     keep(answer, for: key, generation: generation)
                     return answer.addresses
                 }
@@ -134,12 +138,37 @@ package final class ProxyAddressLookup: Sendable {
                 return (task, generation)
             }
             guard let started else { continue }
-            let result = await started.task.result
+            guard let result = await Self.result(of: started.task, by: deadline) else {
+                throw isActive ? Failure.noAnswer : Failure.forwarderStopped
+            }
             // The answer came by rules that no longer hold: ask by the new ones.
             guard currentContext(forwarder) == context, state.withLockedValue({ $0.generation }) == started.generation else { continue }
             return try result.get()
         }
         throw isActive ? Failure.rulesChanging : Failure.forwarderStopped
+    }
+
+    /// Nil when `deadline` comes first; the task then goes on for its other callers.
+    private static func result(
+        of task: Task<[String], any Error>, by deadline: NIODeadline
+    ) async -> Result<[String], any Error>? {
+        await withCheckedContinuation { continuation in
+            let waiting = NIOLockedValueBox<CheckedContinuation<Result<[String], any Error>?, Never>?>(continuation)
+            let resume: @Sendable (Result<[String], any Error>?) -> Void = { result in
+                waiting.withLockedValue { waiting in
+                    defer { waiting = nil }
+                    return waiting
+                }?.resume(returning: result)
+            }
+            let timer = Task {
+                do { try await Task.sleep(for: .nanoseconds(max(0, (deadline - .now()).nanoseconds))) } catch { return } // The result came first.
+                resume(nil)
+            }
+            Task {
+                resume(await task.result)
+                timer.cancel()
+            }
+        }
     }
 
     private func currentContext(_ forwarder: LocalDNSForwarder) -> Context {

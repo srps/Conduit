@@ -245,12 +245,9 @@ final class ProxyAddressLookupTests: XCTestCase {
         let quiet = try await silentServer()
         system.set(paths: ["127.0.0.1": .thisMac])
         system.set(rules: (0..<3).map { _ in rule("corp.example", quiet) })
-        let lookup = try await start()
+        let lookup = try await start(limit: .milliseconds(300))
         let began = ContinuousClock.now
-        do {
-            _ = try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(300))
-            XCTFail("a silent server answered")
-        } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .noAnswer) }
+        await assertFails(lookup, .noAnswer)
         XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(1500), "three servers would take 6 s")
     }
 
@@ -260,15 +257,41 @@ final class ProxyAddressLookupTests: XCTestCase {
         for asksInternally in [true, false] {
             if asksInternally { useTable([Self.server], manual: true) } else { table.withLockedValue { $0 = .empty } }
             let lookup = try await start(
-                doh: try await dohProvider(silent: true), endpoints: [Self.server: quiet], patience: .seconds(5)
+                doh: try await dohProvider(silent: true), endpoints: [Self.server: quiet], patience: .seconds(5), limit: .milliseconds(300)
             )
             let began = ContinuousClock.now
-            do {
-                _ = try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(300))
-                XCTFail("a silent server answered")
-            } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .noAnswer) }
+            await assertFails(lookup, .noAnswer)
             XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(2000), "one attempt would take 5 s")
             await forwarder?.stop()
+        }
+    }
+
+    /// A caller in a hurry neither waits for a shared lookup past its own limit nor ends it for the others.
+    func testEachCallerOfASharedLookupWaitsForItsOwnLimit() async throws {
+        let port = try await scriptedServer([Self.proxy: [Self.proxyIP]], delay: .milliseconds(800))
+        system.set(paths: ["127.0.0.1": .thisMac])
+        system.set(rules: [rule("corp.example", port)])
+        let lookup = try await start()
+        for hurriedStarts in [true, false] {
+            let began = ContinuousClock.now
+            let hurried = { @Sendable in
+                do {
+                    _ = try await lookup.addresses(of: Self.proxy, family: AF_INET, within: .milliseconds(200))
+                    XCTFail("the answer takes 800 ms")
+                } catch { XCTAssertEqual(error as? ProxyAddressLookup.Failure, .noAnswer) }
+                XCTAssertLessThan(ContinuousClock.now - began, .milliseconds(700))
+            }
+            let patient = { @Sendable in
+                let found = try await lookup.addresses(of: Self.proxy, family: AF_INET)
+                XCTAssertEqual(found, [Self.proxyIP])
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { if hurriedStarts { await hurried() } else { try await patient() } }
+                try await Task.sleep(for: .milliseconds(50))
+                group.addTask { if hurriedStarts { try await patient() } else { await hurried() } }
+                try await group.waitForAll()
+            }
+            forwarder?.resetUpstreamTransports(reason: "test")
         }
     }
 
@@ -345,7 +368,8 @@ final class ProxyAddressLookupTests: XCTestCase {
 
     private func start(
         doh: AnsweringDoHProvider? = nil, endpoints: [String: Int] = [:], active: Bool = true,
-        localProxyPort: @escaping @Sendable () -> Int? = { nil }, patience: TimeAmount? = nil
+        localProxyPort: @escaping @Sendable () -> Int? = { nil }, patience: TimeAmount? = nil,
+        limit: TimeAmount = ProxyAddressLookup.budget
     ) async throws -> ProxyAddressLookup {
         var config = ProxyConfig.testFixture()
         config.upstreams = [UpstreamProxy(name: "Corp", host: Self.proxy, port: 8080, priority: 0)]
@@ -373,7 +397,8 @@ final class ProxyAddressLookupTests: XCTestCase {
         let lookup = ProxyAddressLookup(
             system: system, logger: RecordingLogSink(minLevel: .debug),
             eventSink: { event in events.withLockedValue { $0.append(event) } },
-            now: { Date(timeIntervalSince1970: 1_800_000_000 + clock.withLockedValue { $0 }) }
+            now: { Date(timeIntervalSince1970: 1_800_000_000 + clock.withLockedValue { $0 }) },
+            limit: limit
         )
         if active { lookup.use(forwarder) }
         return lookup
@@ -404,9 +429,9 @@ final class ProxyAddressLookupTests: XCTestCase {
     }
 
     /// Answers each name with its addresses of the family asked for, and NXDOMAIN for any other name.
-    private func scriptedServer(_ names: [String: [String]], truncated: Bool = false) async throws -> Int {
+    private func scriptedServer(_ names: [String: [String]], truncated: Bool = false, delay: TimeAmount = .zero) async throws -> Int {
         let channel = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .channelInitializer { $0.pipeline.addHandler(ScriptedDNS(names: names, truncated: truncated)) }
+            .channelInitializer { $0.pipeline.addHandler(ScriptedDNS(names: names, truncated: truncated, delay: delay)) }
             .bind(host: "127.0.0.1", port: 0).get()
         stops.append { await channel.closeForTest() }
         return try XCTUnwrap(channel.localAddress?.port)
@@ -417,8 +442,10 @@ final class ProxyAddressLookupTests: XCTestCase {
         typealias OutboundOut = AddressedEnvelope<ByteBuffer>
         private let names: [String: [String]]
         private let truncated: Bool
+        private let delay: TimeAmount
 
-        init(names: [String: [String]], truncated: Bool) {
+        init(names: [String: [String]], truncated: Bool, delay: TimeAmount) {
+            self.delay = delay
             self.names = names
             self.truncated = truncated
         }
@@ -439,7 +466,9 @@ final class ProxyAddressLookupTests: XCTestCase {
                 let bytes = withUnsafeBytes(of: &storage) { Array($0.prefix(isIPv6 ? 16 : 4)) }
                 reply += [0xC0, 12, 0, type, 0, 1, 0, 0, 0, 30, 0, UInt8(bytes.count)] + bytes
             }
-            context.writeAndFlush(wrapOutboundOut(AddressedEnvelope(remoteAddress: envelope.remoteAddress, data: ByteBuffer(bytes: reply))), promise: nil)
+            let channel = context.channel
+            let answer = AddressedEnvelope(remoteAddress: envelope.remoteAddress, data: ByteBuffer(bytes: reply))
+            context.eventLoop.scheduleTask(in: delay) { channel.writeAndFlush(answer, promise: nil) }
         }
     }
 
