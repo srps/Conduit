@@ -33,7 +33,10 @@ package final class AuthCredentialRetry: @unchecked Sendable {
     /// Each queue has this many slots for running and queued calls. A slot
     /// frees only when the call returns, so connection churn cannot stack
     /// calls past it. Overload has the same result as a full handshake limit.
-    package static let maximumTokenCallsInFlight = 64
+    /// macOS runs at most 64 blocked queue threads per process
+    /// (`kern.wq_max_constrained_threads`), shared by every queue. Stay below
+    /// it, or blocked ticket lookups leave no thread to check a proof (0083).
+    package static let maximumTokenCallsInFlight = 48
     private static let tokenCallsInFlight = NIOLockedValueBox(0)
     private static let proofCallsInFlight = NIOLockedValueBox(0)
     package static var tokenCallsInFlightCount: Int { tokenCallsInFlight.withLockedValue { $0 } }

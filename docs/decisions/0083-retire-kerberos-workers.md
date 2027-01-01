@@ -27,7 +27,7 @@ Keep one current worker and at most one draining worker per factory. Allow at mo
 
 The worker adds a process, two local socket pairs and a launch cost on the first attempt and at rotation. The measured 32 or 224 bytes per ordinary start correspond to about 128 or 896 KiB per 4,096 starts. These figures describe the observed allocation alone. Process footprint also includes the runtime, GSS state, diagnostics and outstanding contexts. The draining worker can overlap the new one.
 
-The [threat model](../threat-model.md) describes the peer checks and token boundary. Each exchange has a 15-second I/O deadline. A worker stuck inside a native call exits after 17 seconds. A lost worker fails the affected handshakes. A later fresh handshake can replace it. A worker fault never permits a switch to NTLM. [0084](0084-restore-kerberos-key-exchange.md) removes the bundle override. Once a macOS fix is verified across supported versions, the worker can be removed independently.
+The [threat model](../threat-model.md) describes the peer checks and token boundary. Each exchange has a 15-second I/O deadline. A worker stuck inside a native call exits after 17 seconds. A lost worker fails the affected handshakes. That includes one slow ticket lookup: at 15 seconds it takes down every other handshake still waiting on the same worker, and the KDC recovery of #99 does not run for it, because a timeout says nothing about the KDC. A later fresh handshake can replace it. A worker fault never permits a switch to NTLM. [0084](0084-restore-kerberos-key-exchange.md) removes the bundle override. Once a macOS fix is verified across supported versions, the worker can be removed independently.
 
 ## Invariants and verification
 
@@ -41,9 +41,11 @@ On 2026-12-31 an offline arm64 macOS 27.3.1 experiment used synthetic inputs wit
 
 An accelerated run of 256 workers with 64 calls apiece observed five open parent descriptors at each measurement and all 255 retired children gone. Running the same experiment under `leaks --atExit` reported zero leaked bytes in the parent test process. The rotation scenario also passed in a temporary ad-hoc-signed simulator bundle with the hardened runtime enabled.
 
-[The off-pool queues](../../Sources/ProxyKernel/Proxy/AuthCredentialRetry.swift) have 64 slots each for token calls and proofs. [Queue tests](../../Tests/ConduitTests/AuthCredentialRetryTests.swift) check that saturation of the former leaves the latter usable. With synthetic providers blocked simultaneously on both lanes, the parent rejected the unverified response at 15 seconds, a replacement answered a fresh handshake, and the stalled process exited at 17 seconds.
+[The off-pool queues](../../Sources/ProxyKernel/Proxy/AuthCredentialRetry.swift) have 48 slots each for token calls and proofs. macOS runs at most 64 blocked queue threads in a process, so 64 token calls left no thread for a proof. [Queue tests](../../Tests/ConduitTests/AuthCredentialRetryTests.swift) check that saturation of the former leaves the latter usable. With synthetic providers blocked simultaneously on both lanes, the parent rejected the unverified response at 15 seconds, a replacement answered a fresh handshake, and the stalled process exited at 17 seconds.
 
-Does not prove: access to managed SSO credentials in an installed worker, real proxy authentication across rotation, or the combined footprint of an installed app and its workers over a day. Check all three on the corporate VPN before treating validation as passed.
+On 2027-01-01 an installed build used the login session's SSO credentials on a corporate VPN. Two proxies proved their identity through the worker. At one reading, 181 sign-ins had left 181 allocations of 224 bytes, all in the worker. In about 10 hours of that Mac's logs, mostly from builds without the worker, the slowest of 20,733 successful sign-ins had its token after 4.6 seconds. A lookup that hung or failed is not in that count. A simulator run with synthetic tokens took 13,440 handshakes, 48 at a time, through three rotations at the shipped limit without a failure and with at most two workers alive.
+
+Does not prove: real proxy authentication across rotation, how long a lookup takes when the KDC does not answer, or the combined footprint of an installed app and its workers over a day. Check all three before treating validation as passed.
 
 ## Open questions
 
