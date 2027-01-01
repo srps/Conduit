@@ -473,11 +473,23 @@ HostDeliver(r) ==
        /\ UNCHANGED <<store, budget, lc, wakeTask, monQ, pendingCb, liveSubs, sess, mon, lastPub,
                       done, files, helperUp>>
 
+\* RuntimeHostLifecycle.runStartEffect -> openForwarderFirst -> openForwarder (decision 0086): with
+\* Manage system DNS, DNS's forwarder starts before the proxy, and startObservers with it. A monitor
+\* that already runs is not started again, so then the Start goes straight to `HStartBegin`.
+HStartDNSFirst ==
+    /\ host.phase = "stopped" /\ host.starts < MaxStarts /\ ~lc.started
+    /\ host' = [host EXCEPT !.phase = "opening", !.starts = @ + 1]
+    /\ lc' = [lc EXCEPT !.started = TRUE, !.generation = lc.generation + 1]
+    /\ monQ' = Append(monQ, [kind |-> "start", gen |-> lc.generation + 1, cur |-> FALSE])
+    /\ UNCHANGED <<store, budget, wakeTask, pendingCb, liveSubs, sess, mon, stamp, inbox, lastPub,
+                   platQ, done, files, helperUp, repair, orchVars, ghost>>
+
 \* RuntimeHostLifecycle.runStartEffect -> RuntimeHost.applyProxySurfaces: the gate and
-\* splitDNSGateOrder.applied captured, the apply queued with its place.
+\* splitDNSGateOrder.applied captured, the apply queued with its place. From "stopped" it is a Start
+\* whose DNS did not come first: without Manage system DNS, without DNS, or with DNS that failed.
 HStartBegin ==
-    /\ host.phase = "stopped" /\ host.starts < MaxStarts
-    /\ host' = [host EXCEPT !.phase = "applying", !.starts = @ + 1,
+    /\ host.phase = "opening" \/ (host.phase = "stopped" /\ host.starts < MaxStarts)
+    /\ host' = [host EXCEPT !.phase = "applying", !.starts = IF host.phase = "opening" THEN @ ELSE @ + 1,
                             !.capWanted = Wanted(host.gate), !.capSeq = host.gateSeq]
     /\ platQ' = Append(platQ, Op(IF Wanted(host.gate) THEN "apply" ELSE "remove", "start", NoFwd))
     /\ repair' = [repair EXCEPT !.queued = NextPlace]
@@ -489,8 +501,8 @@ StartedAtSurfaces == TRUE
 
 \* runAdmittedStart after applyProxySurfaces returns: the DNS and tunnel members start
 \* (startDNSModule, orchestrator.startTunnels), each awaited, then startObservers ->
-\* VPNStatusMonitor.start. Until this step the new session has not started: reports from the
-\* last one may still land, and nothing reads the store.
+\* VPNStatusMonitor.start. Unless DNS came first (`HStartDNSFirst`), the new session has not
+\* started until this step: reports from the last one may still land, and nothing reads the store.
 HStartObservers ==
     /\ host.phase = "members"
     /\ host' = [host EXCEPT !.phase = "running", !.started = TRUE]
@@ -519,9 +531,11 @@ Max(a, b) == IF a > b THEN a ELSE b
 \* A Stop of the proxy alone (`whole` false), with DNS or tunnels staying up, keeps the monitor,
 \* its session and the gate's verdict. A Stop of every module whose DNS restore kept the
 \* forwarder serving (`.relayKept`, c9bfbd1) is one too.
+\* A Stop while DNS is open and the proxy is not up yet, and a proxy that cannot bind, take down
+\* everything that Start brought up, the monitor included.
 StopPhases == {"stopWhole", "stopProxy"}
 HStopBegin(whole) ==
-    /\ host.phase = "running"
+    /\ host.phase = "running" \/ (whole /\ host.phase = "opening")
     /\ ~whole => budget.proxyStops > 0
     /\ budget' = IF ~whole THEN [budget EXCEPT !.proxyStops = @ - 1] ELSE budget
     /\ host' = [host EXCEPT !.phase = IF whole THEN "stopWhole" ELSE "stopProxy", !.started = FALSE]
@@ -614,7 +628,7 @@ RecordOutcome(o) ==
 \* RuntimeHost.retrySplitDNSEntryFiles once the helper check sees it answering.
 Retry ==
     /\ repair.pending /\ helperUp /\ ~repair.inFlight
-    /\ host.phase \in {"stopped", "running"} \cup StopPhases
+    /\ host.phase \in {"stopped", "opening", "running"} \cup StopPhases
     /\ platQ' = Append(platQ, Op(IF host.started /\ Wanted(host.gate) THEN "apply" ELSE "remove", "retry", NoFwd))
     /\ repair' = [repair EXCEPT !.inFlight = TRUE, !.queued = NextPlace]
     /\ UNCHANGED <<store, budget, monVars, host, done, files, helperUp, orchVars, ghost>>
@@ -683,11 +697,12 @@ Init ==
                 orchEarly |-> FALSE, forgot |-> FALSE, prompt |-> 0]
 
 HostTakesReport == \E r \in inbox : HostDeliver(r)
+HStartSurfaces == host.phase = "opening" /\ HStartBegin
 HStopFinish == \E f \in BOOLEAN : HStopEnd(f)
 HostRecords == \E o \in done : RecordOutcome(o)
 
 MonitorNext == MonStep \/ Enter \/ VerdictCheck \/ Call \/ WakeFire \/ CallbackRestart \/ Prompt
-HostNext == HostTakesReport \/ HostRecords \/ HStartBegin \/ HStartObservers
+HostNext == HostTakesReport \/ HostRecords \/ HStartDNSFirst \/ HStartBegin \/ HStartObservers
             \/ (\E w \in BOOLEAN : HStopBegin(w)) \/ HStopFinish \/ PlatformRun \/ Retry
 OrchNext == SweepsDone
 EnvNext == VPNConnect \/ (\E t \in Tunnels : TunnelDrop(t) \/ SilentChange(t))
@@ -698,12 +713,13 @@ Next == MonitorNext \/ HostNext \/ OrchNext \/ EnvNext \/ Done
 \* Each piece of code that has work runs: the monitor queue, every delivery task, every task
 \* waiting on platformWork, and the queue itself. Time passes; the helper and the VPN client
 \* come back. Startup progresses: a Start whose surfaces are applied goes on to start its
-\* observers (`HStartObservers`), which assumes the DNS and tunnel member starts return. A Stop
+\* observers (`HStartObservers`), which assumes the DNS and tunnel member starts return, and a Start
+\* whose DNS came first goes on to its proxy (`HStartSurfaces`) or is stopped. A Stop
 \* that began goes on past its DNS teardown (`HStopEnd`), which assumes the awaits return.
 \* Nothing forces the store to heal, a Start, or a Stop.
 Fairness ==
     /\ WF_vars(MonStep) /\ WF_vars(Enter) /\ WF_vars(VerdictCheck) /\ WF_vars(Call) /\ WF_vars(WakeFire)
-    /\ WF_vars(HostTakesReport) /\ WF_vars(HostRecords) /\ WF_vars(HStartObservers) /\ WF_vars(HStopFinish)
+    /\ WF_vars(HostTakesReport) /\ WF_vars(HostRecords) /\ WF_vars(HStartSurfaces) /\ WF_vars(HStartObservers) /\ WF_vars(HStopFinish)
     /\ WF_vars(PlatformRun) /\ WF_vars(Retry) /\ WF_vars(SweepsDone)
     /\ WF_vars(AgeLoss) /\ WF_vars(HelperUp) /\ WF_vars(VPNConnect)
 

@@ -126,14 +126,12 @@ Office rehearsal (2027-01-01, a throwaway program over the same VPN): the runtim
 
 - Woken at the office with the network already trusted: the PAC file, a proxy and a sign-in were ready within 0.5 s.
 - Each of the three enabled proxies passed a request alone, with Kerberos. Requests also passed after a wake on the office network and with the DNS entry gone. Once the network was no longer trusted, no new sign-in was sent.
-- When Conduit starts, its proxy starts before its DNS. In between, the PAC file's host and the proxies are still looked up through macOS, and a sign-in went to an address found that way, in each of three runs. Item 2 allows it, as Conduit does not run its DNS yet, but a hostile network can use it. Open.
+- When Conduit starts, its proxy starts before its DNS. In between, the PAC file's host and the proxies are still looked up through macOS, and a sign-in went to an address found that way, in each of three runs. Item 2 allowed it, as Conduit did not run its DNS yet, but a hostile network could use it. [0086](0086-start-dns-before-the-proxy.md) closes it.
 - After a network is trusted while Conduit is in direct mode, the proxies are tried again only at the next 60 s check.
 
 Does not prove: that macOS reports the office network as the rehearsal did, a wake with the VPN staying up, or a hostile network. The `pm-sim` network, tunnel and proxy are stand-ins on one Mac. The exposure was found by reading the code and has not been reproduced on a real network. The owner's check of the office network is open.
 
 ## Open questions
-
-- Whether the lookup also covers the time before Conduit's DNS runs, at each start.
 
 A review on 2027-01-01 compared this lookup with macOS's own. These rare differences remain, each of which can lose a proxy or PAC host that macOS finds:
 

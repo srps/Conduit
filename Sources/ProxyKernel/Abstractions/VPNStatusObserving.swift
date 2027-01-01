@@ -73,6 +73,9 @@ package final class FakeVPNStatusObserver: VPNStatusObserving, @unchecked Sendab
 
     package init() {}
 
+    /// Whether `start()` has been called since the last `stop()`.
+    package var isObserving: Bool { startedBox.withLockedValue { $0 } }
+
     /// Settable so a test can name the tunnel behind a `.connected` it is
     /// about to emit, and change it right after to stand in for a later
     /// transition's refresh.

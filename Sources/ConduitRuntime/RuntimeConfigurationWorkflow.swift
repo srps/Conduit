@@ -271,6 +271,10 @@ final class RuntimeConfigurationWorkflow {
         intent.withLockedValue { $0.duty(module) }
     }
 
+    func startIsUnderWay(_ module: ControlModule) -> Bool {
+        intent.withLockedValue { $0.startIsUnderWay(module) }
+    }
+
     func lastingStops(down: Set<ControlModule>, recorded: Set<ControlModule>) -> Set<ControlModule> {
         intent.withLockedValue { $0.lastingStops(down: down, recorded: recorded) }
     }

@@ -111,7 +111,7 @@ Mutants, properties and checks retired with 0049's first design (the rewrite of 
 
 ## Bounds
 
-Every check starts from `OVERRIDE_NONE` (one server list, no fault), with and without a full tunnel up, and adds one class of trouble:
+Every check starts from `OVERRIDE_NONE` (one server list, no fault), with DNS open and nothing asked yet, with and without a full tunnel up, and adds one class of trouble:
 
 - `override-safety-client` (`OVERRIDE_CLIENT`): three lists, a disconnect, a gate flap, an IPv4 flap, a loopback list, a configd restart, a DNS Stop. `--full` adds a list and an app exit.
 - `override-safety-process` (`OVERRIDE_PROCESS`): two lists, a disconnect, an IPv4 flap, an app exit, a helper crash or SIGTERM, a DNS Stop, a lost reply, a refused removal. `--full` adds a list and a configd restart.
@@ -126,12 +126,12 @@ Distinct states and depth with tlx 0.2.1:
 
 | Check | Default | Full |
 | --- | --- | --- |
-| `override-safety-client` | 2,483,143 at 25 | 12,027,342 at 29 |
-| `override-safety-process` | 1,295,755 at 28 | 10,747,333 at 31 |
-| `override-safety-relay` | 14,734,232 at 28 | 105,565,233 at 33 |
-| `override-liveness` | 4,995,062 at 31 | 42,919,947 at 34 |
-| `override-helper-faults` | 3,486,370 at 31 | 43,983,360 at 37 |
-| `override-dns-edit` | 1,499,870 at 26 | 80,355,463 at 32 |
+| `override-safety-client` | 2,635,398 at 26 | 12,027,342 at 29 |
+| `override-safety-process` | 1,481,640 at 31 | 10,747,333 at 31 |
+| `override-safety-relay` | 14,813,080 at 28 | 105,565,233 at 33 |
+| `override-liveness` | 5,940,208 at 32 | 42,919,947 at 34 |
+| `override-helper-faults` | 4,123,590 at 31 | 43,983,360 at 37 |
+| `override-dns-edit` | 1,495,342 at 26 | 80,355,463 at 32 |
 
 On an 18-core laptop with other work running, the default tier with its mutants takes about a minute, and the full tier's checks about 20 minutes with four workers each. [Decision 0071](../../../docs/decisions/0071-parallel-vpn-model-checks.md) has the TLC times on hosted runners.
 
@@ -163,11 +163,13 @@ Reviewed through `bbaf9775` for 0.8.1, then rewritten for decision 0082. Compare
 | `app.asked`, `UNSURE`, `Sent`, `Replied`, `Failed`, `TracksUnconfirmed`, `AppCallFails` | `Sources/PlatformMac/DNSEntryController.swift`: `HeldTunnel`, `serve`, `relayOnly`, `stop` and the replies they settle; a call while the helper is down |
 | `AppAsk`, `AppApplyHeld`, `AppPassIdle`, `app.due`, `Told` | `Sources/ConduitRuntime/RuntimeHostDNSEntry.swift` `requestDNSEntry`, `runDNSEntry` and `scheduleDNSEntryCheck` |
 | `AppTake`, `Take`, `NewSet`, `Releases`, `HoldsForRelease`, `HoldsWithNothingToAsk`, `HoldsBehindHeld` | `Sources/ConduitRuntime/RuntimeHostSplitDNSDetection.swift` `applyPendingSplitDNSDetection`, also called by `networkReadLanded` while a trust hold waits (decision 0061); `RuntimeHostDNSEntry.dnsEntryReleases(before:)` and `dnsEntryHeldSet` |
-| `AppStartDNS`, `AppStop`, `AppEndDNS`, `app.dns` | `RuntimeHostLifecycle.startDNSModule` and `tearDownDNS`; `RuntimeHostDNSEntry.serveSystemDNS` and `endSystemDNS` (`DNSServing`: `on` is `.entry`, or `.ending` while the services are put back; `kept` is `.relay` while a service an older version left on 127.0.0.1 still needs the relay, which `Sources/PlatformMac/ReplacedDNSSettings.swift` reports) |
+| `AppOpenDNS`, `AppStartDNS`, `AppStop`, `AppEndDNS`, `app.dns` | `RuntimeHostLifecycle.openForwarder` (`opening`: the forwarder is up, its monitor reads and sets are applied, and `dnsServing` is still `.off`), `startDNSModule` and `tearDownDNS`; `RuntimeHostDNSEntry.serveSystemDNS` and `endSystemDNS` (`DNSServing`: `on` is `.entry`, or `.ending` while the services are put back; `kept` is `.relay` while a service an older version left on 127.0.0.1 still needs the relay, which `Sources/PlatformMac/ReplacedDNSSettings.swift` reports) |
 | `app.follow`, `AppFollowOff`, `ghost.askedUnfollowed` | `RuntimeHostSplitDNSDetection.reconcileSplitDNSDetection`: `LiveSplitDNSDetection.follow(_:)` and the take in one turn; `dnsEntryInputs` reading `followedReading` |
 | `app.restarting`, `app.port`, `app.askedPort`, `AppRestartBegin`, `AppRestartEnd`, `PassesAfterRestart`, `TracksPasses` | `ProxyOrchestrator.applyConfigChange` and `restartDNS` (listeners closed, `dnsRunState` not `.running` until the rebind, the admission kept); `RuntimeHost.applyConfigChange` asking for a pass after a DNS section edit; `dnsEntryInputs` giving no forwarder port while it rebinds |
 | `OwnerExit`, `AppLaunch`, `ForwarderFault`, `ForwarderRecovers` | the environment |
 | `LoopFree` | `HelperEventLoop`: one event at a time, none while a request is served |
+
+Decision 0086 starts the forwarder and the observers before the proxy, and asks the helper only after it. So the VPN's servers can already be in use at the first request, which then names the tunnel at once. `AppOpenDNS` and `opening` stand for that, every check starts there, and `AppStop` can leave it, for a Stop and for a proxy that cannot bind. A pass asked for while `opening` finds nothing to ask (`AppPassIdle`), as `requestDNSEntry` returns while `dnsServing` is `.off`. `ProxyOrchestrator.applyConfigChange` can now leave the PAC file to the proxy's start; the DNS section's restart in it is unchanged.
 
 Decision 0085 changed `RuntimeHostDNSEntry` and no modelled step. `setDNSServing` also switches the lookup of the proxies' names on or off. `watchDNSEntryGap` runs a timer that reads the entry's state and emits `dns.entry_missing`, and `systemDNSError` adds a sentence. None of them asks the helper, changes `dnsServing` or the entry's state, or reorders a pass, so the model still holds. The lookup sends its own queries, which pass through neither the entry nor the relay, and the model describes only those two.
 

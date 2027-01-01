@@ -1889,7 +1889,9 @@ extension RuntimeHost {
 extension RuntimeHost: RuntimeReconcilerHost {
     /// The host has no presentation mirror, so the orchestrator's config after the push is the input it holds.
     package func applyConfigChange(_ new: ProxyConfig, from old: ProxyConfig) async -> RuntimeConfigApplication {
-        await orchestrator.applyConfigChange(new, from: old)
+        // A proxy Start under way fetches the PAC file itself, after DNS (decision 0086).
+        let startFetches = workflow.startIsUnderWay(.proxy) && [.stopped, .failed].contains(orchestrator.snapshot.runtimeStatus.state)
+        await orchestrator.applyConfigChange(new, from: old, fetchesPAC: !startFetches)
         reconcileSplitDNSDetection()
         // The relay follows the forwarder to the port a DNS edit's rebind left it on (decision 0073).
         if ConfigDiff(old: old, new: new).dnsChanged {

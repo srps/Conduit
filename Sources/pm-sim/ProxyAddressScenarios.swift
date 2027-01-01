@@ -7,7 +7,7 @@ import NIOPosix
 import PlatformMac
 import ProxyKernel
 
-/// `pm-sim dns-proxy-address-hostile-network`, `-office` and `-over-doh`: the actual host looks up its proxy's name by
+/// `pm-sim dns-proxy-address-hostile-network`, `-office`, `-at-start` and `-over-doh`: the actual host looks up its proxy's name by
 /// itself (decision 0085). The proxy's stand-in listens on loopback and counts every request that reaches it.
 enum ProxyAddressScenarios {
     private static let proxyName = "proxy.corp.example"
@@ -123,6 +123,51 @@ enum ProxyAddressScenarios {
         } verify: { events, check in
             let through = events.filter { $0.event == "dns.proxy_host_via_trusted_network" }.compactMap(\.detail)
             check("the lookups are reported as the trusted network's", through.contains { $0.contains("outcome=answered") })
+        }
+    }
+
+    /// DNS runs before the proxy (decision 0086), so the proxy's first check already finds it at the address the trusted network gave.
+    /// With Conduit's DNS port taken, the proxy still starts and its name is left to macOS.
+    @RuntimeActor
+    static func atStart() async throws -> ScenarioResult {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let standIn = try await openStandIn(group)
+        let doh = try await HangingListener.open(group: group)
+        ScenarioCleanup.register { await doh.close() }
+        return try await DNSEntryScenarios.run(
+            name: "dns-proxy-address-at-start",
+            proxy: UpstreamProxy(name: "Corp", host: proxyName, port: standIn.port, priority: 0),
+            dohPort: doh.port, serverAnswers: "127.0.0.1"
+        ) { stage, check in
+            try await stage.configure {
+                $0.dns.trustedNetworks = [TrustedNetwork(name: "Office", dnsServers: [networkServer], domains: ["corp.example"])]
+            }
+            await stage.host.stopRuntime()
+            stage.pushed.primedReading = PushedResolverReading(network: NetworkResolver(
+                serviceID: "wifi", interface: "en0", servers: [networkServer], domains: ["corp.example"]
+            ))
+            let asked = stage.corp.count(proxyName)
+            let start = Task { try await stage.host.startRuntime() }
+            check("the proxy listens", try await stage.until { stage.host.status().bindings.proxyPort != nil })
+            check("its first check asked the trusted network's server", stage.corp.count(proxyName) > asked)
+            check("and found the proxy", stage.host.snapshot()?.directModeCause.rawValue == "none")
+            check("a request at once goes through the proxy", try await request(stage) == 200)
+            try await start.value
+            check("the Mac's DNS is Conduit's", stage.ownKey != nil)
+            check("the proxy saw the request", standIn.requests.contains { $0.contains(ProxiedRequest.host) })
+
+            await stage.host.stopRuntime()
+            let taken = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+            defer { taken.close(promise: nil) }
+            let port = taken.localAddress?.port ?? 0
+            try await stage.configure { $0.dnsForwarderPort = port }
+            try await stage.host.startRuntime()
+            check("with its port taken, DNS fails", stage.host.snapshot()?.dnsRunState == .failed)
+            check("the proxy runs", stage.host.status().bindings.proxyPort != nil)
+            check("the Mac keeps the network's DNS", stage.ownKey == nil)
+        } verify: { events, check in
+            let failed = events.filter { $0.event == "dns.proxy_host_lookup_failed" }.compactMap(\.detail)
+            check("no lookup failed\(failed.first.map { ": \($0)" } ?? "")", failed.isEmpty)
         }
     }
 

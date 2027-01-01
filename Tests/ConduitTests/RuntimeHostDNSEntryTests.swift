@@ -87,7 +87,8 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
     /// A running host with **Manage system DNS** on. `vpn` puts a full tunnel in the store and in what Conduit reads of it; its interface
     /// comes up with `report`. `replaced` is an install from before decision 0082, `prepare` runs before the host opens.
     @RuntimeActor private func start(
-        vpn: Bool = false, replaced: Bool = false, manages: Bool = true, dnsOnly: Bool = false, rebind: RebindGate? = nil,
+        vpn: Bool = false, replaced: Bool = false, manages: Bool = true, dnsOnly: Bool = false, idle: Bool = false,
+        rebind: RebindGate? = nil,
         prepare: (InteractiveHostHarness, FakeNetworkLocationStore) throws -> Void = { _, _ in }
     ) async throws -> Running {
         let corp = try await FakeSplitDNSServer.start(domain: "corp.example", ip: corpIP)
@@ -125,6 +126,7 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
             )
             addTeardownBlock { await rebind.open() }
         }
+        if idle { return Running(host: host, harness: harness, locations: locations) }
         if dnsOnly {
             _ = try await host.startDNS()
         } else {
@@ -260,6 +262,287 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertEqual(told(), 1)
+    }
+
+    // MARK: - A start (decision 0086)
+
+    /// A host not started yet, with a PAC file whose fetch is held, which holds the proxy's start before its listener binds.
+    @RuntimeActor private func idleWithHeldPAC(
+        manages: Bool = true, rebind: RebindGate? = nil, _ edit: @escaping (inout ProxyConfig) -> Void = { _ in }
+    ) async throws -> (Running, HeldPACFetch) {
+        let pac = HeldPACFetch()
+        let running = try await start(manages: manages, idle: true, rebind: rebind) { harness, _ in
+            harness.pacEvaluator = pac
+            var config = try ProxyConfigPersistence.load(in: harness.environment, allowMissing: false)
+            config.pacRoutingEnabled = true
+            config.pacURL = "http://pac.corp.example/proxy.pac"
+            edit(&config)
+            try ProxyConfigPersistence.save(config, in: harness.environment)
+        }
+        XCTAssertFalse(pac.isHeld, "a proxy that is down fetches nothing")
+        return (running, pac)
+    }
+
+    @RuntimeActor private func waitUntilFetching(_ pac: HeldPACFetch, _ running: Running) async throws {
+        let held = try await running.eventually { pac.isHeld }
+        XCTAssertTrue(held, "the proxy's start fetches the PAC file: \(running.lines)")
+    }
+
+    @RuntimeActor private func assertDNSRunsBeforeTheProxy(_ running: Running, line: UInt = #line) {
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running, line: line)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive, "the PAC host is not macOS's to find", line: line)
+        XCTAssertNil(running.host.status().bindings.proxyPort, line: line)
+        XCTAssertNil(running.machine.dnsEntryStore.ownKey, "the Mac's DNS waits for the proxy", line: line)
+    }
+
+    @RuntimeActor private func assertAllDown(_ running: Running, line: UInt = #line) {
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .stopped, line: line)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive, line: line)
+        XCTAssertNil(running.host.status().bindings.proxyPort, line: line)
+        XCTAssertNil(running.machine.dnsEntryStore.ownKey, line: line)
+        XCTAssertTrue(running.host.lanes.dns.isIdle && running.host.lanes.proxy.isIdle, "no lane stays taken", line: line)
+        XCTAssertFalse(running.harness.pushedResolvers.isObserving, line: line)
+        XCTAssertFalse(running.harness.vpn.isObserving, line: line)
+    }
+
+    @RuntimeActor func testAStartRunsDNSBeforeTheProxyAndTheEntryAfterIt() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let start = Task { try await running.host.startRuntime() }
+        try await waitUntilFetching(pac, running)
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        try await start.value
+        XCTAssertNotNil(running.host.status().bindings.proxyPort)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+    }
+
+    /// The app's proxy Start, whose DNS is the companion of decision 0036.
+    @RuntimeActor func testAProxyStartRunsItsDNSCompanionFirst() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let start = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await waitUntilFetching(pac, running)
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        let outcome = try await start.value
+        XCTAssertEqual(outcome.conditionalDNS, .started)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// The servers of a VPN come with the first reading of the network, so the PAC host's name already goes to them.
+    @RuntimeActor func testTheProxyStartsWithTheVPNsServersInUse() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        running.harness.pushedResolvers.primedReading = PushedResolverReading(resolvers: [fullTunnel()])
+        running.harness.vpn.liveInterfaceNames = ["utun6"]
+        running.harness.vpn.connectedInterfaceName = "utun6"
+        running.harness.vpn.primedState = .connected
+        let start = Task { try await running.host.startRuntime() }
+        try await waitUntilFetching(pac, running)
+        XCTAssertEqual(running.host.orchestrator.detectedSplitDNSRules.flatMap(\.servers), [tunnelServer])
+        pac.release()
+        try await start.value
+    }
+
+    /// Conduit's port is taken: the proxies' names go to macOS, as without **Manage system DNS**, so the proxies are not lost with it.
+    @RuntimeActor func testDNSThatCannotStartLeavesTheProxiesNamesToMacOS() async throws {
+        let occupied = try HeldUDPPort()
+        for companion in [false, true] {
+            let (running, pac) = try await idleWithHeldPAC { $0.dnsForwarderPort = occupied.port }
+            pac.release()
+            if companion {
+                let outcome = try await running.host.startProxy(conditionalDNS: true)
+                XCTAssertEqual(outcome.conditionalDNS, .failed)
+            } else {
+                try await running.host.startRuntime()
+            }
+            XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .failed)
+            XCTAssertNotNil(running.host.snapshot()?.dnsError, "the DNS error is shown")
+            XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
+            XCTAssertNotNil(running.host.status().bindings.proxyPort, "the proxy runs")
+            XCTAssertNil(running.machine.dnsEntryStore.ownKey, "the Mac keeps the network's DNS")
+            await harness?.tearDown()
+            harness = nil
+        }
+    }
+
+    @RuntimeActor func testAProxyThatCannotBindTakesItsDNSDownToo() async throws {
+        let occupied = try HeldTCPListener()
+        for companion in [false, true] {
+            let (running, pac) = try await idleWithHeldPAC { $0.localPort = occupied.port }
+            pac.release()
+            do {
+                if companion { _ = try await running.host.startProxy(conditionalDNS: true) } else { try await running.host.startRuntime() }
+                XCTFail("the proxy cannot bind its port")
+            } catch {}
+            assertAllDown(running)
+            await harness?.tearDown()
+            harness = nil
+        }
+    }
+
+    @RuntimeActor func testAStopBetweenDNSAndTheProxyLeavesNothingUp() async throws {
+        for companion in [false, true] {
+            for wholeStop in [false, true] {
+                let (running, pac) = try await idleWithHeldPAC()
+                let start = Task { () -> Void in
+                    if companion { _ = try await running.host.startProxy(conditionalDNS: true) } else { try await running.host.startRuntime() }
+                }
+                try await waitUntilFetching(pac, running)
+                let stop = Task { () -> Void in
+                    if wholeStop { await running.host.stopRuntime() } else { _ = await running.host.stopProxy() }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                pac.release()
+                await stop.value
+                _ = try? await start.value // Superseded by the Stop.
+                assertAllDown(running)
+                await harness?.tearDown()
+                harness = nil
+            }
+        }
+    }
+
+    /// A DNS Stop saves its disable, which replaces what the Start runs from, so it holds the proxy as well (decision 0037).
+    @RuntimeActor func testADNSStopBetweenDNSAndTheProxyLeavesNothingUp() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let start = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await waitUntilFetching(pac, running)
+        _ = await running.host.stopDNS()
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
+        pac.release()
+        _ = try? await start.value
+        assertAllDown(running)
+    }
+
+    @RuntimeActor func testAProxyStartBesideADNSStartInFlightWaitsForItsDNS() async throws {
+        let gate = RebindGate()
+        let (running, pac) = try await idleWithHeldPAC(rebind: gate)
+        await gate.arm()
+        let dns = Task { try await running.host.startDNS() }
+        for _ in 0..<1_000 where !(await gate.holding) { try await Task.sleep(for: .milliseconds(5)) }
+        let proxy = Task { try await running.host.startProxy(conditionalDNS: false) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(pac.isHeld, "nothing is fetched while that DNS starts")
+        await gate.open()
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        pac.release()
+        _ = try await dns.value
+        _ = try await proxy.value
+    }
+
+    /// The same for a request that starts DNS together with tunnels.
+    @RuntimeActor func testAProxyStartBesideAStartOfDNSAndTunnelsWaitsForItsDNS() async throws {
+        let gate = RebindGate()
+        let (running, pac) = try await idleWithHeldPAC(rebind: gate)
+        await gate.arm()
+        let both = Task {
+            try await running.host.runStart(
+                PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .start),
+                expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .runtimeStart, restartsProxy: false
+            )
+        }
+        for _ in 0..<1_000 where !(await gate.holding) { try await Task.sleep(for: .milliseconds(5)) }
+        let proxy = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(pac.isHeld, "nothing is fetched while that DNS starts")
+        await gate.open()
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        pac.release()
+        _ = try await both.value
+        _ = try await proxy.value
+    }
+
+    /// A Restart replaces a Start that waits for the network's first reading. That Start takes its DNS down, and the Restart opens its own.
+    @RuntimeActor func testARestartDuringAStartOpensItsOwnDNS() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        // A VPN whose state is not reported keeps the Start waiting.
+        running.harness.pushedResolvers.primedReading = PushedResolverReading(resolvers: [fullTunnel()])
+        let start = Task { try await running.host.startProxy(conditionalDNS: true) }
+        let opened = try await running.eventually { running.host.orchestrator.snapshot.dnsRunState == .running }
+        XCTAssertTrue(opened)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive, "the first Start still waits")
+        let restart = Task { try await running.host.restartProxy() }
+        try await waitUntilFetching(pac, running)
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        _ = try? await start.value // Superseded by the Restart.
+        let outcome = try await restart.value
+        XCTAssertEqual(outcome.conditionalDNS, .started)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// The daemon starts each part by itself, and its proxy comes after its DNS too.
+    @RuntimeActor func testTheDaemonsLaunchRunsDNSBeforeTheProxy() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let launch = Task { await running.host.keepRunning(opening: nil) }
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        XCTAssertNil(running.host.status().bindings.proxyPort)
+        pac.release()
+        await launch.value
+        XCTAssertNotNil(running.host.status().bindings.proxyPort)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// An editor's Start carries edited settings. Their PAC file is the Start's own to fetch, after DNS.
+    @RuntimeActor func testAStartWithAnEditedPACFileFetchesItAfterDNS() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let host = running.host
+        var config = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
+        config.pacURL = "http://pac.corp.example/other.pac"
+        func admit(_ proxy: RuntimeModuleAction, _ dns: RuntimeModuleAction, _ tunnels: RuntimeModuleAction) throws -> RuntimeAdmittedStart {
+            try host.admitModuleStart(
+                PrivateModuleSlots(proxy: proxy, dns: dns, tunnels: tunnels),
+                expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .proxyStart, restartsProxy: false
+            ).get()
+        }
+        // A Start of no tunnels, for the baselines an editor would hold.
+        let first = try admit(.none, .none, .start)
+        _ = try await host.runAdmittedStart(first)
+        let saved = try XCTUnwrap(first.facts.commit?.verifiedInput)
+        var admitted = try admit(.start, .conditionalActivation, .none)
+        admitted.frozen = host.workflow.frozenInput(
+            runtime: config, platform: host.platformConfig,
+            runtimeBaseline: RuntimeConfigurationWorkflow.privateBaseline(saved.runtimeReceipt),
+            platformBaseline: RuntimeConfigurationWorkflow.privateBaseline(saved.platformReceipt)
+        )
+        let start = Task { [admitted] in try await host.runAdmittedStart(admitted) }
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.lines.contains { $0.hasPrefix("config.routing_changed") })
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        _ = try await start.value
+    }
+
+    /// A DNS Start took DNS from a proxy Start that then fails. What the failed Start takes down leaves the newer owner's notice alone.
+    @RuntimeActor func testAProxyThatCannotBindLeavesTheNewerDNSStartsMissingEntryNotice() async throws {
+        let occupied = try HeldTCPListener()
+        let (running, pac) = try await idleWithHeldPAC { $0.localPort = occupied.port }
+        running.machine.privilege.failsDNSEntry = true
+        let proxy = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await waitUntilFetching(pac, running)
+        _ = try await running.host.startDNS()
+        XCTAssertNotNil(running.host.dnsEntryGapCheck)
+        pac.release()
+        do {
+            _ = try await proxy.value
+            XCTFail("the proxy cannot bind its port")
+        } catch {}
+        XCTAssertNotNil(running.host.dnsEntryGapCheck, "the notice is still due")
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+    }
+
+    @RuntimeActor func testWithoutManageSystemDNSTheProxyStillStartsFirst() async throws {
+        let (running, pac) = try await idleWithHeldPAC(manages: false)
+        let start = Task { try await running.host.startRuntime() }
+        try await waitUntilFetching(pac, running)
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .stopped)
+        pac.release()
+        try await start.value
+        XCTAssertEqual(running.host.orchestrator.snapshot.dnsRunState, .running)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive)
     }
 
     /// An ask that fails while the entry is still in the store is no gap: macOS still asks Conduit.
