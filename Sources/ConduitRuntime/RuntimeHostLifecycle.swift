@@ -169,6 +169,11 @@ final class RuntimeLifecycleEffect {
         return lead
     }
 
+    /// The DNS companion whose forwarder this proxy Start opened before its proxy (decision 0086), on its own DNS lane.
+    var companion: RuntimeLifecycleEffect?
+    /// Whether this effect already opened the forwarder, or failed to, before the proxy.
+    var openedForwarder = false
+
     func token(_ module: ControlModule) -> LifecycleLane.Token {
         guard let token = tokens[module] else { preconditionFailure("an effect acts only on the lanes it holds") }
         return token
@@ -428,6 +433,7 @@ extension RuntimeHost {
                 return outcome
             } catch {
                 await holdRemaining(start)
+                await withdrawCompanion(of: start)
                 throw error
             }
         }
@@ -449,10 +455,10 @@ extension RuntimeHost {
         await tearDown(start.owned, under: start, terminal: false)
     }
 
-    /// The members' physical start, in the order it always ran: the proxy listener and its surfaces (`applyProxySurfaces`), then the DNS
-    /// module (`startDNSModule`), then tunnels, each step on `platformWork` off the owner (#47). Every suspension is followed by
+    /// The members' physical start: DNS's forwarder when DNS serves the whole Mac (`openForwarderFirst`, decision 0086), the proxy listener
+    /// and its surfaces (`applyProxySurfaces`), then the rest of the DNS module (`startDNSModule`), then tunnels, each step on `platformWork` off the owner (#47). Every suspension is followed by
     /// `continueStart`, and every manager step checks its module's token under the manager's lock (`LifecycleLane`). The members settle
-    /// together once all completed; then a requested companion runs on its own DNS lane with its own closed result.
+    /// together once all completed; then a requested companion finishes on its own DNS lane with its own closed result.
     private func runStartEffect(_ start: RuntimeLifecycleEffect) async throws -> RuntimeModuleStartOutcome {
         if start.scope.contains(.proxy) {
             if start.restartsProxy, runtimeState().proxyIsUp {
@@ -462,6 +468,8 @@ extension RuntimeHost {
                 await tearDown([.proxy], under: start, terminal: false)
                 try continueStart(start)
             }
+            await openForwarderFirst(start)
+            try continueStart(start)
             do {
                 try await startProxyListener()
                 // None reads no saved password, so it neither warms the cache nor raises a Keychain prompt.
@@ -629,7 +637,10 @@ extension RuntimeHost {
             return stands() ? nil : .withdrawn
         }
         if let stop = current() { return stop }
-        await orchestrator.startDNS()
+        // A forwarder that failed before the proxy has reported why; it is not bound a second time.
+        if !effect.openedForwarder || orchestrator.snapshot.dnsRunState != .failed {
+            await openForwarder(effect, platform: platform, stands: stands)
+        }
         if let stop = current() { return stop }
         let forwarderRunning = orchestrator.snapshot.dnsRunState == .running
         let interceptPort = orchestrator.snapshot.bindings.dnsInterceptPort
@@ -666,6 +677,82 @@ extension RuntimeHost {
         return .running
     }
 
+    /// Before the proxy of a Start that also brings up DNS for the whole Mac: DNS's forwarder, so the proxy's PAC fetch, first check and
+    /// sign-in find the proxies through Conduit (decision 0086). The entry still waits for the proxy. DNS that does not come up leaves those
+    /// names to macOS, and the proxy starts all the same.
+    private func openForwarderFirst(_ start: RuntimeLifecycleEffect) async {
+        guard platformConfig.manageSystemDNS, heldRuntimeConfig.dnsForwarderEnabled, !orchestrator.proxyAddresses.isActive else { return }
+        if start.active.contains(.dns) {
+            start.openedForwarder = true
+            await openForwarder(start, platform: platformConfig) {
+                start.prepared.map { workflow.holds(.dns, for: $0.ticket) && workflow.holdsInput($0) } == true
+            }
+        } else if start.actions.dns == .conditionalActivation, companionMayStart(start) {
+            let companion = beginCompanion()
+            start.companion = companion
+            companion.openedForwarder = true
+            await openForwarder(companion, platform: platformConfig) {
+                start.prepared.map { workflow.conditionalActivationAllowed($0.ticket) && workflow.holdsInput($0) } == true
+            }
+        } else {
+            // Another Start has DNS's lane and opens the lookup itself.
+            let deadline = ContinuousClock.now + Self.otherDNSStart
+            while laneEffects[.dns]?.operation == .dnsStart, !orchestrator.proxyAddresses.isActive, ContinuousClock.now < deadline {
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return } // Cancelled: the caller checks its Start.
+            }
+        }
+    }
+
+    private static let otherDNSStart: Duration = .seconds(2)
+    private static let firstNetworkReading: Duration = .seconds(1)
+
+    /// Starts the forwarder and, under **Manage system DNS**, hands it the lookup of the proxies' names. The first network reading comes
+    /// before that: it brings the servers of a VPN and of a trusted network, and a lookup without them goes to DNS over HTTPS, which can
+    /// stay silent on a VPN. A VPN's servers are in use only once its monitor has reported, so that starts here too.
+    private func openForwarder(_ effect: RuntimeLifecycleEffect, platform: PlatformIntegrationConfig, stands: () -> Bool) async {
+        func serves() -> Bool { holdsLane(effect, .dns) && stands() && orchestrator.snapshot.dnsRunState == .running }
+        let readsBefore = networkReadsLanded.withLockedValue { $0 }
+        let wasRunning = orchestrator.snapshot.dnsRunState == .running // Its reading landed long ago.
+        guard holdsLane(effect, .dns), stands() else { return }
+        await orchestrator.startDNS()
+        guard platform.manageSystemDNS, !orchestrator.proxyAddresses.isActive, serves() else { return }
+        startObservers()
+        func networkIsRead() -> Bool {
+            guard networkReadsLanded.withLockedValue({ $0 }) > readsBefore else { return false }
+            applyPendingSplitDNSDetection()
+            return dnsEntryHeldSet == nil && (splitDNSGate.lastVPNState != .unknown || splitDNSDetection.followedReading.resolvers.isEmpty)
+        }
+        let deadline = ContinuousClock.now + Self.firstNetworkReading
+        while !wasRunning, serves(), ContinuousClock.now < deadline {
+            if networkIsRead() { break }
+            do { try await Task.sleep(for: .milliseconds(10)) } catch { break } // Cancelled: open it without the reading.
+        }
+        // In one turn with the check, so a Stop that took the lane is never undone.
+        if serves() { orchestrator.setLooksUpProxyAddresses(true) }
+    }
+
+    private func companionMayStart(_ start: RuntimeLifecycleEffect) -> Bool {
+        guard let prepared = start.prepared, workflow.conditionalActivationAllowed(prepared.ticket), workflow.holdsInput(prepared) else { return false }
+        let state = orchestrator.snapshot.dnsRunState
+        return lanes.dns.isIdle && state != .running && state != .starting
+    }
+
+    private func beginCompanion() -> RuntimeLifecycleEffect {
+        guard case .run(let companion) = beginLanes([.dns], kind: .start, operation: .dnsStart, request: .conditional,
+                                                     prepared: nil, coalescing: false) else {
+            preconditionFailure("a companion never coalesces")
+        }
+        return companion
+    }
+
+    /// The Start ended before its companion's turn: what the companion opened closes under its own lane.
+    private func withdrawCompanion(of start: RuntimeLifecycleEffect) async {
+        guard let companion = start.companion else { return }
+        start.companion = nil
+        await tearDown([.dns], under: companion, terminal: false)
+        endLanes(companion)
+    }
+
     /// The companion's run and its own `lifecycle.module_settled`, separate from the members' and under the same group. Every result,
     /// a failure included, is recorded once here, before any log line about it.
     private func runConditionalDNS(for start: RuntimeLifecycleEffect) async -> RuntimeConditionalDNSResult {
@@ -686,23 +773,36 @@ extension RuntimeHost {
     private func activateConditionalDNS(for start: RuntimeLifecycleEffect) async -> RuntimeConditionalDNSResult {
         guard let prepared = start.prepared else { preconditionFailure("a companion rides a Start") }
         let ticket = prepared.ticket
+        if let companion = start.companion {
+            start.companion = nil
+            return await runCompanion(companion, prepared: prepared)
+        }
         guard workflow.conditionalActivationAllowed(ticket) else {
             let intent = workflow.dnsIntent
             if intent.fenced { return .fenced }
             return intent.configured ? .superseded : .notConfigured
         }
-        func inputReplaced() -> RuntimeConditionalDNSResult {
-            emitConfigurationEvents([.held(ConfigurationWorkflowHeld(phase: .start, input: .unit, reason: .inputReplaced))])
-            return .superseded
-        }
-        guard workflow.holdsInput(prepared) else { return inputReplaced() }
-        let state = orchestrator.snapshot.dnsRunState
-        guard lanes.dns.isIdle, state != .running, state != .starting else { return .alreadyActive }
-        guard case .run(let companion) = beginLanes([.dns], kind: .start, operation: .dnsStart, request: .conditional,
-                                                     prepared: nil, coalescing: false) else {
-            preconditionFailure("a companion never coalesces")
-        }
+        guard workflow.holdsInput(prepared) else { return companionInputReplaced() }
+        guard companionMayStart(start) else { return .alreadyActive }
+        return await runCompanion(beginCompanion(), prepared: prepared)
+    }
+
+    private func companionInputReplaced() -> RuntimeConditionalDNSResult {
+        emitConfigurationEvents([.held(ConfigurationWorkflowHeld(phase: .start, input: .unit, reason: .inputReplaced))])
+        return .superseded
+    }
+
+    private func runCompanion(
+        _ companion: RuntimeLifecycleEffect, prepared: RuntimeConfigurationWorkflow.PreparedStart
+    ) async -> RuntimeConditionalDNSResult {
+        let ticket = prepared.ticket
         defer { endLanes(companion) }
+        // A DNS Stop or Start came while the proxy did.
+        guard holdsLane(companion, .dns), workflow.conditionalActivationAllowed(ticket) else {
+            let fenced = workflow.dnsIntent.fenced
+            await tearDown([.dns], under: companion, terminal: false)
+            return fenced ? .fenced : .superseded
+        }
         let started = await startDNSModule(companion, config: heldRuntimeConfig, platform: platformConfig, stands: {
             workflow.conditionalActivationAllowed(ticket) && workflow.holdsInput(prepared)
         })
@@ -712,7 +812,7 @@ extension RuntimeHost {
         guard workflow.conditionalActivationAllowed(ticket), workflow.holdsInput(prepared) else {
             let replaced = !workflow.holdsInput(prepared)
             await tearDown([.dns], under: companion, terminal: false)
-            return replaced ? inputReplaced() : .superseded
+            return replaced ? companionInputReplaced() : .superseded
         }
         workflow.settleConditional(ticket, succeeded: started == .running)
         writeSnapshotFile(snapshot: orchestrator.snapshot)

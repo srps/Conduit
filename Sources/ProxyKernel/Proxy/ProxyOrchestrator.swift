@@ -835,7 +835,8 @@ package final class ProxyOrchestrator {
 
         if diff.routingChanged {
             emitEvent(.config, "config.routing_changed")
-            await refreshPACRouting(force: true)
+            // A stopped proxy's next start fetches the file anyway, once DNS can find its host (decision 0086).
+            if isProxyLive || snapshot.dnsRunState == .running { await refreshPACRouting(force: true) }
             logStore.log(.notice, "Config reload: routing rules applied (no restart).", category: .general)
         }
 
