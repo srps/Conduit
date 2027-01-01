@@ -247,6 +247,8 @@ package final class RuntimeHost {
     var dnsEntryGapCheck: Task<Void, Never>?
     /// The gap now open was told; only a published entry, or not wanting one, ends it.
     var dnsEntryGapTold = false
+    /// Whether the store was without an entry since the gap was told.
+    var dnsEntryGapSawItGone = false
     /// The one pending look at the entry, while DNS asks for something.
     var dnsEntryCheck: Task<Void, Never>?
     /// Whether this DNS run has yet to put back the DNS servers an older version replaced.

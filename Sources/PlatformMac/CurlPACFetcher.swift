@@ -60,23 +60,28 @@ package enum CurlPACFetcher {
         guard let host = url.host, !host.isEmpty else { throw PACResolverError.invalidURL }
         if IPAddressSyntax.isLiteral(host) { return [] }
         let budget = min(.nanoseconds(Int64(limit / .nanoseconds(1))), ProxyAddressLookup.budget)
-        let v6 = Task { try await proxyAddresses.addresses(of: host, family: AF_INET6, within: budget) }
-        let v4 = Task { try await proxyAddresses.addresses(of: host, family: AF_INET, within: budget) }
-        let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
-        for family in [v4, v6] {
-            Task { answer.yield((try? await family.value)?.isEmpty == false) }
+        let lookups = [AF_INET, AF_INET6].map { family in
+            Task { try await proxyAddresses.addresses(of: host, family: family, within: budget) }
         }
+        let (answers, answer) = AsyncStream.makeStream(of: (index: Int, result: Result<[String], any Error>).self)
+        for (index, lookup) in lookups.enumerated() {
+            Task { answer.yield((index, await lookup.result)) }
+        }
+        var found: [[String]] = [[], []]
         var ended = 0
-        for await found in answers {
+        for await (index, result) in answers {
             ended += 1
-            if found || ended == 2 { break }
+            found[index] = (try? result.get()) ?? []
+            if !found[index].isEmpty, ended == 1 {
+                let other = await ProxyAddressLookup.result(of: lookups[1 - index], by: .now() + otherFamilyGrace)
+                found[1 - index] = (try? other?.get()) ?? []
+            }
+            if ended == 2 || !found[index].isEmpty { break }
         }
-        let graceEnds = NIODeadline.now() + otherFamilyGrace
-        let first = await ProxyAddressLookup.result(of: v4, by: graceEnds)
-        let second = await ProxyAddressLookup.result(of: v6, by: graceEnds)
-        let addresses = ((try? first?.get()) ?? []) + ((try? second?.get()) ?? []).map { "[\($0)]" }
+        let addresses = found[0] + found[1].map { "[\($0)]" }
         guard !addresses.isEmpty else {
-            let reason: String = if case .failure(let error)? = first { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
+            // Both have ended.
+            let reason: String = if case .failure(let error) = await lookups[0].result { (error as? ProxyAddressLookup.Failure)?.rawValue ?? error.displayDescription } else { "no_address" }
             throw PACResolverError.fetchFailed("No trusted DNS server gave the PAC server's address (\(reason)).")
         }
         return ["--resolve", "\(host):\(url.port ?? 80):\(addresses.joined(separator: ","))"]
