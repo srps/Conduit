@@ -67,6 +67,25 @@ final class MachineNameRulesTests: XCTestCase {
         ])
     }
 
+    /// A full tunnel can name its domains without claiming them. Another service's search domains are no rule.
+    func testAFullTunnelsOwnDomainsAreRulesToo() {
+        func found(_ interface: String, overrides: Int, claims: [String] = []) -> [SystemNameRule] {
+            MachineNameRules.serviceRules([
+                "State:/Network/Service/vpn/DNS": [
+                    "DomainName": "Corp.Example", "SearchDomains": ["de.corp.example"], "SupplementalMatchDomains": claims,
+                    "ServerAddresses": ["192.0.2.53"],
+                ] as [String: Any],
+                "State:/Network/Service/vpn/IPv4": ["InterfaceName": interface, "OverridePrimary": overrides] as [String: Any],
+            ]).map(\.rule)
+        }
+        XCTAssertEqual(found("utun6", overrides: 1), ["corp.example", "de.corp.example"].map {
+            SystemNameRule(domain: $0, servers: [.init(address: "192.0.2.53")], interface: "utun6")
+        })
+        XCTAssertEqual(found("utun6", overrides: 1, claims: ["claimed.example"]).map(\.domain), ["claimed.example"])
+        XCTAssertEqual(found("utun6", overrides: 0), [])
+        XCTAssertEqual(found("en0", overrides: 1), [])
+    }
+
     /// Reading a pipe nobody writes to would hold every lookup.
     func testAPipeInTheResolverDirectoryIsPassedOver() throws {
         XCTAssertEqual(mkfifo(directory.appendingPathComponent("resolver/pipe.example").path, 0o644), 0)

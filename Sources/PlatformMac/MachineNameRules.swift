@@ -144,13 +144,22 @@ package final class MachineNameRules: SystemNameRules, @unchecked Sendable {
                 .prefix(PushedResolverReading.networkServerLimit)
             guard !servers.isEmpty, (1...65535).contains(port) else { return [] }
             let interface = Self.interface(of: key, dns, in: store)
-            return (dns["SupplementalMatchDomains"] as? [String] ?? []).map(TrustedNetwork.normalizedDomain)
+            var domains = (dns["SupplementalMatchDomains"] as? [String] ?? []).map(TrustedNetwork.normalizedDomain)
                 .filter(DomainNameSyntax.isValid)
+            if domains.isEmpty, isFullTunnel(key, interface, in: store) { domains = PushedResolverReading.networkDomains(dns) }
+            return domains
                 .map { domain in
                     let listed = servers.map { SystemNameRule.Server(address: $0, port: port) }
                     return (SystemNameRule(domain: domain, servers: listed, interface: interface), (dns["SearchOrder"] as? NSNumber)?.intValue ?? 0)
                 }
         }
+    }
+
+    /// A full tunnel names its domains as `PushedResolverReading` reads them, without claiming them.
+    private static func isFullTunnel(_ key: String, _ interface: String?, in store: [String: Any]) -> Bool {
+        guard let interface, PushedResolverReading.isTunnelInterface(interface) else { return false }
+        let ipv4 = store[key.dropLast("/DNS".count) + "/IPv4"] as? [String: Any]
+        return (ipv4?["OverridePrimary"] as? NSNumber)?.boolValue == true
     }
 
     private static func interface(of key: String, _ dns: [String: Any], in store: [String: Any]) -> String? {

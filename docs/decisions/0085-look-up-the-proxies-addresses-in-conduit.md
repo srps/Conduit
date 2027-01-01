@@ -104,7 +104,7 @@ The design is disproved if a sign-in reaches an address that an untrusted networ
 
 The code settles eight points that the decision leaves open:
 
-- With `dns.followVPNResolvers` off, a rule in the VPN's own DNS settings is still followed for a proxy's name, through the VPN's tunnel, as macOS did before. Otherwise the third invariant would not hold.
+- With `dns.followVPNResolvers` off, a rule in the VPN's own DNS settings is still followed for a proxy's name, through the VPN's tunnel, as macOS did before. Otherwise the third invariant would not hold. A full tunnel that names its domains without claiming them counts as having a rule for each.
 - A redirect from an `http` PAC address is followed at most 10 times, and each host name on the way is looked up the same way.
 - A full-tunnel VPN whose own DNS stays first is not a missing entry, so it gives no notification.
 - While Conduit's DNS restarts, a lookup waits for it for at most 2 s.
