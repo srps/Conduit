@@ -464,12 +464,17 @@ struct RuntimeModuleIntents: Equatable, Sendable {
         return module == .dns && !dnsConfigured ? .turnedOff : .run
     }
 
+    /// Whether a Start of `module` was admitted and has neither settled nor ended.
+    func startIsUnderWay(_ module: ControlModule) -> Bool {
+        if case .start = modules[module].pending { return true }
+        return modules[module].authorized != nil
+    }
+
     /// The Stops that must outlast this process, given the modules now down and the ones `recorded` before. A Stop counts once its module
     /// is down. While a Start works on a module the record stays as it was, so a Start that a crash cuts off changes nothing.
     func lastingStops(down: Set<ControlModule>, recorded: Set<ControlModule>) -> Set<ControlModule> {
         Set(ControlModule.allCases.filter {
-            if modules[$0].authorized != nil { return recorded.contains($0) }
-            if case .start = modules[$0].pending { return recorded.contains($0) }
+            if startIsUnderWay($0) { return recorded.contains($0) }
             return down.contains($0) && isStopped($0)
         })
     }

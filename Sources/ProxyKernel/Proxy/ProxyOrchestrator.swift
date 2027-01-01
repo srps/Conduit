@@ -801,7 +801,9 @@ package final class ProxyOrchestrator {
     /// always be empty (the historical "edits only apply after restart" bug).
     /// The app passes its last-reconciled snapshot instead. Headless callers
     /// (daemon) omit it and get the previous behavior.
-    package func applyConfigChange(_ newConfig: ProxyConfig, from explicitOld: ProxyConfig? = nil) async {
+    ///
+    /// `fetchesPAC` is false only when a proxy start that fetches the PAC file itself is about to run.
+    package func applyConfigChange(_ newConfig: ProxyConfig, from explicitOld: ProxyConfig? = nil, fetchesPAC: Bool = true) async {
         // Reject the whole edit before publishing any part of it. Two rows
         // cannot own one listener or one health result (#435).
         if let conflict = TunnelDefinition.identityConflict(in: newConfig.tunnelDefinitions) {
@@ -835,8 +837,7 @@ package final class ProxyOrchestrator {
 
         if diff.routingChanged {
             emitEvent(.config, "config.routing_changed")
-            // A stopped proxy's next start fetches the file anyway, once DNS can find its host (decision 0086).
-            if isProxyLive || snapshot.dnsRunState == .running { await refreshPACRouting(force: true) }
+            if fetchesPAC { await refreshPACRouting(force: true) }
             logStore.log(.notice, "Config reload: routing rules applied (no restart).", category: .general)
         }
 

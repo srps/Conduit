@@ -102,7 +102,7 @@ Init ==
     /\ okey = FALSE
     /\ h = HFresh(TRUE, <<vkey, svc>>) /\ watch = FALSE
     /\ relay = "off" /\ fwd = "answers"
-    /\ app = FreshApp(1, "on")
+    /\ app = FreshApp(1, "opening")
     /\ budget = [disc |-> MaxDisconnects, flaps |-> MaxGateFlaps, v4flaps |-> MaxIPv4Flaps, inflap |-> FALSE,
                  lb |-> MaxLoopbackLists, cfg |-> MaxConfigdRestarts, exits |-> MaxOwnerExits,
                  crashes |-> MaxHelperCrashes, relay |-> MaxRelayDeaths, fwd |-> MaxForwarderFaults,
@@ -489,7 +489,7 @@ AppRead ==
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, fwd, budget, ghost>>
 
 \* A kept Stop keeps the monitor and the live set (c9bfbd1); any other Stop ends them as it begins.
-NewSet == IF app.dns \notin {"on", "kept"} \/ ~vgate \/ ~app.follow THEN NONE
+NewSet == IF app.dns \notin {"opening", "on", "kept"} \/ ~vgate \/ ~app.follow THEN NONE
           ELSE IF app.view # NONE THEN app.view
           ELSE app.taken
 
@@ -555,15 +555,22 @@ AppCallFails ==
     /\ fwd' = IF app.req = "stop" THEN "refuses" ELSE fwd
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, ghost>>
 
-AppStartDNS ==
-    /\ AppAwake /\ app.dns \in {"off", "kept"} /\ app.req = "none"
-    /\ LET on == IF app.dns = "off" THEN [app EXCEPT !.dns = "on", !.snap = NEVER] ELSE [app EXCEPT !.dns = "on"]
-       IN app' = Sent(on, "serve", CurTun(on))
-    /\ fwd' = IF app.dns = "off" THEN "answers" ELSE fwd
+\* openForwarder: the forwarder is up and the monitor reads, so the VPN's servers can be in use, and the helper is asked
+\* for nothing yet. A Start of the proxy with DNS stays here until the proxy is up (decision 0086).
+AppOpenDNS ==
+    /\ AppAwake /\ app.dns = "off" /\ app.req = "none"
+    /\ app' = [app EXCEPT !.dns = "opening", !.snap = NEVER] /\ fwd' = "answers"
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, budget, ghost>>
 
+\* serveSystemDNS: the first request. It names the tunnel at once when its servers are in use.
+AppStartDNS ==
+    /\ AppAwake /\ app.dns \in {"opening", "kept"} /\ app.req = "none"
+    /\ LET on == [app EXCEPT !.dns = "on"] IN app' = Sent(on, "serve", CurTun(on))
+    /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, fwd, budget, ghost>>
+
+\* A Stop, or a Start whose proxy cannot bind, which takes down the DNS it opened.
 AppStop ==
-    /\ AppAwake /\ app.dns \in {"on", "kept"} /\ ~app.restarting /\ budget.stops > 0
+    /\ AppAwake /\ app.dns \in {"opening", "on", "kept"} /\ ~app.restarting /\ budget.stops > 0
     /\ app' = [app EXCEPT !.dns = "stopping"] /\ budget' = [budget EXCEPT !.stops = @ - 1]
     /\ UNCHANGED <<vkey, svc, ver, vgate, okey, h, watch, relay, fwd, ghost>>
 
@@ -586,7 +593,7 @@ EnvNext == OwnerExit \/ AppLaunch \/ HelperDown \/ RelayDies \/ ForwarderRecover
 HelperNext == HAccept(FALSE) \/ HAccept(TRUE) \/ HSync \/ HTick \/ HDeferredStop \/ HRelayRestart
               \/ HOwnerExit \/ HStart \/ HBusyEnd
 AppNext == AppRead \/ AppTake \/ AppAsk \/ AppApplyHeld \/ AppPassIdle \/ AppCallFails
-           \/ AppStartDNS \/ AppStop \/ AppEndDNS \/ AppFollowOff \/ AppRestartBegin \/ AppRestartEnd
+           \/ AppOpenDNS \/ AppStartDNS \/ AppStop \/ AppEndDNS \/ AppFollowOff \/ AppRestartBegin \/ AppRestartEnd
 
 Terminal == ~ENABLED (ClientNext \/ EnvNext \/ HelperNext \/ AppNext) /\ UNCHANGED vars
 
@@ -610,7 +617,7 @@ TypeOK ==
     /\ h.busy \in BOOLEAN /\ h.wdOff \in BOOLEAN
     /\ relay \in {"off", "conduit", "vpn", "dead"}
     /\ fwd \in {"answers", "refuses", "silent", "probeOnly", "tcpLost"}
-    /\ app.dns \in {"on", "stopping", "stop_wait", "kept", "off"}
+    /\ app.dns \in {"opening", "on", "stopping", "stop_wait", "kept", "off"}
     /\ app.req \in {"none", "serve", "relay", "stop"} /\ app.asked \in {NONE, UNSURE} \cup Versions
     /\ app.follow \in BOOLEAN /\ app.restarting \in BOOLEAN /\ app.due \in BOOLEAN /\ app.port \in {0, 1}
 

@@ -1,10 +1,10 @@
 # 0086: Start Conduit's DNS before its proxy
 
 - Date: 2027-01-01
-- Decision: accepted (owner, 2027-01-01)
+- Decision: accepted (owner, 2027-01-01, #601)
 - Implementation: implemented
 - Validation: pending
-- Supersedes: none. It changes the order in which [0036](0036-conditional-dns-activation.md)'s companion runs, and nothing else of it.
+- Supersedes: none
 - Superseded by: none
 
 ## Context
@@ -15,7 +15,7 @@ A first attempt kept the order and put that work off until DNS ran. Two reviews 
 
 ## Decision
 
-1. **DNS's forwarder starts first.** A Start that brings up the proxy and DNS, with **Manage system DNS** on, starts the forwarder before anything of the proxy. This holds for DNS as a member of the Start and as the conditional companion of 0036.
+1. **DNS's forwarder starts first.** A Start that brings up the proxy and DNS, with **Manage system DNS** on, starts the forwarder before anything of the proxy. This holds for DNS as a member of the Start and as the conditional companion of [0036](0036-conditional-dns-activation.md). It changes when that companion runs, and nothing else of 0036. A Start of the proxy beside another Start that brings DNS up waits for that DNS, for at most 2 s, and looks again at what DNS is doing until then. The daemon's own Starts ([0081](0081-the-daemon-keeps-running-what-should-run.md)) follow the same rule.
 2. **The proxy waits for the first reading of the network**, for at most 1 s. It brings the DNS servers of a VPN or a trusted network.
 3. **The Mac's DNS moves last.** The helper is asked for the DNS entry only once the proxy is up, as before.
 4. **macOS is asked for a proxy's name only when** **Manage system DNS** is off, DNS is stopped, or DNS could not start. DNS that cannot start does not stop the proxy, and its error is shown.
@@ -34,21 +34,26 @@ Without **Manage system DNS**, the order is as it was: the proxy, then DNS.
 - A Start can take up to 1 s longer when the network cannot be read. Otherwise the wait is a few milliseconds.
 - Where no DNS that Conduit trusts answers, such as a network that blocks DNS over HTTPS, the proxy comes up later: after 7 s in the rehearsal, when its first check and PAC fetch had given up. Before, macOS's answer, from whoever gave it, ended that wait.
 - A DNS Stop while the proxy starts ends the DNS that already runs. As before, its saved disable also holds a proxy that has not bound yet (0037).
-- A stopped proxy no longer fetches its PAC file when the settings change. Its next start always fetches it.
-- A proxy Start beside another client's DNS Start waits up to 2 s for that DNS.
+- A Start that carries changed settings leaves the PAC file to the proxy's own start, which comes after DNS. Every other change of the settings still fetches it at once.
+- A DNS Start that needs a settings pass of its own can wait for the proxy's Start to end. The proxy then waits the whole 2 s, and its names go to macOS.
 - During a Stop of both, DNS still goes first, so a proxy's name asked in between goes to macOS.
 
 ## Invariants and verification
 
 | Invariant | Tests |
 |---|---|
-| No PAC fetch or check of a proxy before DNS runs | `testAStartRunsDNSBeforeTheProxyAndTheEntryAfterIt`, `testAProxyStartRunsItsDNSCompanionFirst`, `testAProxyStartBesideADNSStartInFlightWaitsForItsDNS` |
+| No PAC fetch or check of a proxy before DNS runs | `testAStartRunsDNSBeforeTheProxyAndTheEntryAfterIt`, `testAProxyStartRunsItsDNSCompanionFirst`, `testAProxyStartBesideADNSStartInFlightWaitsForItsDNS`, `testAProxyStartBesideAStartOfDNSAndTunnelsWaitsForItsDNS`, `testARestartDuringAStartOpensItsOwnDNS`, `testTheDaemonsLaunchRunsDNSBeforeTheProxy`, `testAStartWithAnEditedPACFileFetchesItAfterDNS` |
 | The VPN's servers are in use by then | `testTheProxyStartsWithTheVPNsServersInUse` |
 | DNS that cannot start leaves a working proxy | `testDNSThatCannotStartLeavesTheProxiesNamesToMacOS` |
 | A failed or stopped Start leaves nothing up | `testAProxyThatCannotBindTakesItsDNSDownToo`, `testAStopBetweenDNSAndTheProxyLeavesNothingUp`, `testADNSStopBetweenDNSAndTheProxyLeavesNothingUp` |
+| A Start that fails leaves a newer owner of DNS alone | `testAProxyThatCannotBindLeavesTheNewerDNSStartsMissingEntryNotice` |
 | Nothing changes without **Manage system DNS** | `testWithoutManageSystemDNSTheProxyStillStartsFirst` |
 
-All are in [`RuntimeHostDNSEntryTests`](../../Tests/ConduitTests/RuntimeHostDNSEntryTests.swift). `pm-sim dns-proxy-address-at-start` runs the actual host at a stand-in office. The code is `openForwarderFirst` and `openForwarder` in [`RuntimeHostLifecycle`](../../Sources/ConduitRuntime/RuntimeHostLifecycle.swift).
+## Implementation evidence
+
+The tests are in [`RuntimeHostDNSEntryTests`](../../Tests/ConduitTests/RuntimeHostDNSEntryTests.swift). `pm-sim dns-proxy-address-at-start` runs the actual host at a stand-in office. The code is `openForwarderFirst` and `openForwarder` in [`RuntimeHostLifecycle`](../../Sources/ConduitRuntime/RuntimeHostLifecycle.swift).
+
+Both VPN models have the new order: [`VPNDetection.tla`](../../formal/vpn-detection/VPNDetection.tla) starts the monitor before the proxy's surfaces (`HStartDNSFirst`), and [`VPNDNSOverride.tla`](../../formal/vpn-detection/VPNDNSOverride.tla) has DNS open before the helper is asked (`AppOpenDNS`).
 
 Office rehearsal (2027-01-01, the program of 0085 over the same VPN): no sign-in during the start, and every later check passed, with Kerberos through each of the three proxies. Woken at the office, a request passed after about 5 s, as on the `main` of that day; one run in four took 9 s, when the wake came during a PAC fetch that was waiting for DNS over HTTPS.
 

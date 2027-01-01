@@ -8,7 +8,7 @@ EXTENDS VPNDetection
 CONSTANT Target
 
 FairStep == MonStep \/ Enter \/ VerdictCheck \/ Call \/ WakeFire
-            \/ HostTakesReport \/ HostRecords \/ HStartObservers \/ HStopFinish
+            \/ HostTakesReport \/ HostRecords \/ HStartSurfaces \/ HStartObservers \/ HStopFinish
             \/ PlatformRun \/ Retry \/ SweepsDone \/ AgeLoss \/ HelperUp \/ VPNConnect
 
 \* A constant suffix is fair iff no individually fair action can change the
@@ -26,7 +26,7 @@ SuffixOK ==
 \* components to reset. A recovery and a Start count as progress.
 Fuel == budget.drops + budget.silent + budget.breaks + budget.cancelFails
         + budget.outages + budget.restarts + budget.prompts + budget.proxyStops + budget.connects
-PhaseRank == CASE host.phase = "applying" -> 6 [] host.phase = "correcting" -> 5
+PhaseRank == CASE host.phase = "opening" -> 7 [] host.phase = "applying" -> 6 [] host.phase = "correcting" -> 5
                [] host.phase = "members" -> 4 [] host.phase = "running" -> 3
                [] host.phase \in StopPhases -> 2 [] host.phase = "clearing" -> 1
                [] host.phase = "stopped" -> 0

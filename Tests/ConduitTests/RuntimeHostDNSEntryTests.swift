@@ -431,6 +431,109 @@ final class RuntimeHostDNSEntryTests: XCTestCase {
         _ = try await proxy.value
     }
 
+    /// The same for a request that starts DNS together with tunnels.
+    @RuntimeActor func testAProxyStartBesideAStartOfDNSAndTunnelsWaitsForItsDNS() async throws {
+        let gate = RebindGate()
+        let (running, pac) = try await idleWithHeldPAC(rebind: gate)
+        await gate.arm()
+        let both = Task {
+            try await running.host.runStart(
+                PrivateModuleSlots(proxy: .none, dns: .start, tunnels: .start),
+                expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .runtimeStart, restartsProxy: false
+            )
+        }
+        for _ in 0..<1_000 where !(await gate.holding) { try await Task.sleep(for: .milliseconds(5)) }
+        let proxy = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(pac.isHeld, "nothing is fetched while that DNS starts")
+        await gate.open()
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        pac.release()
+        _ = try await both.value
+        _ = try await proxy.value
+    }
+
+    /// A Restart replaces a Start that waits for the network's first reading. That Start takes its DNS down, and the Restart opens its own.
+    @RuntimeActor func testARestartDuringAStartOpensItsOwnDNS() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        // A VPN whose state is not reported keeps the Start waiting.
+        running.harness.pushedResolvers.primedReading = PushedResolverReading(resolvers: [fullTunnel()])
+        let start = Task { try await running.host.startProxy(conditionalDNS: true) }
+        let opened = try await running.eventually { running.host.orchestrator.snapshot.dnsRunState == .running }
+        XCTAssertTrue(opened)
+        XCTAssertFalse(running.host.orchestrator.proxyAddresses.isActive, "the first Start still waits")
+        let restart = Task { try await running.host.restartProxy() }
+        try await waitUntilFetching(pac, running)
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        _ = try? await start.value // Superseded by the Restart.
+        let outcome = try await restart.value
+        XCTAssertEqual(outcome.conditionalDNS, .started)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// The daemon starts each part by itself, and its proxy comes after its DNS too.
+    @RuntimeActor func testTheDaemonsLaunchRunsDNSBeforeTheProxy() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let launch = Task { await running.host.keepRunning(opening: nil) }
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+        XCTAssertNil(running.host.status().bindings.proxyPort)
+        pac.release()
+        await launch.value
+        XCTAssertNotNil(running.host.status().bindings.proxyPort)
+        XCTAssertNotNil(running.machine.dnsEntryStore.ownKey)
+    }
+
+    /// An editor's Start carries edited settings. Their PAC file is the Start's own to fetch, after DNS.
+    @RuntimeActor func testAStartWithAnEditedPACFileFetchesItAfterDNS() async throws {
+        let (running, pac) = try await idleWithHeldPAC()
+        let host = running.host
+        var config = try ProxyConfigPersistence.load(in: running.harness.environment, allowMissing: false)
+        config.pacURL = "http://pac.corp.example/other.pac"
+        func admit(_ proxy: RuntimeModuleAction, _ dns: RuntimeModuleAction, _ tunnels: RuntimeModuleAction) throws -> RuntimeAdmittedStart {
+            try host.admitModuleStart(
+                PrivateModuleSlots(proxy: proxy, dns: dns, tunnels: tunnels),
+                expecting: PrivateModuleSlots(proxy: nil, dns: nil, tunnels: nil), operation: .proxyStart, restartsProxy: false
+            ).get()
+        }
+        // A Start of no tunnels, for the baselines an editor would hold.
+        let first = try admit(.none, .none, .start)
+        _ = try await host.runAdmittedStart(first)
+        let saved = try XCTUnwrap(first.facts.commit?.verifiedInput)
+        var admitted = try admit(.start, .conditionalActivation, .none)
+        admitted.frozen = host.workflow.frozenInput(
+            runtime: config, platform: host.platformConfig,
+            runtimeBaseline: RuntimeConfigurationWorkflow.privateBaseline(saved.runtimeReceipt),
+            platformBaseline: RuntimeConfigurationWorkflow.privateBaseline(saved.platformReceipt)
+        )
+        let start = Task { [admitted] in try await host.runAdmittedStart(admitted) }
+        try await waitUntilFetching(pac, running)
+        XCTAssertTrue(running.lines.contains { $0.hasPrefix("config.routing_changed") })
+        assertDNSRunsBeforeTheProxy(running)
+        pac.release()
+        _ = try await start.value
+    }
+
+    /// A DNS Start took DNS from a proxy Start that then fails. What the failed Start takes down leaves the newer owner's notice alone.
+    @RuntimeActor func testAProxyThatCannotBindLeavesTheNewerDNSStartsMissingEntryNotice() async throws {
+        let occupied = try HeldTCPListener()
+        let (running, pac) = try await idleWithHeldPAC { $0.localPort = occupied.port }
+        running.machine.privilege.failsDNSEntry = true
+        let proxy = Task { try await running.host.startProxy(conditionalDNS: true) }
+        try await waitUntilFetching(pac, running)
+        _ = try await running.host.startDNS()
+        XCTAssertNotNil(running.host.dnsEntryGapCheck)
+        pac.release()
+        do {
+            _ = try await proxy.value
+            XCTFail("the proxy cannot bind its port")
+        } catch {}
+        XCTAssertNotNil(running.host.dnsEntryGapCheck, "the notice is still due")
+        XCTAssertTrue(running.host.orchestrator.proxyAddresses.isActive)
+    }
+
     @RuntimeActor func testWithoutManageSystemDNSTheProxyStillStartsFirst() async throws {
         let (running, pac) = try await idleWithHeldPAC(manages: false)
         let start = Task { try await running.host.startRuntime() }

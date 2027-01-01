@@ -1188,8 +1188,6 @@ final class DaemonRuntimeHostTests: XCTestCase {
         assertSameUTF8(host.orchestrator.config.pacURL, decomposed, "the reconciler pushed them to the orchestrator")
         XCTAssertTrue(host.orchestrator.eventLog.events.contains { $0.event == "config.routing_changed" },
                       "\(host.orchestrator.eventLog.events.map(\.event))")
-        XCTAssertEqual(pac.fetchCount, 1, "a stopped proxy fetches nothing before its next start (decision 0086)")
-        await host.orchestrator.refreshPACRouting(force: true)
         XCTAssertEqual(pac.fetchCount, 2, "the respelled URL is fetched")
         XCTAssertEqual(pac.lastFetchedUTF8, Array(decomposed.utf8))
         // The stopped effects join before the flush, or a late writer recreates files in the scratch directory.
